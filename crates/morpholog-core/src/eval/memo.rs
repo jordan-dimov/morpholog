@@ -644,6 +644,33 @@ mod tests {
         assert!(memo.entries.borrow().is_empty(), "every node was numbered");
     }
 
+    /// Each hour's figure is its own: one hour over its limit among 24
+    /// breaks the rule with the memo off, keyed by structure, and
+    /// numbered alike. A key that ignored the hour would reuse the first
+    /// hour's figure and miss it.
+    #[test]
+    fn each_binding_keeps_its_own_figure() {
+        let (p, _) = hourly();
+        let p = std::sync::Arc::new(p);
+        let numbering = super::Numbering::of(std::sync::Arc::clone(&p));
+        let mut state = hours(24);
+        state = state.with_delta(&[row("Trade", vec![subject("h7"), decimal("300")])], &[]);
+        let bindings = Bindings::new();
+        let held = |memo: Option<&Memo<'_>>| {
+            let ctx = EvalContext::new(&state, None, &bindings, None, DefinitionTable::new(&[]));
+            let ctx = match memo {
+                Some(memo) => ctx.with_memo(memo),
+                None => ctx,
+            };
+            !find_matches(&p.invariants[0].body, &ctx)
+                .unwrap()
+                .is_empty()
+        };
+        assert!(!held(None));
+        assert!(!held(Some(&Memo::default())));
+        assert!(!held(Some(&Memo::numbered(Some(&numbering)))));
+    }
+
     /// A memo keeps entries only for the aggregates its evaluation meets,
     /// however many the programme numbers: a rule elsewhere costs this
     /// one nothing.
