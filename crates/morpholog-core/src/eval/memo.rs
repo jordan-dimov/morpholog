@@ -164,7 +164,7 @@ enum Slot<'n> {
 pub(crate) struct Memo<'p> {
     numbering: Option<&'p Numbering>,
     /// Entries of numbered nodes, by number.
-    numbered: RefCell<Vec<Entry>>,
+    numbered: RefCell<HashMap<usize, Entry>>,
     /// Entries of other nodes, keyed by structure, not address: a node
     /// built during evaluation (an `xor` lowered on the fly) can reuse a
     /// freed address.
@@ -307,11 +307,7 @@ impl<'p> Memo<'p> {
     fn with_entry<T>(&self, slot: Slot<'_>, f: impl FnOnce(&mut Entry) -> T) -> Option<T> {
         match slot {
             Slot::Numbered(number) => {
-                let mut numbered = self.numbered.borrow_mut();
-                if numbered.len() <= number {
-                    numbered.resize_with(number + 1, Entry::default);
-                }
-                Some(f(&mut numbered[number]))
+                Some(f(self.numbered.borrow_mut().entry(number).or_default()))
             }
             Slot::Node(node) => self
                 .entries
@@ -625,6 +621,41 @@ mod tests {
         );
         assert_eq!(memo.computed(), 24 + 1);
         assert!(memo.entries.borrow().is_empty(), "every node was numbered");
+    }
+
+    /// A memo keeps entries only for the aggregates its evaluation meets,
+    /// however many the programme numbers: a rule elsewhere costs this
+    /// one nothing.
+    #[test]
+    fn a_memo_holds_only_the_aggregates_it_meets() {
+        use crate::ir_builder::{invariant, program};
+        let rules: Vec<_> = (0..500)
+            .map(|k| {
+                let figure = sum(var("q"), claim(&format!("A{k}"), vec![var("h"), var("q")]));
+                invariant(
+                    &format!("r{k}"),
+                    forall(
+                        "h",
+                        claim("Hour", vec![var("h")]),
+                        le(figure, term(crate::ir_builder::dec("1000"))),
+                    ),
+                )
+            })
+            .collect();
+        let p = std::sync::Arc::new(program("many").invariants(rules).build());
+        let numbering = super::Numbering::of(std::sync::Arc::clone(&p));
+        assert_eq!(numbering.facts.len(), 500);
+        let state = hours(3);
+        let bindings = Bindings::new();
+        let memo = Memo::numbered(Some(&numbering));
+        let ctx = EvalContext::new(&state, None, &bindings, None, DefinitionTable::new(&[]))
+            .with_memo(&memo);
+        assert!(
+            !find_matches(&p.invariants[499].body, &ctx)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(memo.numbered.borrow().len(), 1);
     }
 
     /// A node equal to the programme's but held elsewhere is not in the
