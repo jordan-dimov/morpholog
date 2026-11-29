@@ -1,7 +1,8 @@
 //! A sum over a set in an order, asked once per row of the order, is
 //! answered from one sorted group per act, and so is an `exists` asking
 //! whether anything comes first; that changes no result. Three workloads
-//! decide the same streams of acts with the memo on and off:
+//! decide the same streams of acts with the memo off, keyed by structure,
+//! and keyed by the prepared programme's numbering:
 //! - a matching walk that takes from a book in price and time priority,
 //!   an allocation in rank order, and the same two orders asked as
 //!   "nothing of mine ahead of this" and "nothing ranked before this";
@@ -14,7 +15,7 @@
 //! decimal's scale counts. The books have equal prices, mixed scales,
 //! both sides and a trader meeting their own orders; some states hold a
 //! rank that is not a decimal, so the errors are compared too. Each
-//! accepted act's state is the next act's pre-state. The switch is
+//! accepted act's state is the next act's pre-state. The switches are
 //! process-wide, so this binary holds this one test.
 
 #![expect(
@@ -400,11 +401,22 @@ fn answers(
         let traced =
             morpholog_test_support::propose_with_trace(program, &transition, &pre, &mut drawn());
         out.push(format!("{traced:?}"));
+        let proposed = morpholog_test_support::propose(program, &transition, &pre, &mut drawn());
+        out.push(match &proposed {
+            Ok(Outcome::Accepted {
+                asserted_claims,
+                retracted_claims,
+                emitted_intents,
+                ..
+            }) => format!("accepted {asserted_claims:?} {retracted_claims:?} {emitted_intents:?}"),
+            Ok(Outcome::Rejected { reason }) => format!("rejected {reason:?}"),
+            Err(error) => format!("error {error:?}"),
+        });
         if let Ok(Outcome::Accepted {
             asserted_claims,
             candidate_state,
             ..
-        }) = morpholog_test_support::propose(program, &transition, &pre, &mut drawn())
+        }) = proposed
         {
             for c in &asserted_claims {
                 *admitted.entry(c.predicate.to_string()).or_insert(0) += 1;
@@ -415,9 +427,9 @@ fn answers(
     (out, admitted)
 }
 
-/// One workload's streams with the memo off and on: every answer the
-/// same, and how many claims of each predicate were admitted and how
-/// many answers were errors, over all its streams.
+/// One workload's streams with the memo off, keyed by structure, and
+/// numbered: every answer the same, and how many claims of each predicate
+/// were admitted and how many answers were errors, over all its streams.
 fn compare(
     name: &str,
     program: &Program,
@@ -436,10 +448,15 @@ fn compare(
         morpholog_core::set_memo(false);
         let (off, _) = answers(program, state(seed), acts(seed), seed);
         morpholog_core::set_memo(true);
+        morpholog_core::set_numbering(false);
+        let (structural, _) = answers(program, state(seed), acts(seed), seed);
+        morpholog_core::set_numbering(true);
         let (on, these) = answers(program, state(seed), acts(seed), seed);
-        assert_eq!(on.len(), off.len());
-        for (i, (on, off)) in on.iter().zip(&off).enumerate() {
-            assert_eq!(on, off, "{name}: seed {seed}, answer {i}");
+        for other in [&structural, &on] {
+            assert_eq!(other.len(), off.len());
+            for (i, (other, off)) in other.iter().zip(&off).enumerate() {
+                assert_eq!(other, off, "{name}: seed {seed}, answer {i}");
+            }
         }
         for (p, n) in these {
             *admitted.entry(p).or_insert(0) += n;

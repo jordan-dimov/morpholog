@@ -15,6 +15,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+use crate::eval::Numbering;
 use crate::impact::ImpactPlan;
 use crate::ir::{Definition, Invariant};
 use crate::state::{ClaimInstance, State};
@@ -27,6 +28,7 @@ pub struct Admission<'a> {
     invariants: &'a [Invariant],
     definitions: &'a [Definition],
     plans: Cow<'a, [ImpactPlan]>,
+    numbering: Option<&'a Numbering>,
 }
 
 impl<'a> Admission<'a> {
@@ -41,14 +43,17 @@ impl<'a> Admission<'a> {
                     .map(|inv| ImpactPlan::with_definitions(inv, definitions))
                     .collect(),
             ),
+            numbering: None,
         }
     }
 
-    /// Rules with plans built earlier, one per invariant in order.
+    /// Rules with plans built earlier, one per invariant in order, and
+    /// the programme's numbering of its aggregates.
     pub(crate) fn with_plans(
         invariants: &'a [Invariant],
         definitions: &'a [Definition],
         plans: &'a [ImpactPlan],
+        numbering: &'a Numbering,
     ) -> Self {
         assert_eq!(
             invariants.len(),
@@ -59,6 +64,7 @@ impl<'a> Admission<'a> {
             invariants,
             definitions,
             plans: Cow::Borrowed(plans),
+            numbering: Some(numbering),
         }
     }
 
@@ -76,6 +82,10 @@ impl<'a> Admission<'a> {
         &self.plans
     }
 
+    pub(crate) fn numbering(&self) -> Option<&'a Numbering> {
+        self.numbering
+    }
+
     /// One contiguous run of these invariants with their plans. Public
     /// only through [`crate::execution::admission_range`], which states
     /// the caller's obligation.
@@ -84,6 +94,7 @@ impl<'a> Admission<'a> {
             invariants: &self.invariants[range.clone()],
             definitions: self.definitions,
             plans: Cow::Borrowed(&self.plans[range]),
+            numbering: self.numbering,
         }
     }
 }

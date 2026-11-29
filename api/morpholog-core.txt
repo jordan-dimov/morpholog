@@ -3993,6 +3993,7 @@ pub fn morpholog_core::render_coverage(&morpholog_core::CoverageReport) -> alloc
 pub fn morpholog_core::render_guarantees(&str, &[morpholog_core::Guarantee]) -> alloc::string::String
 pub fn morpholog_core::resolve_defined_calls(&mut morpholog_core::Program)
 pub fn morpholog_core::set_memo(bool)
+pub fn morpholog_core::set_numbering(bool)
 pub fn morpholog_core::shared_writer_lints(&morpholog_core::Program, &morpholog_core::Program) -> alloc::vec::Vec<morpholog_core::Lint>
 pub fn morpholog_core::transformation_arg_schema(&morpholog_core::ValidatedProgram<'_>, &morpholog_core::TransformationName) -> core::result::Result<serde_json::value::Value, morpholog_core::analysis::AnalysisError>
 pub fn morpholog_core::transformation_param_kinds(&morpholog_core::ValidatedProgram<'_>, &morpholog_core::TransformationName) -> core::result::Result<alloc::vec::Vec<(morpholog_core::Var, morpholog_core::analysis::ParamKind)>, morpholog_core::analysis::AnalysisError>

@@ -16,10 +16,11 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::sync::Arc;
 
 use crate::admission::Admission;
 use crate::definitions::DefinitionTable;
-use crate::eval::EvalError;
+use crate::eval::{EvalError, Numbering};
 use crate::explain::Explanation;
 use crate::impact::ImpactPlan;
 use crate::ir::{
@@ -46,7 +47,9 @@ fn position_index<T, K: Eq + Hash>(items: &[T], key: impl Fn(&T) -> K) -> HashMa
 /// [`ValidatedProgram`].
 #[derive(Debug, Clone)]
 pub struct PreparedProgram {
-    program: Program,
+    /// Shared with `numbering`, which holds it so that the node addresses
+    /// it records stay valid; a clone shares both.
+    program: Arc<Program>,
     transformations: HashMap<TransformationName, usize>,
     invariants: HashMap<InvariantName, usize>,
     predicates: HashMap<PredicateName, usize>,
@@ -62,6 +65,8 @@ pub struct PreparedProgram {
     /// The input contracts validation observed, kept for the
     /// [`ValidatedProgram`] view.
     contracts: Contracts,
+    /// The programme's aggregates, numbered for the evaluator's memo.
+    numbering: Arc<Numbering>,
 }
 
 impl PreparedProgram {
@@ -77,7 +82,9 @@ impl PreparedProgram {
             .iter()
             .map(|inv| ImpactPlan::with_definitions(inv, &program.definitions))
             .collect();
+        let program = Arc::new(program);
         Ok(Self {
+            numbering: Arc::new(Numbering::of(Arc::clone(&program))),
             impact,
             model_hash: crate::format::canonical_hash(&program),
             transformations: position_index(&program.transformations, |t| t.name.clone()),
@@ -114,7 +121,12 @@ impl PreparedProgram {
             &self.program.invariants,
             &self.program.definitions,
             &self.impact,
+            &self.numbering,
         )
+    }
+
+    pub(crate) fn numbering(&self) -> &Numbering {
+        &self.numbering
     }
 
     /// A borrowed proof-of-validity view, for the analysis API that
