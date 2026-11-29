@@ -232,3 +232,79 @@ fn zero_divisors_keep_their_own_name() {
         "expected DivisionByZero, got: {err:?}"
     );
 }
+
+#[test]
+fn remainder_is_exact_for_a_wide_divisor_at_a_larger_scale() {
+    // rust_decimal 1.43 gives 0.764... and 0.923... here; both are 0.
+    for (a, b) in [
+        (MAX, "1.00000000000000000000"),
+        ("4294967295", "1.0000000000000000000000000000"),
+    ] {
+        let t = transformation(
+            "probe",
+            params(&[]),
+            vec![require(eq(
+                modulo(term(dec(a)), term(dec(b))),
+                term(dec("0")),
+            ))],
+        );
+        let outcome = propose_with_test_actor(&t, vec![], &State::default(), &[], &[])
+            .expect("the remainder evaluates");
+        assert!(
+            matches!(outcome, Outcome::Accepted { .. }),
+            "{a} % {b}: {outcome:?}"
+        );
+    }
+}
+
+/// A case-bounded check seeds the case from the change, so the remainder
+/// it computes uses the change's scale, where the whole check binds the
+/// value the state held. With an inexact `%` the two disagreed and a
+/// lawful act was refused; exact, they agree.
+#[test]
+fn a_bounded_check_and_the_whole_check_agree_on_a_remainder() {
+    use crate::ir_builder::{and, assert_, implies, invariant, predicate, program};
+    let p = program("scales")
+        .predicates(vec![
+            predicate("A").decimal("k").build(),
+            predicate("B").decimal("k").build(),
+        ])
+        .invariants(vec![invariant(
+            "whole_units",
+            implies(
+                and(vec![claim("A", vec![var("k")]), claim("B", vec![var("k")])]),
+                eq(
+                    modulo(term(dec("4294967295")), term(var("k"))),
+                    term(dec("0")),
+                ),
+            ),
+        )])
+        .transformations(vec![transformation(
+            "mark",
+            params(&["k"]),
+            vec![assert_("B", vec![var("k")])],
+        )])
+        .build();
+    let prepared = crate::PreparedProgram::new(p).expect("validates");
+    let pre = State::from_claims(vec![claim_instance("A", &[dec_str("1")])]);
+    let wide = dec_str("1.0000000000000000000000000000");
+    let t = crate::Transition {
+        transformation_name: "mark".into(),
+        args: vec![wide.clone()],
+        actor: crate::kernel_tests::support::test_actor(),
+        decided_at: None,
+    };
+    let decided = prepared
+        .decide(&t, &pre, &mut crate::kernel_tests::support::fresh())
+        .expect("decides")
+        .expect("the act exists");
+    let after = pre.with_delta(&[claim_instance("B", &[wide])], &[]);
+    let whole =
+        crate::derive::eval_invariant(&prepared.program().invariants[0], &after, Some(&pre), &[])
+            .expect("evaluates");
+    assert!(whole, "the candidate keeps the rule");
+    assert!(
+        matches!(decided, crate::propose::Decided::Accepted { .. }),
+        "{decided:?}"
+    );
+}
