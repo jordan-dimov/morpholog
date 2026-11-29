@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::definitions::DefinitionTable;
 
-use crate::eval::{EvalContext, EvalError, Failure, Memo, eval_value, find_failure, find_matches};
+use crate::eval::{
+    EvalContext, EvalError, Failure, Memo, Numbering, eval_value, find_failure, find_matches,
+};
 use crate::ir::{Definition, DerivedClaim, Invariant, Prop, Var};
 use crate::propose::WitnessBinding;
 use crate::state::{Bindings, Bound, ClaimInstance, EvalValue, EvalValueOrd, State, StateRef};
@@ -29,7 +31,7 @@ pub(crate) fn eval_invariant(
     pre_state: Option<&State>,
     definitions: &[Definition],
 ) -> Result<bool, EvalError> {
-    eval_invariant_over(inv, state.into(), pre_state, definitions)
+    eval_invariant_over(inv, state.into(), pre_state, definitions, None)
 }
 
 /// [`eval_invariant`] over whatever the evaluation reads, a candidate
@@ -39,8 +41,9 @@ pub(crate) fn eval_invariant_over(
     state: StateRef<'_>,
     pre_state: Option<&State>,
     definitions: &[Definition],
+    numbering: Option<&Numbering>,
 ) -> Result<bool, EvalError> {
-    in_invariant_context(state, pre_state, definitions, |ctx| {
+    in_invariant_context(state, pre_state, definitions, numbering, |ctx| {
         let matches = find_matches(&inv.body, ctx)?;
         Ok(!matches.is_empty())
     })
@@ -96,7 +99,7 @@ pub(crate) fn eval_invariant_cases(
     definitions: &[Definition],
     cases: &[BTreeMap<Var, EvalValue>],
 ) -> Result<bool, EvalError> {
-    eval_invariant_cases_over(inv, state.into(), pre_state, definitions, cases)
+    eval_invariant_cases_over(inv, state.into(), pre_state, definitions, None, cases)
 }
 
 pub(crate) fn eval_invariant_cases_over(
@@ -104,45 +107,48 @@ pub(crate) fn eval_invariant_cases_over(
     state: StateRef<'_>,
     pre_state: Option<&State>,
     definitions: &[Definition],
+    numbering: Option<&Numbering>,
     cases: &[BTreeMap<Var, EvalValue>],
 ) -> Result<bool, EvalError> {
-    in_invariant_context(state, pre_state, definitions, |ctx| match &inv.body {
-        Prop::Implies { left, right }
-        | Prop::Forall {
-            source: left,
-            body: right,
-            ..
-        } => {
-            let mut holds = true;
-            for_each_case_match(left, ctx, cases, |m| {
-                if find_matches(right, &ctx.with_bindings(m))?.is_empty() {
-                    holds = false;
-                }
-                Ok(true)
-            })?;
-            Ok(holds)
+    in_invariant_context(state, pre_state, definitions, numbering, |ctx| {
+        match &inv.body {
+            Prop::Implies { left, right }
+            | Prop::Forall {
+                source: left,
+                body: right,
+                ..
+            } => {
+                let mut holds = true;
+                for_each_case_match(left, ctx, cases, |m| {
+                    if find_matches(right, &ctx.with_bindings(m))?.is_empty() {
+                        holds = false;
+                    }
+                    Ok(true)
+                })?;
+                Ok(holds)
+            }
+            // Every case is evaluated before the answer, so an error in a
+            // later case wins over a match in an earlier one.
+            Prop::Not(inner) => {
+                let mut matched = false;
+                for_each_case_match(inner, ctx, cases, |_| {
+                    matched = true;
+                    Ok(true)
+                })?;
+                Ok(!matched)
+            }
+            Prop::Claim { .. }
+            | Prop::Defined { .. }
+            | Prop::Exists { .. }
+            | Prop::And(_)
+            | Prop::Or(_)
+            | Prop::Pre(_)
+            | Prop::Xor(..)
+            | Prop::Eq(..)
+            | Prop::Neq(..)
+            | Prop::Compare { .. }
+            | Prop::In(..) => Ok(!find_matches(&inv.body, ctx)?.is_empty()),
         }
-        // Every case is evaluated before the answer, so an error in a
-        // later case wins over a match in an earlier one.
-        Prop::Not(inner) => {
-            let mut matched = false;
-            for_each_case_match(inner, ctx, cases, |_| {
-                matched = true;
-                Ok(true)
-            })?;
-            Ok(!matched)
-        }
-        Prop::Claim { .. }
-        | Prop::Defined { .. }
-        | Prop::Exists { .. }
-        | Prop::And(_)
-        | Prop::Or(_)
-        | Prop::Pre(_)
-        | Prop::Xor(..)
-        | Prop::Eq(..)
-        | Prop::Neq(..)
-        | Prop::Compare { .. }
-        | Prop::In(..) => Ok(!find_matches(&inv.body, ctx)?.is_empty()),
     })
 }
 
@@ -159,7 +165,7 @@ pub(crate) fn invariant_witness_cases(
     definitions: &[Definition],
     cases: &[BTreeMap<Var, EvalValue>],
 ) -> Result<Diagnosis, EvalError> {
-    invariant_witness_cases_over(inv, state.into(), pre_state, definitions, cases)
+    invariant_witness_cases_over(inv, state.into(), pre_state, definitions, None, cases)
 }
 
 pub(crate) fn invariant_witness_cases_over(
@@ -167,9 +173,10 @@ pub(crate) fn invariant_witness_cases_over(
     state: StateRef<'_>,
     pre_state: Option<&State>,
     definitions: &[Definition],
+    numbering: Option<&Numbering>,
     cases: &[BTreeMap<Var, EvalValue>],
 ) -> Result<Diagnosis, EvalError> {
-    in_invariant_context(state, pre_state, definitions, |ctx| {
+    in_invariant_context(state, pre_state, definitions, numbering, |ctx| {
         let (left, right) = match &inv.body {
             Prop::Implies { left, right } => (left, right),
             Prop::Forall { source, body, .. } => (source, body),
@@ -260,7 +267,7 @@ pub(crate) fn invariant_witness(
     pre_state: Option<&State>,
     definitions: &[Definition],
 ) -> Result<Diagnosis, EvalError> {
-    invariant_witness_over(inv, state.into(), pre_state, definitions)
+    invariant_witness_over(inv, state.into(), pre_state, definitions, None)
 }
 
 pub(crate) fn invariant_witness_over(
@@ -268,8 +275,9 @@ pub(crate) fn invariant_witness_over(
     state: StateRef<'_>,
     pre_state: Option<&State>,
     definitions: &[Definition],
+    numbering: Option<&Numbering>,
 ) -> Result<Diagnosis, EvalError> {
-    in_invariant_context(state, pre_state, definitions, |ctx| {
+    in_invariant_context(state, pre_state, definitions, numbering, |ctx| {
         // A negated body witnesses nothing, as the case-bound path says;
         // any other body with nothing to descend into is its own leaf.
         if matches!(inv.body, Prop::Not(_)) {
@@ -288,10 +296,11 @@ fn in_invariant_context<T>(
     state: StateRef<'_>,
     pre_state: Option<&State>,
     definitions: &[Definition],
+    numbering: Option<&Numbering>,
     body: impl FnOnce(&EvalContext<'_>) -> Result<T, EvalError>,
 ) -> Result<T, EvalError> {
     let bindings = Bindings::new();
-    let memo = Memo::default();
+    let memo = Memo::numbered(numbering);
     let ctx = EvalContext::over(
         state,
         pre_state,

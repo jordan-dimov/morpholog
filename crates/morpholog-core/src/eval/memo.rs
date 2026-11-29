@@ -12,13 +12,19 @@
 //! mentions, and the state it reads. Exact means as written: `7` and
 //! `7.0` are equal to the kernel and different keys here, so a result
 //! never carries another binding's scale.
+//!
+//! A prepared programme numbers its aggregates once (see [`Numbering`]),
+//! so an evaluation finds a node's entry by its number instead of hashing
+//! the node, and learns what the node mentions without walking it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use crate::fold::{Node, walk_value};
-use crate::ir::{Prop, Term, Unit, ValueExpr, Var};
+use crate::definitions::DefinitionTable;
+use crate::fold::{Node, walk_prop, walk_stmt, walk_value};
+use crate::ir::{Program, Prop, Term, Unit, ValueExpr, Var};
 use crate::state::EvalValue;
 
 use super::prefix::{Group, Shape, exists_as_count, might_be_ordered, recognise};
@@ -45,13 +51,124 @@ pub(crate) fn memo_on() -> bool {
     true
 }
 
+/// Every `sum`, `max` and `min` a programme holds, numbered when the
+/// programme is prepared. Structurally identical nodes share a number, so
+/// the copies a body `let` leaves share one entry, as they do by
+/// structure.
+///
+/// A node is found by its address. That is sound because the numbering
+/// holds the programme: each address it records stays that node for as
+/// long as the numbering lives, and no other live node can have it. A
+/// node built during evaluation is not in the table and is keyed by
+/// structure.
+pub(crate) struct Numbering {
+    _program: Arc<Program>,
+    numbers: HashMap<usize, usize>,
+    facts: Vec<Facts>,
+}
+
+impl std::fmt::Debug for Numbering {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Numbering({} aggregates)", self.facts.len())
+    }
+}
+
+impl Numbering {
+    pub(crate) fn of(program: Arc<Program>) -> Self {
+        let definitions = DefinitionTable::new(&program.definitions);
+        let mut by_structure: HashMap<&ValueExpr, usize> = HashMap::new();
+        let mut numbers = HashMap::new();
+        let mut facts = Vec::new();
+        each_node(&program, &mut |n| {
+            if let Node::Value(node @ (ValueExpr::Sum { .. } | ValueExpr::Extremum { .. })) = n {
+                let number = *by_structure.entry(node).or_insert_with(|| {
+                    facts.push(Facts::of(node, definitions));
+                    facts.len() - 1
+                });
+                numbers.insert(std::ptr::from_ref(node).addr(), number);
+            }
+        });
+        Self {
+            _program: program,
+            numbers,
+            facts,
+        }
+    }
+
+    pub(crate) fn number(&self, node: &ValueExpr) -> Option<usize> {
+        self.numbers.get(&std::ptr::from_ref(node).addr()).copied()
+    }
+}
+
+/// Every node an evaluation under a prepared programme can meet as the
+/// programme holds it: definitions, invariants and transformation bodies.
+fn each_node<'a>(program: &'a Program, visit: &mut dyn FnMut(Node<'a>)) {
+    for definition in &program.definitions {
+        if let Some(body) = definition.body.as_prop() {
+            walk_prop(body, visit);
+        } else if let Some(body) = definition.body.as_value() {
+            walk_value(body, visit);
+        }
+    }
+    for invariant in &program.invariants {
+        walk_prop(&invariant.body, visit);
+    }
+    for stmt in program.transformations.iter().flat_map(|t| &t.body) {
+        walk_stmt(stmt, visit);
+    }
+}
+
+/// What the memo needs to know of a node besides its results.
+struct Facts {
+    mentions: Box<[Var]>,
+    /// The node as a sum over a set in an order, when it is one.
+    shape: Option<Shape>,
+}
+
+impl Facts {
+    fn of(node: &ValueExpr, definitions: DefinitionTable<'_>) -> Self {
+        Self {
+            mentions: mentions(node),
+            shape: recognise(node, definitions),
+        }
+    }
+}
+
+/// A node's facts: the numbering's, or the memo's own for a node the
+/// numbering does not hold.
+enum FactsRef<'p> {
+    Numbered(&'p Facts),
+    Seen(Rc<Facts>),
+}
+
+impl std::ops::Deref for FactsRef<'_> {
+    type Target = Facts;
+    fn deref(&self) -> &Facts {
+        match self {
+            Self::Numbered(facts) => facts,
+            Self::Seen(facts) => facts,
+        }
+    }
+}
+
+/// Where a node's entry is kept.
+#[derive(Clone, Copy)]
+enum Slot<'n> {
+    Numbered(usize),
+    Node(&'n ValueExpr),
+}
+
 /// Created where one evaluation starts and dropped where it ends: a
 /// transformation's body, an invariant's judgement, a derived claim's rows.
 #[derive(Default)]
-pub(crate) struct Memo {
-    /// Keyed by structure, not address: a node built during evaluation
-    /// (an `xor` lowered on the fly) can reuse a freed address.
-    entries: RefCell<HashMap<ValueExpr, Entry>>,
+pub(crate) struct Memo<'p> {
+    numbering: Option<&'p Numbering>,
+    /// Entries of numbered nodes, by number.
+    numbered: RefCell<Vec<Entry>>,
+    /// Entries of other nodes, keyed by structure, not address: a node
+    /// built during evaluation (an `xor` lowered on the fly) can reuse a
+    /// freed address.
+    entries: RefCell<HashMap<ValueExpr, (Rc<Facts>, Entry)>>,
     /// Each `exists` met, by address, with the node itself and the count
     /// it is answered through when that count is a sum over a set in an
     /// order. The address saves hashing the node on every call; the node
@@ -65,11 +182,9 @@ pub(crate) struct Memo {
 /// An `exists`, and the count it is answered through, if any.
 type ExistsEntry = (Prop, Option<Rc<ValueExpr>>);
 
+#[derive(Default)]
 struct Entry {
-    mentions: Rc<[Var]>,
     results: HashMap<Key, Result<EvalValue, EvalError>>,
-    /// The node as a sum over a set in an order, when it is one.
-    shape: Option<Rc<Shape>>,
     /// Its sorted groups, keyed as `results` is with the probe left out.
     groups: HashMap<Key, Rc<Group>>,
 }
@@ -109,7 +224,7 @@ fn exact(value: &EvalValue) -> Exact {
 }
 
 /// Every variable the node names, in its own order, once.
-fn mentions(node: &ValueExpr) -> Rc<[Var]> {
+fn mentions(node: &ValueExpr) -> Box<[Var]> {
     let mut out: Vec<Var> = Vec::new();
     walk_value(node, &mut |n| {
         let var = match n {
@@ -125,7 +240,15 @@ fn mentions(node: &ValueExpr) -> Rc<[Var]> {
     out.into()
 }
 
-impl Memo {
+impl<'p> Memo<'p> {
+    /// A memo that finds `numbering`'s nodes by number.
+    pub(crate) fn numbered(numbering: Option<&'p Numbering>) -> Self {
+        Self {
+            numbering,
+            ..Self::default()
+        }
+    }
+
     /// `node`'s result under `ctx`, computed by `compute` only if this
     /// evaluation has not computed it already. No borrow is held while
     /// computing: a miss may evaluate another aggregate.
@@ -135,18 +258,16 @@ impl Memo {
         ctx: &EvalContext<'_>,
         compute: impl FnOnce() -> Result<EvalValue, EvalError>,
     ) -> Result<EvalValue, EvalError> {
-        let (mentions, shape) = self.entry(node, ctx);
-        let key = key(&mentions, ctx, &[]);
+        let (slot, facts) = self.entry(node, ctx);
+        let key = key(&facts.mentions, ctx, &[]);
         if let Some(found) = self
-            .entries
-            .borrow()
-            .get(node)
-            .and_then(|entry| entry.results.get(&key))
+            .with_entry(slot, |entry| entry.results.get(&key).cloned())
+            .flatten()
         {
-            return found.clone();
+            return found;
         }
-        if let Some(answer) = shape.and_then(|shape| {
-            let group = self.group(node, &mentions, &shape, ctx)?;
+        if let Some(answer) = facts.shape.as_ref().and_then(|shape| {
+            let group = self.group(slot, &facts.mentions, shape, ctx)?;
             let answer = shape.answer(&group, ctx.bindings)?;
             self.probes_answered.set(self.probes_answered.get() + 1);
             Some(answer)
@@ -155,27 +276,49 @@ impl Memo {
         }
         let result = compute();
         self.computed.set(self.computed.get() + 1);
-        if let Some(entry) = self.entries.borrow_mut().get_mut(node) {
-            entry.results.insert(key, result.clone());
-        }
+        self.with_entry(slot, |entry| entry.results.insert(key, result.clone()));
         result
     }
 
-    /// The node's mentions and shape, recorded on first sight.
-    /// The node is cloned only the first time it is seen.
-    fn entry(&self, node: &ValueExpr, ctx: &EvalContext<'_>) -> (Rc<[Var]>, Option<Rc<Shape>>) {
-        if let Some(entry) = self.entries.borrow().get(node) {
-            return (Rc::clone(&entry.mentions), entry.shape.clone());
+    /// Where the node's entry is kept, and its facts: the numbering's,
+    /// or worked out on first sight and the node cloned then.
+    fn entry<'n>(&self, node: &'n ValueExpr, ctx: &EvalContext<'_>) -> (Slot<'n>, FactsRef<'p>) {
+        if let Some((numbering, number)) = self
+            .numbering
+            .and_then(|numbering| Some((numbering, numbering.number(node)?)))
+        {
+            return (
+                Slot::Numbered(number),
+                FactsRef::Numbered(&numbering.facts[number]),
+            );
         }
-        let entry = Entry {
-            mentions: mentions(node),
-            results: HashMap::new(),
-            shape: recognise(node, ctx.definitions).map(Rc::new),
-            groups: HashMap::new(),
-        };
-        let found = (Rc::clone(&entry.mentions), entry.shape.clone());
-        self.entries.borrow_mut().insert(node.clone(), entry);
-        found
+        if let Some((facts, _)) = self.entries.borrow().get(node) {
+            return (Slot::Node(node), FactsRef::Seen(Rc::clone(facts)));
+        }
+        let facts = Rc::new(Facts::of(node, ctx.definitions));
+        self.entries
+            .borrow_mut()
+            .insert(node.clone(), (Rc::clone(&facts), Entry::default()));
+        (Slot::Node(node), FactsRef::Seen(facts))
+    }
+
+    /// `f` over the slot's entry, which `entry` has made. The borrow ends
+    /// with `f`.
+    fn with_entry<T>(&self, slot: Slot<'_>, f: impl FnOnce(&mut Entry) -> T) -> Option<T> {
+        match slot {
+            Slot::Numbered(number) => {
+                let mut numbered = self.numbered.borrow_mut();
+                if numbered.len() <= number {
+                    numbered.resize_with(number + 1, Entry::default);
+                }
+                Some(f(&mut numbered[number]))
+            }
+            Slot::Node(node) => self
+                .entries
+                .borrow_mut()
+                .get_mut(node)
+                .map(|(_, entry)| f(entry)),
+        }
     }
 
     /// Whether `exists` holds, answered from the sorted group of the
@@ -203,9 +346,9 @@ impl Memo {
                 count?
             }
         };
-        let (mentions, shape) = self.entry(&count, ctx);
-        let shape = shape?;
-        let group = self.group(&count, &mentions, &shape, ctx)?;
+        let (slot, facts) = self.entry(&count, ctx);
+        let shape = facts.shape.as_ref()?;
+        let group = self.group(slot, &facts.mentions, shape, ctx)?;
         let holds = shape.any_before(&group, ctx.bindings)?;
         self.probes_answered.set(self.probes_answered.get() + 1);
         Some(holds)
@@ -215,7 +358,7 @@ impl Memo {
     /// when the shape does not apply here.
     fn group(
         &self,
-        node: &ValueExpr,
+        slot: Slot<'_>,
         mentions: &[Var],
         shape: &Shape,
         ctx: &EvalContext<'_>,
@@ -225,10 +368,8 @@ impl Memo {
         }
         let group_key = key(mentions, ctx, &shape.probe_vars);
         let known = self
-            .entries
-            .borrow()
-            .get(node)
-            .and_then(|entry| entry.groups.get(&group_key).cloned());
+            .with_entry(slot, |entry| entry.groups.get(&group_key).cloned())
+            .flatten();
         let group = match known {
             Some(group) => group,
             None => {
@@ -236,9 +377,9 @@ impl Memo {
                 // evaluate other aggregates.
                 let group = Rc::new(shape.build(ctx));
                 self.groups_built.set(self.groups_built.get() + 1);
-                if let Some(entry) = self.entries.borrow_mut().get_mut(node) {
-                    entry.groups.insert(group_key, Rc::clone(&group));
-                }
+                self.with_entry(slot, |entry| {
+                    entry.groups.insert(group_key, Rc::clone(&group))
+                });
                 group
             }
         };
@@ -438,6 +579,69 @@ mod tests {
         }
         assert_eq!(seen, ["7", "7.0", "7"]);
         assert_eq!(memo.computed(), 2);
+    }
+
+    /// A programme whose rule reads one hour's figure three times and a
+    /// figure that reads no hour once.
+    fn hourly() -> (crate::ir::Program, Prop) {
+        use crate::ir_builder::{invariant, program};
+        let everything = sum(var("q"), claim("Trade", vec![wildcard(), var("q")]));
+        let rule = forall(
+            "h",
+            claim("Hour", vec![var("h")]),
+            le(
+                add(
+                    add(add(hour_total(), hour_total()), hour_total()),
+                    everything,
+                ),
+                term(crate::ir_builder::dec("1000")),
+            ),
+        );
+        let p = program("hourly")
+            .invariants(vec![invariant("per_hour", rule.clone())])
+            .build();
+        (p, rule)
+    }
+
+    /// The copies a `let` leaves share one number, as they share one
+    /// entry by structure, so the numbered memo computes what the
+    /// structural one does.
+    #[test]
+    fn copies_of_a_figure_share_one_number() {
+        let (p, _) = hourly();
+        let p = std::sync::Arc::new(p);
+        let numbering = super::Numbering::of(std::sync::Arc::clone(&p));
+        assert_eq!(numbering.facts.len(), 2);
+        assert_eq!(numbering.numbers.len(), 4);
+        let state = hours(24);
+        let bindings = Bindings::new();
+        let memo = Memo::numbered(Some(&numbering));
+        let ctx = EvalContext::new(&state, None, &bindings, None, DefinitionTable::new(&[]))
+            .with_memo(&memo);
+        assert!(
+            !find_matches(&p.invariants[0].body, &ctx)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(memo.computed(), 24 + 1);
+        assert!(memo.entries.borrow().is_empty(), "every node was numbered");
+    }
+
+    /// A node equal to the programme's but held elsewhere is not in the
+    /// numbering: it is keyed by structure and gives the same answers.
+    #[test]
+    fn a_node_the_programme_does_not_hold_is_keyed_by_structure() {
+        let (p, rule) = hourly();
+        let numbering = super::Numbering::of(std::sync::Arc::new(p));
+        let state = hours(24);
+        let bindings = Bindings::new();
+        let memo = Memo::numbered(Some(&numbering));
+        let ctx = EvalContext::new(&state, None, &bindings, None, DefinitionTable::new(&[]))
+            .with_memo(&memo);
+        assert!(!find_matches(&rule, &ctx).unwrap().is_empty());
+        assert_eq!(memo.computed(), 24 + 1);
+        assert!(memo.numbered.borrow().is_empty(), "no node was numbered");
+        assert_eq!(memo.entries.borrow().len(), 2);
     }
 
     /// One figure inside and outside `pre(...)` reads two states.

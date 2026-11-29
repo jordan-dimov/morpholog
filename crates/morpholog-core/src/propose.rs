@@ -504,6 +504,10 @@ impl<'a> Vocabulary<'a> {
             .and_then(|p| p.intent(name))
             .map(|d| d.args.as_slice())
     }
+
+    fn numbering(self) -> Option<&'a crate::eval::Numbering> {
+        self.0.map(crate::PreparedProgram::numbering)
+    }
 }
 
 /// `propose` with a per-statement and per-invariant trace, returned on
@@ -743,7 +747,7 @@ pub(crate) fn stage_delta_inner(
     // One memo for the whole body: every statement reads the same
     // pre-state, and the key holds the bindings, so a figure or a
     // grouped structure one statement computed is valid for the next.
-    let memo = Memo::default();
+    let memo = Memo::numbered(vocabulary.numbering());
     for stmt in &transformation.body {
         match execute_stmt(
             vocabulary,
@@ -800,6 +804,7 @@ fn judge_invariants(
     trace: &mut TraceSink<'_>,
 ) -> Result<Option<RejectionReason>, EvalError> {
     let definitions = admission.definitions();
+    let numbering = admission.numbering();
     for (inv, plan) in admission.invariants().iter().zip(admission.plans()) {
         // Check only the cases the change could affect.
         let cases = match plan.classify(&effective.asserted, &effective.retracted) {
@@ -808,12 +813,13 @@ fn judge_invariants(
             Impact::Bounded(cases) => Some(cases),
         };
         let held = match &cases {
-            None => eval_invariant_over(inv, view, Some(pre_state), definitions)?,
+            None => eval_invariant_over(inv, view, Some(pre_state), definitions, numbering)?,
             Some(cases) => crate::derive::eval_invariant_cases_over(
                 inv,
                 view,
                 Some(pre_state),
                 definitions,
+                numbering,
                 cases,
             )?,
         };
@@ -828,14 +834,19 @@ fn judge_invariants(
             // Found only on refusal, and only among the checked cases, so
             // it never blames a case the transition did not touch.
             let diagnosis = match &cases {
-                None => {
-                    crate::derive::invariant_witness_over(inv, view, Some(pre_state), definitions)?
-                }
+                None => crate::derive::invariant_witness_over(
+                    inv,
+                    view,
+                    Some(pre_state),
+                    definitions,
+                    numbering,
+                )?,
                 Some(cases) => crate::derive::invariant_witness_cases_over(
                     inv,
                     view,
                     Some(pre_state),
                     definitions,
+                    numbering,
                     cases,
                 )?,
             };
@@ -958,7 +969,7 @@ pub(crate) fn execute_stmt(
     bindings: &mut Bindings,
     transition: Option<&Transition>,
     definitions: DefinitionTable<'_>,
-    memo: &Memo,
+    memo: &Memo<'_>,
     asserted: &mut Vec<ClaimInstance>,
     retracted: &mut Vec<ClaimInstance>,
     emitted: &mut Vec<IntentInstance>,
@@ -1369,7 +1380,7 @@ fn run_block(
     bindings: &mut Bindings,
     transition: Option<&Transition>,
     definitions: DefinitionTable<'_>,
-    memo: &Memo,
+    memo: &Memo<'_>,
     asserted: &mut Vec<ClaimInstance>,
     retracted: &mut Vec<ClaimInstance>,
     emitted: &mut Vec<IntentInstance>,

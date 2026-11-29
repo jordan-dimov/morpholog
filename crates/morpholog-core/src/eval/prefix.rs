@@ -682,7 +682,7 @@ mod tests {
         state: &State,
         definitions: &[Definition],
         bindings: &Bindings,
-        memo: Option<&Memo>,
+        memo: Option<&Memo<'_>>,
     ) -> String {
         let ctx = EvalContext::new(
             state,
@@ -1044,7 +1044,7 @@ mod tests {
         state: &State,
         definitions: &[Definition],
         bindings: &Bindings,
-        memo: Option<&Memo>,
+        memo: Option<&Memo<'_>>,
     ) -> String {
         let ctx = EvalContext::new(
             state,

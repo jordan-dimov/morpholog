@@ -18,6 +18,7 @@ mod eval;
 mod eval_arms;
 mod explain;
 mod impact;
+mod numbering;
 mod period_index_semantics;
 mod period_start_of_semantics;
 mod periods;

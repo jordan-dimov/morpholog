@@ -264,7 +264,7 @@ pub(crate) struct EvalContext<'a> {
     /// This evaluation's computed aggregates, when it keeps them. Absent
     /// for the whole of a recursive condition's fixpoint, where a body's
     /// answer grows between rounds.
-    memo: Option<&'a Memo>,
+    memo: Option<&'a Memo<'a>>,
 }
 
 type SumResults<'a> = std::collections::HashMap<*const ValueExpr, &'a Result<EvalValue, EvalError>>;
@@ -308,7 +308,7 @@ impl<'a> EvalContext<'a> {
     }
 
     /// Keep this evaluation's aggregates in `memo`.
-    pub(crate) fn with_memo(self, memo: &'a Memo) -> Self {
+    pub(crate) fn with_memo(self, memo: &'a Memo<'a>) -> Self {
         Self {
             memo: memo::memo_on().then_some(memo),
             ..self
@@ -2566,8 +2566,8 @@ mod prefix;
 pub use prefix::ordered_sums;
 mod recursion;
 
-pub(crate) use memo::Memo;
 #[cfg(feature = "memo-differential")]
 pub use memo::set_memo;
+pub(crate) use memo::{Memo, Numbering};
 #[cfg(test)]
 mod tests;
