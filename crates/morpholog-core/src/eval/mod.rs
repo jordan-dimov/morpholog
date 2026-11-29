@@ -2566,8 +2566,8 @@ mod prefix;
 pub use prefix::ordered_sums;
 mod recursion;
 
-#[cfg(feature = "memo-differential")]
-pub use memo::set_memo;
 pub(crate) use memo::{Memo, Numbering};
+#[cfg(feature = "memo-differential")]
+pub use memo::{set_memo, set_numbering};
 #[cfg(test)]
 mod tests;

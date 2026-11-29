@@ -51,6 +51,27 @@ pub(crate) fn memo_on() -> bool {
     true
 }
 
+#[cfg(feature = "memo-differential")]
+static UNNUMBERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the memo differentials only, built with `memo-differential`: memos
+/// made after `set_numbering(false)` key every node by structure, as an
+/// unprepared evaluation does, until `set_numbering(true)`. Process-wide.
+#[cfg(feature = "memo-differential")]
+pub fn set_numbering(on: bool) {
+    UNNUMBERED.store(!on, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(feature = "memo-differential")]
+fn numbering_on() -> bool {
+    !UNNUMBERED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(not(feature = "memo-differential"))]
+fn numbering_on() -> bool {
+    true
+}
+
 /// Every `sum`, `max` and `min` a programme holds, numbered when the
 /// programme is prepared. Structurally identical nodes share a number, so
 /// the copies a body `let` leaves share one entry, as they do by
@@ -244,7 +265,7 @@ impl<'p> Memo<'p> {
     /// A memo that finds `numbering`'s nodes by number.
     pub(crate) fn numbered(numbering: Option<&'p Numbering>) -> Self {
         Self {
-            numbering,
+            numbering: numbering.filter(|_| numbering_on()),
             ..Self::default()
         }
     }
