@@ -1870,9 +1870,11 @@ fn extremum_of(builtin: Builtin, a: &EvalValue, b: &EvalValue) -> Result<EvalVal
 /// exact or refused: the result is the mathematical one when a decimal
 /// can hold it, and an error otherwise, never a rounded figure. `/`
 /// rounds by its own rule (28 digits, half to even), since most
-/// quotients have no exact decimal. `%` is exact by construction. The
-/// plain rust_decimal operators panic on overflow, so every call is
-/// checked; a zero divisor gets its own error.
+/// quotients have no exact decimal. `%` is exact: rust_decimal's own
+/// remainder can be wrong for a wide divisor at a much larger scale, so
+/// it is kept only where it equals the exact one. The plain rust_decimal
+/// operators panic on overflow, so every call is checked; a zero divisor
+/// gets its own error.
 fn checked_decimal_op(op: ArithOp, a: Decimal, b: Decimal) -> Result<Decimal, EvalError> {
     let out_of_range =
         || EvalError::ArithOutOfRange(format!("{a} {op} {b} exceeds the exact decimal range"));
@@ -1904,10 +1906,29 @@ fn checked_decimal_op(op: ArithOp, a: Decimal, b: Decimal) -> Result<Decimal, Ev
             if b == Decimal::ZERO {
                 return Err(EvalError::DivisionByZero);
             }
-            a.checked_rem(b)
+            // rust_decimal's own result where it is the exact one, so a
+            // remainder keeps the digits it has today.
+            match (a.checked_rem(b), exact_rem(a, b)) {
+                (Some(r), Some(exact)) if r == exact => Some(r),
+                (_, exact) => exact,
+            }
         }
     };
     result.ok_or_else(out_of_range)
+}
+
+/// `a % b` computed exactly, `b` not zero: both counted in units at the
+/// larger scale, the integer remainder taken, with the dividend's sign.
+/// It always fits a decimal at that scale: its magnitude is below both
+/// counts', and the operand already at that scale counts in its own
+/// mantissa.
+fn exact_rem(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let scale = a.scale().max(b.scale());
+    let units = match (units_at(a, scale), units_at(b, scale)) {
+        (Some(x), Some(y)) => x % y,
+        _ => i128::try_from(Exact::at_scale(a, scale) % Exact::at_scale(b, scale)).ok()?,
+    };
+    Decimal::try_from_i128_with_scale(units, scale).ok()
 }
 
 const MANTISSA_LIMIT: i128 = 1 << 96;

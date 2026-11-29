@@ -326,6 +326,34 @@ transformation share(amount, parts):
         &decided,
     );
 
+    // A remainder by a divisor wide in digits at a much larger scale:
+    // exactly zero, which version 6 computed as 0.764... and refused.
+    let program = morpholog_surface::parse_program(
+        "
+program remainders
+
+transformation whole_units(amount, unit):
+    require amount % unit = 0
+",
+    )
+    .unwrap();
+    let t = program.transformation("whole_units").unwrap();
+    let (input, decided) = proposal_case(
+        &program,
+        t,
+        vec![
+            morpholog_test_support::dec_str("79228162514264337593543950335"),
+            morpholog_test_support::dec_str("1.00000000000000000000"),
+        ],
+        &State::default(),
+    );
+    record(
+        out,
+        "fixture/remainder/wide_divisor".to_string(),
+        &input,
+        &decided,
+    );
+
     // A consequent `or` over a history that already violates it: a
     // change to the valid case `a` is admitted, a change to the
     // violated case `b` is still refused. Which cases admission checks

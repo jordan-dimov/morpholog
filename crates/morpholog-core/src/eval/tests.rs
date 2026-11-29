@@ -856,3 +856,71 @@ fn every_kernel_error_has_one_published_kind() {
     let named: Vec<&str> = every.iter().map(EvalError::kind).collect();
     assert_eq!(named, EvalError::KINDS);
 }
+
+/// `%` against integer arithmetic: each pair counted in units at the
+/// larger scale, the integer remainder taken with the dividend's sign.
+/// Mantissas at the edges of 64 and 96 bits, every scale, both signs. The
+/// result equals the reference, fits, and where rust_decimal's own
+/// remainder is right it is kept as written.
+#[test]
+fn remainder_matches_integer_arithmetic() {
+    use num_bigint::BigInt;
+    let mantissas: [i128; 9] = [
+        1,
+        7,
+        (1 << 64) - 1,
+        1 << 64,
+        4_294_967_295,
+        10i128.pow(20),
+        (1 << 95) + 12345,
+        (1 << 96) - 1,
+        999_999_999_999_999_999_999_999_999,
+    ];
+    let mut values = Vec::new();
+    for m in mantissas {
+        for scale in [0u32, 1, 9, 18, 19, 20, 27, 28] {
+            for m in [m, -m] {
+                values.push(Decimal::from_i128_with_scale(m, scale));
+            }
+        }
+    }
+    let (mut checked, mut corrected) = (0, 0);
+    for &a in &values {
+        for &b in &values {
+            let scale = a.scale().max(b.scale());
+            let at =
+                |d: Decimal| BigInt::from(d.mantissa()) * BigInt::from(10).pow(scale - d.scale());
+            let reference = at(a) % at(b);
+            let got = checked_decimal_op(ArithOp::Mod, a, b).expect("a remainder always fits");
+            assert_eq!(at(got), reference, "{a} % {b} gave {got}");
+            match a.checked_rem(b) {
+                Some(r) if at(r) == reference => {
+                    assert_eq!(got.serialize(), r.serialize(), "{a} % {b} kept its digits");
+                }
+                _ => corrected += 1,
+            }
+            checked += 1;
+        }
+    }
+    assert!(
+        corrected > 0,
+        "the pairs reach rust_decimal's wrong remainders"
+    );
+    assert!(checked > 20_000, "pairs checked: {checked}");
+}
+
+#[test]
+fn remainder_by_zero_keeps_its_name() {
+    for a in [
+        Decimal::ZERO,
+        Decimal::MAX,
+        Decimal::from_i128_with_scale(-5, 28),
+    ] {
+        for zero in [Decimal::ZERO, Decimal::from_i128_with_scale(0, 28)] {
+            assert_eq!(
+                checked_decimal_op(ArithOp::Mod, a, zero),
+                Err(EvalError::DivisionByZero)
+            );
+        }
+    }
+}
