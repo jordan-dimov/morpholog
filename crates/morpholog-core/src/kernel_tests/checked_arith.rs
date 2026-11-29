@@ -308,3 +308,23 @@ fn a_bounded_check_and_the_whole_check_agree_on_a_remainder() {
         "{decided:?}"
     );
 }
+
+#[test]
+fn a_remainder_by_a_computed_divisor_is_exact() {
+    // `1 / 3` comes out at 28 digits; rust_decimal 1.43 then gives
+    // 0.3219... for this remainder, where it is 0.0000000018446744073709551615.
+    let t = transformation(
+        "probe",
+        params(&[]),
+        vec![require(eq(
+            modulo(
+                term(dec("18446744073709551615")),
+                div(term(dec("1")), term(dec("3"))),
+            ),
+            term(dec("0.0000000018446744073709551615")),
+        ))],
+    );
+    let outcome = propose_with_test_actor(&t, vec![], &State::default(), &[], &[])
+        .expect("the remainder evaluates");
+    assert!(matches!(outcome, Outcome::Accepted { .. }), "{outcome:?}");
+}
