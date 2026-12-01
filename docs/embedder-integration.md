@@ -325,6 +325,8 @@ The whole contract in one artefact, with top-level keys `program`, `hash`, `pred
 
 The targeted read of governed state, for building a transition's arguments from claims the embedder did not itself mint (the in-force pointer after a correction, say). `--predicate <Name>` repeats; the result is only claims of the named predicates. Composes with `--as-of` for the historical equivalent - a `transition_id`, or an RFC 3339 timestamp resolved to the last transition placed in the audit order at or before it (`ordered_at`: when the transaction took its place, before it committed) - where it scopes the replay itself rather than filtering afterwards. The transition must be settled, as for the tail's `--after` below: while a transaction ordered before it is still open, the read is refused rather than answering one way now and another once that transaction commits. A timestamp is answered once no open transaction can be placed at or before it and the instant has passed; until then it is refused as `InstantNotSettled`. Deciding that moves the ordering clock, which is a write. Both forms run against the primary: settlement is read off the orders held open on the connected server, and a standby does not see the primary's, so it cannot tell a final prefix from one still being written.
 
+`--as-of` is the record's own time: what had been committed by then. A contract's effective dates are not that clock. They are ordinary fields on the claims: `effective by (keys) on (date)` gives the version in force on a date, and what had happened by a business date is the claims whose date field is on or before it, for example a `WHERE` on that column in the generated views. Together the two answer what was known by a commit about what was in force on a date.
+
 Stdout is a JSON array of claim objects, each `{"predicate": "<Name>", "args": [<tagged values>], "asserted_in": "<transition_id>"}` - the same tagged-value encoding as the `--args` codec and intent payloads. An unknown predicate name yields an empty array, not an error: the claims table is the authority, not any one programme's vocabulary, so a typo is indistinguishable from a true zero by design.
 
 **`asserted_in`** names the transition whose commit made the claim present. Admitting a claim that is already present leaves it alone; a retraction ends the claim's presence, and a later admission, even in the same act, begins a new one with that act's transition. Read now, it is the claims table's own column, recorded by the database: no audit leaf covers it, and `audit verify` does not check it, so someone able to write the claims table can change it without the audit log showing anything. Read `--as-of` a transition, it comes from replaying the audit history instead. What can be checked is that replay: find, in the ordered audit history, the transition that took the claim from absent to present. One audit row listing the claim is not enough, because an admission of a claim already present is recorded too. A client generated before this field refuses a claims read that carries it, so regenerate the client; the generated `open_client()` and `open_session()` already refuse a binary of another version.
@@ -1162,6 +1164,9 @@ refusal, and reports each in its receipt; when a calendar must land
 whole or not at all, the same rows go through `transact --acts`. A day
 published twice is refused by the programme's own gate, which is where
 that rule belongs.
+
+A gate on a horizon in business days counts these claims against
+`decided_at`; the syntax sheet's `horizon` block is the pattern.
 
 **The version stamp is the directory's declared release.** The zone
 file and the `tzdata.zi` header are read from one zoneinfo directory

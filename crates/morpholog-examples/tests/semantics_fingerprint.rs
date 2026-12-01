@@ -448,6 +448,64 @@ transformation unflag(x):
         &decided,
     );
 
+    // The same lawful state, reached by an act rather than written down.
+    // Seeding the case `x = 1` read `not X(1)` where the whole rule reads
+    // no `X` at all, so versions 5 to 7 refused the act that builds it.
+    let program = morpholog_surface::parse_program(
+        "
+program flagged
+
+predicate X(x: Subject)
+predicate A(x: Subject)
+predicate B(x: Subject)
+predicate K(x: Subject)
+
+invariant neg:
+    not ((((not X(x)) and A(x)) or B(x)) and K(x))
+
+transformation flag(x):
+    admit X(x)
+
+transformation enrol(x):
+    admit A(x)
+    admit K(x)
+
+transformation unflag(x):
+    retract X(x)
+",
+    )
+    .unwrap();
+    let mut state = State::from_claims(Vec::new());
+    for (name, arg, case) in [
+        ("flag", "2", "flag_another"),
+        ("enrol", "1", "enrol_while_flagged"),
+        ("unflag", "2", "unflag_the_last"),
+    ] {
+        let t = program.transformation(name).unwrap();
+        let (input, decided) = proposal_case(&program, t, vec![subj(arg)], &state);
+        record(
+            out,
+            format!("fixture/negated_or/by_acts/{case}"),
+            &input,
+            &decided,
+        );
+        if let Ok(Outcome::Accepted {
+            candidate_state, ..
+        }) = propose(
+            &program,
+            &test_transition(t, vec![subj(arg)]),
+            &state,
+            &mut subject_input().into_iter(),
+        ) {
+            state = candidate_state;
+        }
+    }
+    assert_eq!(
+        state.claims().len(),
+        3,
+        "the acts reach the lawful state and keep it"
+    );
+
     // A conditional statement: the branch taken draws a subject, the
     // other does not, so which branch ran shows in the subjects the
     // decision used.

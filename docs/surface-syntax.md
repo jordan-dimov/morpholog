@@ -379,6 +379,38 @@ it. Only a transformation body reads it; for a rule to read a time,
 admit the time. A retry is a new decision at a new instant, and a gate
 on time is not a seal against a race: runtime-semantics.md says what is.
 
+```morph
+program horizon
+
+predicate BusinessDay(date: Date, authority: Subject, version: Subject)
+    unique by (date)
+predicate LocalDay(local_date: Date, starts_at: Timestamp, ends_at: Timestamp, tzdb_version: Subject)
+    unique by (local_date)
+predicate Forecast(forecast: Subject, frozen_on: Date)
+    unique by (forecast)
+predicate Outcome(forecast: Subject, observed: Decimal)
+    unique by (forecast)
+
+transformation business_day(date, authority, version):
+    admit BusinessDay(date, authority, version)
+
+transformation local_day(local_date, starts_at, ends_at, tzdb_version):
+    admit LocalDay(local_date, starts_at, ends_at, tzdb_version)
+
+transformation freeze(forecast, frozen_on):
+    admit Forecast(forecast, frozen_on)
+
+transformation record_outcome(forecast, observed):
+    bind Forecast(forecast, frozen_on)
+    require five_business_days: sum(1 | BusinessDay(d, _, _) and frozen_on before d and LocalDay(d, s, _, _) and s at_or_before decided_at) >= 5
+    admit Outcome(forecast, observed)
+```
+
+A horizon in business days counts calendar claims. `generate
+business-days` and `generate local-days` publish them as proposal rows;
+the gate counts the business days after the freeze whose local day has
+begun by `decided_at`, so the record's clock decides, not the caller.
+
 ## Declarations that promise something
 
 ```morph
