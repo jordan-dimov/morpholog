@@ -864,6 +864,50 @@ async fn checkpoint_then_verify_against_the_anchor() {
     let outcome: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(outcome["tree"]["status"], "intact", "got: {stdout}");
     assert_eq!(outcome["tree"]["checkpoints"], 1);
+    assert_eq!(outcome["tree"]["anchor"]["tree_size"], 2, "got: {stdout}");
+    assert_eq!(
+        outcome["tree"]["anchor"]["checkpoint_hash"], cp["checkpoint_hash"],
+        "got: {stdout}"
+    );
+
+    // Without an anchor, the pass names none.
+    let (status, stdout, _) = run_cli(&["audit", "verify"]);
+    assert!(status.success(), "{stdout}");
+    let outcome: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(outcome["tree"].get("anchor").is_none(), "got: {stdout}");
+
+    // An older anchor than the head: the pass names the anchor's size, not
+    // the head's.
+    post_balanced_entry("c3", 300);
+    let (status, _, stderr) = run_cli(&["audit", "checkpoint"]);
+    assert!(status.success(), "{stderr}");
+    let (status, stdout, stderr) = run_cli(&[
+        "audit",
+        "verify",
+        "--anchor-file",
+        anchor.path().to_str().unwrap(),
+    ]);
+    assert!(status.success(), "{stderr}\n{stdout}");
+    let outcome: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(outcome["tree"]["tree_size"], 3, "got: {stdout}");
+    assert_eq!(outcome["tree"]["anchor"]["tree_size"], 2, "got: {stdout}");
+
+    // The same size with another hash is a mismatch, never intact.
+    let mut forged = cp.clone();
+    forged["checkpoint_hash"] = serde_json::json!(format!("sha256:{}", "e".repeat(64)));
+    let forged = temp_file(forged.to_string().as_bytes());
+    let (status, stdout, _) = run_cli(&[
+        "audit",
+        "verify",
+        "--anchor-file",
+        forged.path().to_str().unwrap(),
+    ]);
+    assert!(!status.success(), "a forged anchor must fail: {stdout}");
+    let outcome: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        outcome["tree"]["status"], "anchor_mismatch",
+        "got: {stdout}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1210,8 +1254,14 @@ async fn evidence_export_then_verify_offline() {
         "offline verify should pass; {stderr}\n{stdout}"
     );
     assert_eq!(pack_verdict(&stdout)["status"], "intact", "got: {stdout}");
+    assert_eq!(
+        pack_verdict(&stdout)["anchor"]["tree_size"],
+        2,
+        "got: {stdout}"
+    );
 
-    // Edit a row in the pack file: verify must catch it and exit non-zero.
+    // Edit a row in the pack file: verify must catch it and exit non-zero,
+    // even against the anchor the untouched pack matched.
     let mut tampered = lines.clone();
     tampered[first_row(&lines)]["transformation_name"] = serde_json::json!("tampered");
     let tamperedfile = temp_file(pack_from_lines(&tampered).as_bytes());
@@ -1219,6 +1269,8 @@ async fn evidence_export_then_verify_offline() {
         "audit",
         "verify-pack",
         tamperedfile.path().to_str().unwrap(),
+        "--anchor-file",
+        anchor.path().to_str().unwrap(),
     ]);
     assert!(
         !status.success(),
@@ -1351,6 +1403,17 @@ async fn evidence_selective_export_then_verify_offline() {
     let verdict = pack_verdict(&stdout);
     assert_eq!(verdict["status"], "intact", "got: {stdout}");
     assert_eq!(verdict["rows_disclosed"], 2, "got: {stdout}");
+    // Selective evidence pins the one checkpoint its inclusion is under.
+    let anchored: Value =
+        serde_json::from_str(&std::fs::read_to_string(anchor.path()).unwrap()).unwrap();
+    assert_eq!(
+        verdict["anchor"]["tree_size"], anchored["tree_size"],
+        "got: {stdout}"
+    );
+    assert_eq!(
+        verdict["anchor"]["checkpoint_hash"], anchored["checkpoint_hash"],
+        "got: {stdout}"
+    );
 
     // Edit a disclosed row: verify names its position and exits non-zero.
     let mut tampered_json: Value = serde_json::from_str(&pack_stdout).unwrap();

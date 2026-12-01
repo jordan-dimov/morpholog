@@ -54,13 +54,22 @@ async fn a_window_extends_its_anchor_and_includes_its_rows() {
         WindowVerification::Intact {
             from_tree_size: 2,
             to_tree_size: 4,
-            rows: 2
+            rows: 2,
+            anchor: None,
         }
     ));
-    assert!(matches!(
-        verify_window(&pack, Some(&q1)).unwrap(),
-        WindowVerification::Intact { .. }
-    ));
+    // The evidence names the anchor compared, the older checkpoint, never
+    // the window's later head.
+    match verify_window(&pack, Some(&q1)).unwrap() {
+        WindowVerification::Intact {
+            anchor: Some(anchor),
+            ..
+        } => {
+            assert_eq!(anchor.tree_size, 2);
+            assert_eq!(anchor.checkpoint_hash, q1.checkpoint_hash);
+        }
+        other => panic!("expected an anchored intact window, got {other:?}"),
+    }
 }
 
 #[tokio::test]

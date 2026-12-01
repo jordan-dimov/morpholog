@@ -411,6 +411,7 @@ mod tests {
                 verdict: PackVerdict::Prefix(TreeVerification::Intact {
                     checkpoints: 1,
                     tree_size: 1,
+                    anchor: None,
                 }),
                 witnesses: None,
                 role_rebindings: RoleRebindings::NotEvaluated,

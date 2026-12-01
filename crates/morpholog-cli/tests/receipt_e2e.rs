@@ -766,3 +766,37 @@ async fn a_receipt_states_a_finding_over_base_claims_through_its_derived_predica
     assert_eq!(report["evaluation"]["status"], "differs", "{report}");
     assert_eq!(report["evaluation"]["missing"], 1, "{report}");
 }
+
+/// Attacker capability: none beyond the caller's own files. A receipt
+/// checked against an anchor reports the anchor its evidence matched,
+/// and one checked without names none.
+#[tokio::test(flavor = "current_thread")]
+async fn an_anchored_receipt_check_names_the_anchor_it_matched() {
+    let world = World::new().await;
+    let (status, anchor, stderr) = run(&["audit", "checkpoint"], true);
+    assert!(status.success(), "{stderr}");
+    let anchor_json: Value = serde_json::from_str(&anchor).unwrap();
+    let anchor_path = write(world.dir.path(), "anchor.json", &anchor);
+    let receipt = write(world.dir.path(), "receipt.json", &world.receipt.to_string());
+
+    let (passes, report) = verify(
+        &borrowing_base(),
+        &receipt,
+        &world.pack,
+        &["--anchor-file", anchor_path.to_str().unwrap()],
+    );
+    assert!(passes, "{report}");
+    let evidence = &report["evidence"]["verdict"]["anchor"];
+    assert_eq!(evidence["tree_size"], anchor_json["tree_size"], "{report}");
+    assert_eq!(
+        evidence["checkpoint_hash"], anchor_json["checkpoint_hash"],
+        "{report}"
+    );
+
+    let (passes, report) = verify(&borrowing_base(), &receipt, &world.pack, &[]);
+    assert!(passes, "{report}");
+    assert!(
+        report["evidence"]["verdict"].get("anchor").is_none(),
+        "no anchor supplied, none named: {report}"
+    );
+}

@@ -1600,3 +1600,26 @@ class SessionEnvelopes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnchorEvidence(unittest.TestCase):
+    def test_a_passing_verdict_names_the_anchor_it_matched(self) -> None:
+        for name, parse in [
+            ("tree_verification_intact_anchored.json", envelopes.parse_tree_verification),
+            ("window_verification_intact_anchored.json", envelopes.parse_window_verification),
+            (
+                "selective_verification_intact_anchored.json",
+                envelopes.parse_selective_verification,
+            ),
+        ]:
+            verdict = parse(golden(name))
+            assert verdict.anchor is not None, name
+            self.assertEqual(verdict.anchor.tree_size, 2, name)
+            self.assertTrue(verdict.anchor.checkpoint_hash.startswith("sha256:"), name)
+
+    def test_a_report_without_the_field_still_reads(self) -> None:
+        for name, parse in [
+            ("window_verification_intact.json", envelopes.parse_window_verification),
+            ("selective_verification_intact.json", envelopes.parse_selective_verification),
+        ]:
+            self.assertIsNone(parse(golden(name)).anchor, name)

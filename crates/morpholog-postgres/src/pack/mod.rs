@@ -23,8 +23,8 @@ use uuid::Uuid;
 use crate::audit::AuditRow;
 use crate::audit_pages::AuditPages;
 use crate::checkpoints::{
-    Checkpoint, TreeVerification, checkpoint_hash, load_checkpoint_chain, same_tree_head,
-    signature_crypto_violation,
+    AnchorEvidence, Checkpoint, TreeVerification, checkpoint_hash, load_checkpoint_chain,
+    same_tree_head, signature_crypto_violation,
 };
 use crate::error::{PgError, classify};
 use crate::merkle::{
@@ -511,6 +511,8 @@ pub enum WindowVerification {
         from_tree_size: i64,
         to_tree_size: i64,
         rows: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        anchor: Option<AnchorEvidence>,
     },
     /// The later checkpoint does not extend the earlier one: the prior
     /// period was altered.
@@ -725,6 +727,7 @@ pub fn verify_window(
         from_tree_size: from.tree_size,
         to_tree_size: to.tree_size,
         rows: pack.rows.len(),
+        anchor: anchor.map(AnchorEvidence::of),
     })
 }
 
@@ -857,6 +860,8 @@ pub enum SelectiveVerification {
     Intact {
         tree_size: i64,
         rows_disclosed: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        anchor: Option<AnchorEvidence>,
     },
     /// A disclosed row is not the one the checkpoint committed to at its
     /// declared position.
@@ -1043,6 +1048,7 @@ pub fn verify_selective(
     Ok(SelectiveVerification::Intact {
         tree_size: cp.tree_size,
         rows_disclosed: pack.rows.len(),
+        anchor: anchor.map(AnchorEvidence::of),
     })
 }
 

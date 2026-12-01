@@ -225,6 +225,7 @@ CASES.update(
     {
         f"tree_verification_{kind}.json": ("tree_verification", E.parse_tree_verification)
         for kind in (
+            "intact_anchored",
             "chain_broken",
             "anchor_mismatch",
             "malformed_pack",
@@ -245,6 +246,7 @@ CASES.update(
         )
         for kind in (
             "intact",
+            "intact_anchored",
             "row_not_included",
             "anchor_mismatch",
             "signature_invalid",
@@ -258,6 +260,7 @@ CASES.update(
         f"window_verification_{kind}.json": ("window_verification", E.parse_window_verification)
         for kind in (
             "intact",
+            "intact_anchored",
             "inconsistent_extension",
             "row_not_included",
             "anchor_mismatch",

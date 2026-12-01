@@ -14,8 +14,8 @@ use std::collections::HashSet;
 
 use crate::audit::AuditRow;
 use crate::checkpoints::{
-    Checkpoint, TreeVerification, checkpoint_hash, same_tree_head, signature_crypto_violation,
-    unauthorized_signature,
+    AnchorEvidence, Checkpoint, TreeVerification, checkpoint_hash, same_tree_head,
+    signature_crypto_violation, unauthorized_signature,
 };
 use crate::history::{ActivationFold, Chronology, ordered_row_misplaced};
 use crate::keys::{KeyTriple, apply_key_claims};
@@ -128,6 +128,7 @@ impl<'a> PrefixVerifier<'a> {
                 .unwrap_or_else(|| TreeVerification::Intact {
                     checkpoints: self.checkpoints.len(),
                     tree_size: self.checkpoints.last().map_or(0, |c| c.tree_size),
+                    anchor: self.anchor.map(AnchorEvidence::of),
                 }),
         };
         (verdict, self.rebindings)
