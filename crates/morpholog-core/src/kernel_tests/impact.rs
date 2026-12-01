@@ -59,13 +59,14 @@ fn assignments(vars: &[Var], domain: &[EvalValue]) -> Vec<BTreeMap<Var, EvalValu
     out
 }
 
-/// A case whose truth a single-claim change moves is always covered by
-/// the plan's answer for that change, and the check admission runs
-/// agrees with the whole rule both ways: it catches every change that
-/// breaks the rule and refuses none after which it holds. The cases range over the
-/// antecedent's variable `x`, named here rather than taken from the plan,
-/// so a plan that invents a case variable cannot shrink what it is judged
-/// against.
+/// A case whose truth a change of one or two claims moves is always
+/// covered by the plan's answer for that change, and the check admission
+/// runs agrees with the whole rule both ways: it catches every change that
+/// breaks the rule and refuses none after which it holds. A pair is judged
+/// on the state the whole act leaves, never as two changes in turn. The
+/// cases range over the antecedent's variable `x`, named here rather than
+/// taken from the plan, so a plan that invents a case variable cannot
+/// shrink what it is judged against.
 fn assert_never_narrower(inv: &Invariant, defs: &[Definition], universe: &[ClaimInstance]) {
     assert_never_narrower_over(inv, defs, universe, &[Var::from("x")]);
 }
@@ -92,35 +93,44 @@ fn assert_never_narrower_over(
             eval_invariant_cases(inv, state, None, defs, std::slice::from_ref(case))
         )
     };
-    for mask in 0..(1u32 << universe.len()) {
+    let n = universe.len();
+    let changes: Vec<Vec<usize>> = (0..n)
+        .map(|i| vec![i])
+        .chain((0..n).flat_map(|i| (i + 1..n).map(move |j| vec![i, j])))
+        .collect();
+    for mask in 0..(1u32 << n) {
         let held = |i: usize| mask >> i & 1 == 1;
-        let pre_claims: Vec<ClaimInstance> = (0..universe.len())
+        let pre_claims: Vec<ClaimInstance> = (0..n)
             .filter(|i| held(*i))
             .map(|i| universe[i].clone())
             .collect();
         let pre = State::from_claims(pre_claims.clone());
-        for (i, changed) in universe.iter().enumerate() {
-            let (post, impact) = if held(i) {
-                let rest = pre_claims
+        for change in &changes {
+            let toggled = |i: usize| change.contains(&i);
+            let post = State::from_claims(
+                (0..n)
+                    .filter(|i| held(*i) != toggled(*i))
+                    .map(|i| universe[i].clone())
+                    .collect(),
+            );
+            let (retracted, asserted): (Vec<ClaimInstance>, Vec<ClaimInstance>) = (
+                change
                     .iter()
-                    .filter(|c| *c != changed)
-                    .cloned()
-                    .collect();
-                (
-                    State::from_claims(rest),
-                    plan.classify(&[], std::slice::from_ref(changed)),
-                )
-            } else {
-                let mut more = pre_claims.clone();
-                more.push(changed.clone());
-                (
-                    State::from_claims(more),
-                    plan.classify(std::slice::from_ref(changed), &[]),
-                )
-            };
+                    .filter(|i| held(**i))
+                    .map(|i| universe[*i].clone())
+                    .collect(),
+                change
+                    .iter()
+                    .filter(|i| !held(**i))
+                    .map(|i| universe[*i].clone())
+                    .collect(),
+            );
+            let impact = plan.classify(&asserted, &retracted);
+            let act =
+                format!("admitting {asserted:?} and retracting {retracted:?} over {pre_claims:?}");
             assert!(
                 !(bound && impact == Impact::Unbounded),
-                "{}: the plan says bound, but {changed:?} checks it whole",
+                "{}: the plan says bound, but {act} checks it whole",
                 inv.name
             );
             // The whole rule, before and after: a delta that breaks it must
@@ -138,10 +148,9 @@ fn assert_never_narrower_over(
                 };
                 assert!(
                     caught,
-                    "{}: {} {changed:?} over {pre_claims:?} breaks the whole rule, but the \
-                     plan answered {impact:?} and the bounded check passed",
+                    "{}: {act} breaks the whole rule, but the plan answered {impact:?} \
+                     and the bounded check passed",
                     inv.name,
-                    if held(i) { "retracting" } else { "admitting" },
                 );
             }
             // A delta after which the whole rule holds must not be refused:
@@ -152,20 +161,17 @@ fn assert_never_narrower_over(
             {
                 assert!(
                     eval_invariant_cases(inv, &post, None, defs, cases) != Ok(false),
-                    "{}: {} {changed:?} over {pre_claims:?} leaves the whole rule holding, \
-                     but the bounded check over {cases:?} refused it",
+                    "{}: {act} leaves the whole rule holding, but the bounded check over \
+                     {cases:?} refused it",
                     inv.name,
-                    if held(i) { "retracting" } else { "admitting" },
                 );
             }
             for case in &cases {
                 if truth(&pre, case) != truth(&post, case) {
                     assert!(
                         covers(&impact, case),
-                        "{}: {} {changed:?} over {pre_claims:?} changes case {case:?}, \
-                         but the plan answered {impact:?}",
+                        "{}: {act} changes case {case:?}, but the plan answered {impact:?}",
                         inv.name,
-                        if held(i) { "retracting" } else { "admitting" },
                     );
                 }
             }
@@ -1143,4 +1149,24 @@ fn a_scope_inside_an_or_arm_is_read_before_the_case_is_seeded() {
     let plan = ImpactPlan::with_definitions(&inv, std::slice::from_ref(&either));
     assert_eq!(plan.bounding(), Bounding::Whole(Widening::Or));
     assert_never_narrower(&inv, std::slice::from_ref(&either), &universe);
+}
+
+/// A pair is one act: from the empty state, admitting `A(1)` alone breaks
+/// `A(x) implies B(x)`, admitting `B(1)` alone keeps it, and admitting both
+/// keeps it. Replacing a supporting `B` and swapping which case holds are
+/// pairs too. The oracle judges each on the state the act leaves.
+#[test]
+fn a_pair_of_changes_is_judged_on_the_state_the_act_leaves() {
+    let x = || var("x");
+    let inv = invariant(
+        "has_support",
+        implies(claim("A", vec![x()]), claim("B", vec![x()])),
+    );
+    let s = |v: &str| EvalValue::Subject(v.into());
+    let row = |p: &str, v: &str| ClaimInstance {
+        predicate: p.into(),
+        args: vec![s(v)],
+    };
+    let universe = vec![row("A", "1"), row("B", "1"), row("A", "2"), row("B", "2")];
+    assert_never_narrower(&inv, &[], &universe);
 }
