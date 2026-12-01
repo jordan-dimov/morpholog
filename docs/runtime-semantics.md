@@ -620,6 +620,17 @@ templates. The discipline clauses:
   invariant over both, and where it bites is a modelling decision: at
   admission, or - if corrections must stay retryable while a document is
   still a draft - only once the document is sealed.
+
+  **An identical repeat is absorbed, not refused.** Admitting a claim
+  already present changes nothing, so the same act proposed twice
+  commits twice and leaves one claim. `unique by` refuses only a
+  *different* claim under the same key. To tell a redelivered message
+  from a second business action, give the action its own id field (the
+  host's document or message id) and key `unique by` on the business
+  key: with `Adjustment(adj, c, p, amt) unique by (c, p)`, the same
+  `adj` again is absorbed, and a second adjustment for `(c, p)` under
+  another `adj` is refused by `adjustment_unique_by_c_p`, its witness
+  naming both ids. No `require not` gate is needed.
 - **`effective by (keys) on (date_field)`** - this predicate is
   effective-dated: one version per key per date, and the version governing
   a moment is the latest whose date is not after it. Lowers to a generated
@@ -697,6 +708,10 @@ templates. The discipline clauses:
   identity as not to stand, with rules reading the line through a
   definition of standing; `examples/24_order_blotter/`), never
   retraction; there is no escape hatch.
+  This holds for imported history too: an imported line that should
+  not stand gets an erratum, not a reset. To allow corrections only
+  until the import is sealed, gate the act that admits the erratum with
+  `require not Sealed(...)`.
 - **`current pointer by (fields)`** - this predicate is a retractable
   current-pointer (the doctrine's middle class, beside append-only
   content and append-only lineage). Lowers exactly a `unique by`

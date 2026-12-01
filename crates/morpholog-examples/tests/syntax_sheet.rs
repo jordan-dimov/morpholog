@@ -300,3 +300,62 @@ fn the_tree_s_one_act_refuses_a_loop() {
     // `b` no longer has `c` beneath it, so it may go under `d`.
     accepted(set("b", "d", &state));
 }
+
+/// A business-day horizon counts the days the calendar claims name, up to
+/// the decision instant: five days after the freeze admits, four refuses,
+/// and a holiday in between does not count.
+#[test]
+fn a_business_day_horizon_counts_to_the_decision_instant() {
+    use morpholog_test_support::{date, ts};
+    let p = block_named("horizon");
+    let at = |name: &str, args, state: &State, decided: &str| {
+        let t = Transition {
+            transformation_name: name.into(),
+            args,
+            actor: "sheet".into(),
+            decided_at: Some(decided.parse().unwrap()),
+        };
+        propose(&p, &t, state, &mut subjects(["s1"])).expect("no kernel error")
+    };
+    let mut state = State::default();
+    let days = [
+        ("2026-11-23", "2026-11-24"),
+        ("2026-11-24", "2026-11-25"),
+        ("2026-11-25", "2026-11-26"),
+        ("2026-11-26", "2026-11-27"),
+        ("2026-11-27", "2026-11-28"),
+        ("2026-11-30", "2026-12-01"),
+        ("2026-12-01", "2026-12-02"),
+    ];
+    for (day, next) in days {
+        let starts = format!("{day}T00:00:00Z");
+        let ends = format!("{next}T00:00:00Z");
+        let args = vec![date(day), ts(&starts), ts(&ends), subj("2026f")];
+        state = accepted(act(&p, "local_day", args, &state));
+        // 26 November is a holiday: no business day is published for it.
+        if day != "2026-11-26" {
+            let args = vec![date(day), subj("exchange"), subj("v1")];
+            state = accepted(act(&p, "business_day", args, &state));
+        }
+    }
+    for (forecast, frozen_on) in [("five_ago", "2026-11-23"), ("four_ago", "2026-11-24")] {
+        let args = vec![subj(forecast), date(frozen_on)];
+        state = accepted(act(&p, "freeze", args, &state));
+    }
+    let noon = "2026-12-01T12:00:00Z";
+    let state = accepted(at(
+        "record_outcome",
+        vec![subj("five_ago"), dec(1)],
+        &state,
+        noon,
+    ));
+    refused_by(
+        at(
+            "record_outcome",
+            vec![subj("four_ago"), dec(1)],
+            &state,
+            noon,
+        ),
+        "five_business_days",
+    );
+}
