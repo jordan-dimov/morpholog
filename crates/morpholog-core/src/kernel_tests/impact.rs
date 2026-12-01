@@ -60,7 +60,9 @@ fn assignments(vars: &[Var], domain: &[EvalValue]) -> Vec<BTreeMap<Var, EvalValu
 }
 
 /// A case whose truth a single-claim change moves is always covered by
-/// the plan's answer for that change. The cases range over the
+/// the plan's answer for that change, and the check admission runs
+/// agrees with the whole rule both ways: it catches every change that
+/// breaks the rule and refuses none after which it holds. The cases range over the
 /// antecedent's variable `x`, named here rather than taken from the plan,
 /// so a plan that invents a case variable cannot shrink what it is judged
 /// against.
@@ -138,6 +140,20 @@ fn assert_never_narrower_over(
                     caught,
                     "{}: {} {changed:?} over {pre_claims:?} breaks the whole rule, but the \
                      plan answered {impact:?} and the bounded check passed",
+                    inv.name,
+                    if held(i) { "retracting" } else { "admitting" },
+                );
+            }
+            // A delta after which the whole rule holds must not be refused:
+            // seeding a case may narrow what is checked, never what the
+            // rule means.
+            if eval_invariant(inv, &post, None, defs) == Ok(true)
+                && let Impact::Bounded(cases) = &impact
+            {
+                assert!(
+                    eval_invariant_cases(inv, &post, None, defs, cases) != Ok(false),
+                    "{}: {} {changed:?} over {pre_claims:?} leaves the whole rule holding, \
+                     but the bounded check over {cases:?} refused it",
                     inv.name,
                     if held(i) { "retracting" } else { "admitting" },
                 );
