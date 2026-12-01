@@ -756,8 +756,28 @@ fn scope_read(
             });
             found
         }),
+        // Each arm from the same bindings; afterwards only what every arm
+        // bound counts as bound. Under a top-level `not` an `or` does not
+        // widen the plan, so a scope inside an arm must be read here.
+        Prop::Or(arms) => {
+            let mut common: Option<BTreeSet<Var>> = None;
+            for arm in arms {
+                let mut after = bound.clone();
+                if let Some(read) = scope_read(arm, frame, &mut after, table, seen) {
+                    return Some(read);
+                }
+                common = Some(match common {
+                    None => after,
+                    Some(c) => c.intersection(&after).cloned().collect(),
+                });
+            }
+            if let Some(common) = common {
+                *bound = common;
+            }
+            None
+        }
         // Each of these widens the plan on its own.
-        Prop::Or(_) | Prop::Xor(_, _) | Prop::In(_, _) | Prop::Pre(_) => None,
+        Prop::Xor(_, _) | Prop::In(_, _) | Prop::Pre(_) => None,
     }
 }
 

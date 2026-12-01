@@ -1010,3 +1010,121 @@ proptest::proptest! {
         );
     }
 }
+
+/// A negated rule whose antecedent `or` holds a closed scope: where the
+/// scope reads the case variable before the rule binds it, inside either
+/// arm, a nested `or`, or after an `or` that binds it in one arm only,
+/// the rule is checked whole; where the variable is bound first, or by
+/// every arm, it stays bounded. Each plan is held to the whole rule by
+/// the never-narrower oracle (#954).
+#[test]
+fn a_scope_inside_an_or_arm_is_read_before_the_case_is_seeded() {
+    use crate::ir_builder::{not, or};
+    let x = || var("x");
+    let c = |p: &str| claim(p, vec![x()]);
+    let unflagged = || not(c("X"));
+    let whole = Bounding::Whole(Widening::ScopeReadsBeforeBinding(Var::from("x")));
+    let shapes: Vec<(&str, Prop, Bounding)> = vec![
+        (
+            "first_arm",
+            not(and(vec![
+                or(vec![and(vec![unflagged(), c("A")]), c("B")]),
+                c("K"),
+            ])),
+            whole.clone(),
+        ),
+        (
+            "second_arm",
+            not(and(vec![
+                or(vec![c("B"), and(vec![unflagged(), c("A")])]),
+                c("K"),
+            ])),
+            whole.clone(),
+        ),
+        (
+            "nested_or",
+            not(and(vec![
+                or(vec![
+                    c("B"),
+                    or(vec![c("C"), and(vec![unflagged(), c("A")])]),
+                ]),
+                c("K"),
+            ])),
+            whole.clone(),
+        ),
+        (
+            "bound_before_the_or",
+            not(and(vec![
+                c("K"),
+                or(vec![and(vec![unflagged(), c("A")]), c("B")]),
+            ])),
+            Bounding::Bound,
+        ),
+        (
+            "bound_by_every_arm",
+            not(and(vec![or(vec![c("A"), c("B")]), unflagged(), c("K")])),
+            Bounding::Bound,
+        ),
+    ];
+    let s = |v: &str| EvalValue::Subject(v.into());
+    let row = |p: &str, v: &str| ClaimInstance {
+        predicate: p.into(),
+        args: vec![s(v)],
+    };
+    let universe = vec![
+        row("X", "1"),
+        row("X", "2"),
+        row("A", "1"),
+        row("A", "2"),
+        row("B", "2"),
+        row("C", "1"),
+        row("K", "1"),
+        row("K", "2"),
+    ];
+    for (name, body, expected) in shapes {
+        let inv = invariant(name, body);
+        let plan = ImpactPlan::with_definitions(&inv, &[]);
+        assert_eq!(plan.bounding(), expected, "{name}");
+        assert_never_narrower(&inv, &[], &universe);
+    }
+    // Bound by one arm only: after the `or`, `x` is not bound, so the scope
+    // that follows reads it before the rule binds it.
+    let inv = invariant(
+        "bound_in_one_arm_only",
+        not(and(vec![
+            or(vec![c("A"), claim("B", vec![var("y")])]),
+            unflagged(),
+            claim("K", vec![x(), var("y")]),
+        ])),
+    );
+    let plan = ImpactPlan::with_definitions(&inv, &[]);
+    assert_eq!(plan.bounding(), whole);
+    let pair = |p: &str, a: &str, b: &str| ClaimInstance {
+        predicate: p.into(),
+        args: vec![s(a), s(b)],
+    };
+    let two = vec![
+        row("X", "1"),
+        row("X", "2"),
+        row("A", "1"),
+        row("B", "2"),
+        pair("K", "1", "2"),
+        pair("K", "2", "1"),
+    ];
+    assert_never_narrower_over(&inv, &[], &two, &[Var::from("x"), Var::from("y")]);
+
+    // The same scope inside an `or` a called definition holds was already
+    // checked whole, and still is.
+    let either = def(
+        "either",
+        &["x"],
+        or(vec![and(vec![unflagged(), c("A")]), c("B")]),
+    );
+    let inv = invariant(
+        "through_a_call",
+        implies(and(vec![defined("either", vec![x()]), c("K")]), c("C")),
+    );
+    let plan = ImpactPlan::with_definitions(&inv, std::slice::from_ref(&either));
+    assert_eq!(plan.bounding(), Bounding::Whole(Widening::Or));
+    assert_never_narrower(&inv, std::slice::from_ref(&either), &universe);
+}

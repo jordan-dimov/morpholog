@@ -409,6 +409,45 @@ transformation mark_b(x):
         &decided,
     );
 
+    // A negated rule whose `or` arm reads its case variable inside a
+    // scope before the rule binds it: no `X` at all is part of the rule,
+    // so retracting the last `X` breaks it at another case. Version 7
+    // checked only the retracted claim's case and admitted it.
+    let program = morpholog_surface::parse_program(
+        "
+program unflagged
+
+predicate X(x: Subject)
+predicate A(x: Subject)
+predicate B(x: Subject)
+predicate K(x: Subject)
+
+invariant neg:
+    not ((((not X(x)) and A(x)) or B(x)) and K(x))
+
+transformation unflag(x):
+    retract X(x)
+",
+    )
+    .unwrap();
+    let lawful = State::from_claims(
+        [("X", "2"), ("A", "1"), ("K", "1")]
+            .into_iter()
+            .map(|(p, v)| morpholog_core::ClaimInstance {
+                predicate: p.into(),
+                args: vec![subj(v)],
+            })
+            .collect(),
+    );
+    let t = program.transformation("unflag").unwrap();
+    let (input, decided) = proposal_case(&program, t, vec![subj("2")], &lawful);
+    record(
+        out,
+        "fixture/negated_or/scope_in_an_arm".to_string(),
+        &input,
+        &decided,
+    );
+
     // A conditional statement: the branch taken draws a subject, the
     // other does not, so which branch ran shows in the subjects the
     // decision used.
