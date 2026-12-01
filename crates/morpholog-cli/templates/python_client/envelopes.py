@@ -3150,15 +3150,41 @@ def parse_verify_outcome(payload: object) -> ReplayVerdict:
 
 
 @dataclass(frozen=True)
+class AnchorEvidence:
+    """The externally held checkpoint a passing verdict matched, as the
+    caller supplied it. ``None`` on a verdict means the report gives no
+    anchor evidence; a report from v0.0.21 or earlier never carries it,
+    even where an anchor was checked."""
+
+    tree_size: int
+    checkpoint_hash: str
+
+    @classmethod
+    def from_json(cls, payload: object) -> AnchorEvidence:
+        data = _strict("anchor evidence", payload, {"tree_size", "checkpoint_hash"})
+        return cls(
+            tree_size=data.integer("tree_size"),
+            checkpoint_hash=data.text("checkpoint_hash"),
+        )
+
+
+@dataclass(frozen=True)
 class TreeIntact:
     checkpoints: int
     tree_size: int
+    anchor: AnchorEvidence | None = None
 
     @classmethod
     def from_json(cls, payload: object) -> TreeIntact:
-        data = _strict("intact tree", payload, {"status", "checkpoints", "tree_size"})
+        data = _strict(
+            "intact tree", payload, {"status", "checkpoints", "tree_size"}, {"anchor"}
+        )
         data.constant("status", "intact")
-        return cls(checkpoints=data.integer("checkpoints"), tree_size=data.integer("tree_size"))
+        return cls(
+            checkpoints=data.integer("checkpoints"),
+            tree_size=data.integer("tree_size"),
+            anchor=data.optional_nested("anchor", AnchorEvidence.from_json),
+        )
 
 
 @dataclass(frozen=True)
@@ -3953,17 +3979,22 @@ class WindowIntact:
     from_tree_size: int
     to_tree_size: int
     rows: int
+    anchor: AnchorEvidence | None = None
 
     @classmethod
     def from_json(cls, payload: object) -> WindowIntact:
         data = _strict(
-            "intact window", payload, {"status", "from_tree_size", "to_tree_size", "rows"}
+            "intact window",
+            payload,
+            {"status", "from_tree_size", "to_tree_size", "rows"},
+            {"anchor"},
         )
         data.constant("status", "intact")
         return cls(
             from_tree_size=data.integer("from_tree_size"),
             to_tree_size=data.integer("to_tree_size"),
             rows=data.integer("rows"),
+            anchor=data.optional_nested("anchor", AnchorEvidence.from_json),
         )
 
 
@@ -4164,12 +4195,19 @@ class SelectiveIntact:
 
     tree_size: int
     rows_disclosed: int
+    anchor: AnchorEvidence | None = None
 
     @classmethod
     def from_json(cls, payload: object) -> SelectiveIntact:
-        data = _strict("intact selective", payload, {"status", "tree_size", "rows_disclosed"})
+        data = _strict(
+            "intact selective", payload, {"status", "tree_size", "rows_disclosed"}, {"anchor"}
+        )
         data.constant("status", "intact")
-        return cls(tree_size=data.integer("tree_size"), rows_disclosed=data.integer("rows_disclosed", minimum=1))
+        return cls(
+            tree_size=data.integer("tree_size"),
+            rows_disclosed=data.integer("rows_disclosed", minimum=1),
+            anchor=data.optional_nested("anchor", AnchorEvidence.from_json),
+        )
 
 
 @dataclass(frozen=True)

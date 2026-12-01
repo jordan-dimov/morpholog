@@ -2009,6 +2009,16 @@
         }
       ]
     },
+    "anchor_evidence": {
+      "description": "The externally held checkpoint a passing verdict matched, as the caller supplied it. It names what was compared, not that the anchor is authentic; the verdict around it says what the match establishes. Absent means the report gives no anchor evidence: a report from v0.0.21 or earlier never carries it, even where an anchor was checked.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tree_size", "checkpoint_hash"],
+      "properties": {
+        "tree_size": { "type": "integer" },
+        "checkpoint_hash": { "type": "string" }
+      }
+    },
     "tree_verification": {
       "oneOf": [
         {
@@ -2018,7 +2028,8 @@
           "properties": {
             "status": { "const": "intact" },
             "checkpoints": { "type": "integer" },
-            "tree_size": { "type": "integer" }
+            "tree_size": { "type": "integer" },
+            "anchor": { "$ref": "#/$defs/anchor_evidence" }
           }
         },
         {
@@ -2409,7 +2420,8 @@
             "status": { "const": "intact" },
             "from_tree_size": { "type": "integer" },
             "to_tree_size": { "type": "integer" },
-            "rows": { "type": "integer" }
+            "rows": { "type": "integer" },
+            "anchor": { "$ref": "#/$defs/anchor_evidence" }
           }
         },
         {
@@ -2513,7 +2525,8 @@
           "properties": {
             "status": { "const": "intact" },
             "tree_size": { "type": "integer" },
-            "rows_disclosed": { "type": "integer", "minimum": 1 }
+            "rows_disclosed": { "type": "integer", "minimum": 1 },
+            "anchor": { "$ref": "#/$defs/anchor_evidence" }
           }
         },
         {

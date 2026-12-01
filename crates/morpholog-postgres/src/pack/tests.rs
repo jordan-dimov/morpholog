@@ -433,13 +433,17 @@ fn valid_window(from: usize, to: usize) -> (WindowEvidencePack, Checkpoint) {
 #[test]
 fn a_window_round_trips_and_matches_its_anchor() {
     let (pack, anchor) = valid_window(3, 7);
-    let intact = WindowVerification::Intact {
+    let intact = |anchor| WindowVerification::Intact {
         from_tree_size: 3,
         to_tree_size: 7,
         rows: 4,
+        anchor,
     };
-    assert_eq!(verify_window(&pack, None).unwrap(), intact);
-    assert_eq!(verify_window(&pack, Some(&anchor)).unwrap(), intact);
+    assert_eq!(verify_window(&pack, None).unwrap(), intact(None));
+    assert_eq!(
+        verify_window(&pack, Some(&anchor)).unwrap(),
+        intact(Some(AnchorEvidence::of(&anchor)))
+    );
 }
 
 #[test]
@@ -550,12 +554,16 @@ fn valid_selective(to: usize, pick: &[usize]) -> (SelectiveEvidencePack, Checkpo
 #[test]
 fn a_selective_pack_round_trips_and_matches_its_anchor() {
     let (pack, anchor) = valid_selective(7, &[1, 4, 6]);
-    let intact = SelectiveVerification::Intact {
+    let intact = |anchor| SelectiveVerification::Intact {
         tree_size: 7,
         rows_disclosed: 3,
+        anchor,
     };
-    assert_eq!(verify_selective(&pack, None).unwrap(), intact);
-    assert_eq!(verify_selective(&pack, Some(&anchor)).unwrap(), intact);
+    assert_eq!(verify_selective(&pack, None).unwrap(), intact(None));
+    assert_eq!(
+        verify_selective(&pack, Some(&anchor)).unwrap(),
+        intact(Some(AnchorEvidence::of(&anchor)))
+    );
 }
 
 #[test]

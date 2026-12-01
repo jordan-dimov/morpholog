@@ -33,13 +33,13 @@ use morpholog_core::{
     State, Subject, Transition, WitnessBinding, effective_delta,
 };
 use morpholog_postgres::{
-    AtomicAct, AuditRow, AuditedInvariantCheck, Checkpoint, CheckpointOutcome, CheckpointWitnesses,
-    OutboxRow, PackVerdict, PackVerificationReport, PgAtomicOutcome, PgProposalOutcome,
-    PrefixPackManifest, RebindingScope, ReplayConflict, RoleRebinding, RoleRebindings,
-    RowInclusionProof, SelectiveEvidencePack, SelectivePackManifest, SelectiveVerification,
-    TreeHeadSignature, TreeVerification, VerifyOutcome, VerifyReport, ViewsVerification,
-    WindowEvidencePack, WindowPackManifest, WindowVerification, WitnessScheme, WitnessStanding,
-    WitnessVerdict, WitnessesReport,
+    AnchorEvidence, AtomicAct, AuditRow, AuditedInvariantCheck, Checkpoint, CheckpointOutcome,
+    CheckpointWitnesses, OutboxRow, PackVerdict, PackVerificationReport, PgAtomicOutcome,
+    PgProposalOutcome, PrefixPackManifest, RebindingScope, ReplayConflict, RoleRebinding,
+    RoleRebindings, RowInclusionProof, SelectiveEvidencePack, SelectivePackManifest,
+    SelectiveVerification, TreeHeadSignature, TreeVerification, VerifyOutcome, VerifyReport,
+    ViewsVerification, WindowEvidencePack, WindowPackManifest, WindowVerification, WitnessScheme,
+    WitnessStanding, WitnessVerdict, WitnessesReport,
 };
 use morpholog_postgres::{
     CheckpointMatch, Completeness, Evaluation, EvaluationReceipt, ProgramMatch, ReceiptCheckpoint,
@@ -2482,6 +2482,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
             tree: TreeVerification::Intact {
                 checkpoints: 1,
                 tree_size: 2,
+                anchor: None,
             },
             views: None,
             witnesses: None,
@@ -2499,6 +2500,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
             tree: TreeVerification::Intact {
                 checkpoints: 1,
                 tree_size: 2,
+                anchor: None,
             },
             views: Some(ViewsVerification::Intact { views_checked: 4 }),
             witnesses: None,
@@ -2563,6 +2565,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
             tree: TreeVerification::Intact {
                 checkpoints: 1,
                 tree_size: 4,
+                anchor: None,
             },
         }),
     );
@@ -2724,6 +2727,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
             tree: TreeVerification::Intact {
                 checkpoints: 1,
                 tree_size: 2,
+                anchor: None,
             },
             views: None,
             witnesses: Some(witnesses_report.clone()),
@@ -2737,6 +2741,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
                 from_tree_size: 2,
                 to_tree_size: 3,
                 rows: 1,
+                anchor: None,
             }),
             witnesses: Some(witnesses_report),
             role_rebindings: RoleRebindings::Evaluated {
@@ -2756,6 +2761,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
             verdict: PackVerdict::Selective(SelectiveVerification::Intact {
                 tree_size: 9,
                 rows_disclosed: 2,
+                anchor: None,
             }),
             witnesses: None,
             role_rebindings: match rebindings_with_one_change() {
@@ -2828,6 +2834,39 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
         "tree_verification_chain_broken.json",
         &to_value(&TreeVerification::ChainBroken {
             detail: "checkpoint 2 prev link does not match checkpoint 1".into(),
+        }),
+    );
+    // A passing verdict names the anchor it matched; an older anchor keeps
+    // its own size, not the head's.
+    let anchor = || {
+        Some(AnchorEvidence {
+            tree_size: 2,
+            checkpoint_hash: format!("sha256:{}", "b".repeat(64)).parse().unwrap(),
+        })
+    };
+    assert_golden(
+        "tree_verification_intact_anchored.json",
+        &to_value(&TreeVerification::Intact {
+            checkpoints: 3,
+            tree_size: 5,
+            anchor: anchor(),
+        }),
+    );
+    assert_golden(
+        "window_verification_intact_anchored.json",
+        &to_value(&WindowVerification::Intact {
+            from_tree_size: 2,
+            to_tree_size: 5,
+            rows: 3,
+            anchor: anchor(),
+        }),
+    );
+    assert_golden(
+        "selective_verification_intact_anchored.json",
+        &to_value(&SelectiveVerification::Intact {
+            tree_size: 2,
+            rows_disclosed: 1,
+            anchor: anchor(),
         }),
     );
     assert_golden(
@@ -2931,6 +2970,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
             from_tree_size: 2,
             to_tree_size: 3,
             rows: 1,
+            anchor: None,
         }),
     );
     assert_golden(
@@ -3004,6 +3044,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
         &to_value(&SelectiveVerification::Intact {
             tree_size: 3,
             rows_disclosed: 1,
+            anchor: None,
         }),
     );
     assert_golden(
@@ -3101,6 +3142,7 @@ fn receipt_envelopes_serialize_as_pinned() {
     let intact = || TreeVerification::Intact {
         checkpoints: 1,
         tree_size: 2,
+        anchor: None,
     };
     let receipt = sample_receipt();
     assert_golden_bytes("evaluation_receipt.json", &receipt);
@@ -3190,6 +3232,7 @@ fn receipt_envelopes_serialize_as_pinned() {
         from_tree_size: 2,
         to_tree_size: 3,
         rows: 1,
+        anchor: None,
     });
     window.verdict_kind = VerdictKind::Window;
     window.evidence.role_rebindings = RoleRebindings::Evaluated {
@@ -3847,6 +3890,18 @@ fn every_golden_validates_against_its_defs_entry() {
             "selective_verification",
         ),
         ("window_verification_intact.json", "window_verification"),
+        (
+            "window_verification_intact_anchored.json",
+            "window_verification",
+        ),
+        (
+            "tree_verification_intact_anchored.json",
+            "tree_verification",
+        ),
+        (
+            "selective_verification_intact_anchored.json",
+            "selective_verification",
+        ),
         (
             "window_verification_inconsistent_extension.json",
             "window_verification",

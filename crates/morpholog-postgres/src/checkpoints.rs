@@ -129,13 +129,36 @@ pub enum CheckpointOutcome {
     NoNewRows(Checkpoint),
 }
 
+/// The externally held checkpoint a verdict matched, as the caller
+/// supplied it. It names what was compared, not that the anchor itself is
+/// authentic; the verdict around it says what the match establishes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AnchorEvidence {
+    pub tree_size: i64,
+    pub checkpoint_hash: Digest,
+}
+
+impl AnchorEvidence {
+    pub(crate) fn of(anchor: &Checkpoint) -> Self {
+        Self {
+            tree_size: anchor.tree_size,
+            checkpoint_hash: anchor.checkpoint_hash,
+        }
+    }
+}
+
 /// Result of verifying the audit tree against its checkpoints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum TreeVerification {
     /// Every checkpoint's root recomputes from the log, the checkpoint
     /// chain is intact, and the anchor (if supplied) matches.
-    Intact { checkpoints: usize, tree_size: i64 },
+    Intact {
+        checkpoints: usize,
+        tree_size: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        anchor: Option<AnchorEvidence>,
+    },
     /// A checkpoint's recorded root does not match the root recomputed
     /// from the current log: the log was edited under a checkpoint.
     Tampered {
@@ -1025,6 +1048,7 @@ pub(crate) fn verify_tree(
     TreeVerification::Intact {
         checkpoints: checkpoints.len(),
         tree_size: checkpoints.last().map(|c| c.tree_size).unwrap_or(0),
+        anchor: anchor.map(AnchorEvidence::of),
     }
 }
 

@@ -264,6 +264,7 @@ mod tests {
         let intact = || TreeVerification::Intact {
             checkpoints: 1,
             tree_size: 1,
+            anchor: None,
         };
         assert!(report(intact(), None).passes());
         for standing in [

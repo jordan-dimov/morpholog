@@ -1,0 +1,9 @@
+{
+  "anchor": {
+    "checkpoint_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "tree_size": 2
+  },
+  "checkpoints": 3,
+  "status": "intact",
+  "tree_size": 5
+}

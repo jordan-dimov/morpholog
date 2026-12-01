@@ -97,10 +97,10 @@ pub use audit::{
     list_audit_rows_page_mentioning,
 };
 pub use checkpoints::{
-    Checkpoint, CheckpointOutcome, CheckpointSigner, SignaturePolicy, SignaturePolicyViolation,
-    TreeHeadSignature, TreeVerification, Witness, WitnessScheme, attach_witness, create_checkpoint,
-    load_checkpoint, transition_is_covered, verify_audit_tree, verify_audit_tree_under,
-    verify_audit_tree_with_chain, with_anchor_signatures,
+    AnchorEvidence, Checkpoint, CheckpointOutcome, CheckpointSigner, SignaturePolicy,
+    SignaturePolicyViolation, TreeHeadSignature, TreeVerification, Witness, WitnessScheme,
+    attach_witness, create_checkpoint, load_checkpoint, transition_is_covered, verify_audit_tree,
+    verify_audit_tree_under, verify_audit_tree_with_chain, with_anchor_signatures,
 };
 #[doc(hidden)]
 pub use claim_key::arguments_hash;

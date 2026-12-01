@@ -643,6 +643,7 @@ mod tests {
         TreeVerification::Intact {
             checkpoints: 1,
             tree_size: 1,
+            anchor: None,
         }
     }
 

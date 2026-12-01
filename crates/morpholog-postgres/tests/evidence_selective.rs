@@ -2,7 +2,9 @@
 //! transitions, verify offline, and check that nothing undisclosed leaks.
 //! The attacker holds the file and edits the pack's JSON.
 
-use morpholog_postgres::{PgError, SelectiveVerification, export_selective, verify_selective};
+use morpholog_postgres::{
+    AnchorEvidence, PgError, SelectiveVerification, export_selective, verify_selective,
+};
 use uuid::Uuid;
 
 mod common;
@@ -25,6 +27,10 @@ async fn a_disclosed_subset_verifies_intact_and_reveals_nothing_else() {
         SelectiveVerification::Intact {
             tree_size: 3,
             rows_disclosed: 2,
+            anchor: Some(AnchorEvidence {
+                tree_size: 3,
+                checkpoint_hash: covering.checkpoint_hash,
+            }),
         }
     );
 
@@ -43,7 +49,7 @@ async fn a_tampered_disclosed_row_is_row_not_included() {
     reset_db(&pool).await;
     let shown = common::commit_entry(&pool, "tam_a").await;
     common::commit_entry(&pool, "tam_b").await;
-    common::make_checkpoint(&pool).await;
+    let covering = common::make_checkpoint(&pool).await;
 
     let pack = export_selective(&pool, None, &[shown]).await.unwrap();
     let tampered = common::edit_json(&pack, |v| {
@@ -51,6 +57,11 @@ async fn a_tampered_disclosed_row_is_row_not_included() {
     });
     assert!(matches!(
         verify_selective(&tampered, None),
+        Ok(SelectiveVerification::RowNotIncluded { leaf_index: 0 })
+    ));
+    // A matching anchor never makes tampered rows intact.
+    assert!(matches!(
+        verify_selective(&tampered, Some(&covering)),
         Ok(SelectiveVerification::RowNotIncluded { leaf_index: 0 })
     ));
 }
