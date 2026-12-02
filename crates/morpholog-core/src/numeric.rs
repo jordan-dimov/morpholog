@@ -134,26 +134,33 @@ impl Fraction {
     }
 
     /// The remainder with the dividend's sign: `a - b * trunc(a / b)`.
+    /// The budget holds the result, not the quotient on the way: `2^4095
+    /// % (1 / 2)` is 0 though `2^4095 / (1 / 2)` is past it.
     pub fn rem(&self, o: &Self) -> Result<Self, ExactError> {
         if o.is_zero() {
             return Err(ExactError::DivisionByZero);
         }
-        let q = self.div(o)?;
-        let truncated = Self::new(&q.num / &q.den, BigInt::from(1))?;
-        self.sub(&o.mul(&truncated)?)
+        let truncated = (&self.num * &o.den) / (&self.den * &o.num);
+        Self::new(
+            &self.num * &o.den - truncated * &o.num * &self.den,
+            &self.den * &o.den,
+        )
     }
 
     /// The multiple of `q` nearest to this value, halves away from zero.
+    /// As with `rem`, the budget holds the result, not the quotient.
     pub fn round_to(&self, q: &Self) -> Result<Self, ExactError> {
         if q.is_zero() {
             return Err(ExactError::DivisionByZero);
         }
-        let ratio = self.div(q)?;
-        let toward = &ratio.num / &ratio.den;
-        let rest = &ratio.num - &toward * &ratio.den;
-        let doubled = rest.magnitude() * 2u32;
-        let k = if doubled >= *ratio.den.magnitude() {
-            if ratio.num.sign() == Sign::Minus {
+        let (mut n, mut d) = (&self.num * &q.den, &self.den * &q.num);
+        if d.sign() == Sign::Minus {
+            (n, d) = (-n, -d);
+        }
+        let toward = &n / &d;
+        let rest = &n - &toward * &d;
+        let k = if rest.magnitude() * 2u32 >= *d.magnitude() {
+            if n.sign() == Sign::Minus {
                 toward - 1
             } else {
                 toward + 1
@@ -161,7 +168,7 @@ impl Fraction {
         } else {
             toward
         };
-        Self::new(k, BigInt::from(1))?.mul(q)
+        Self::new(k * &q.num, q.den.clone())
     }
 
     pub fn cmp_exact(&self, o: &Self) -> Ordering {
@@ -336,7 +343,7 @@ impl ExactSum {
 /// A number no decimal holds, with its unit when it is a quantity. Its
 /// fields are private and only `EvalValue::exact` builds one, after
 /// trying to demote, so it is never a decimal in disguise. It serialises
-/// for diagnostics and is never read back.
+/// for diagnostics, and is read back only from where one was stored.
 ///
 /// Outside the kernel a fraction can be built, but not made a value:
 ///
@@ -547,6 +554,26 @@ mod tests {
             .rem(&f("1").div(&f("5")).unwrap())
             .unwrap();
         assert_eq!(r, f("2").div(&f("15")).unwrap());
+    }
+
+    /// The budget holds what an operation gives, never the quotient
+    /// `%` and `round` find on the way.
+    #[test]
+    fn a_remainder_and_a_multiple_are_held_to_the_budget_not_their_quotient() {
+        let big = Fraction::new(BigInt::from(1) << 4095u32, BigInt::from(1)).unwrap();
+        let tiny = f("1").div(&big).unwrap();
+        let half = f("0.5");
+        let zero = f("0");
+        for small in [&half, &tiny] {
+            assert_eq!(big.div(small), Err(ExactError::OverBudget));
+            assert_eq!(big.rem(small).unwrap(), zero);
+            assert_eq!(big.round_to(small).unwrap(), big);
+        }
+        assert_eq!(tiny.rem(&big).unwrap(), tiny);
+        assert_eq!(tiny.round_to(&big).unwrap(), zero);
+        // 2^4095 is 2 more than a multiple of 3, so it rounds up.
+        assert_eq!(big.rem(&f("3")).unwrap(), f("2"));
+        assert_eq!(big.round_to(&f("3")).unwrap(), big.add(&f("1")).unwrap());
     }
 
     #[test]

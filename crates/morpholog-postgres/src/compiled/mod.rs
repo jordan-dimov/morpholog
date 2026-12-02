@@ -4054,10 +4054,12 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 // be: terms of at most 600 places share a denominator
                 // dividing 10^600, within it; past that the budget is the
                 // kernel's, the reduced denominators' least common
-                // multiple, and the total is NULL past it.
+                // multiple, and the total is NULL past it. The total
+                // itself is held to the budget as any value is, so terms
+                // each within it cannot sum past it and cancel later.
                 let aggregate = if computed {
                     format!(
-                        "CASE WHEN COALESCE(max(scale({val})), 0) <= 600 OR (SELECT morpholog.rat_sum_v1(morpholog.rat_v1({val})) FROM {} WHERE {} AND ({val}) IS NOT NULL) IS NOT NULL THEN COALESCE(sum({val}), 0::numeric) END",
+                        "morpholog.dec_budget_v1(CASE WHEN COALESCE(max(scale({val})), 0) <= 600 OR (SELECT morpholog.rat_sum_v1(morpholog.rat_v1({val})) FROM {} WHERE {} AND ({val}) IS NOT NULL) IS NOT NULL THEN COALESCE(sum({val}), 0::numeric) END)",
                         from_list(&r),
                         r.conjunction()
                     )

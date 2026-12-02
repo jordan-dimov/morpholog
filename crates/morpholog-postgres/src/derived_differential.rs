@@ -1885,44 +1885,11 @@ async fn a_live_value_leaving_the_decimal_range_and_coming_back_is_the_kernels()
         }
         let state = State::from_claims(claims);
         assert_eq!(agree(&pool, &validated, &state, label).await, 4, "{label}");
-        for ((view, predicate), want) in [
-            ("back", "Back"),
-            ("halved", "Halved"),
-            ("adjusted", "Adjusted"),
-            ("past", "Past"),
-        ]
-        .into_iter()
-        .zip(expected)
+        for (predicate, want) in ["Back", "Halved", "Adjusted", "Past"]
+            .into_iter()
+            .zip(expected)
         {
-            let kernel = validated.enumerate_derived(predicate, &state);
-            // Safe: identifiers are this test's constants.
-            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT total::text, _morpholog_error FROM {SCHEMA}.{view} WHERE book = $1"
-            )))
-            .bind("b")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            let (text, error): (Option<String>, Option<String>) =
-                (row.try_get(0).unwrap(), row.try_get(1).unwrap());
-            match want {
-                Some(value) => {
-                    let Ok(Some(rows)) = &kernel else {
-                        panic!("{label} {predicate}: kernel {kernel:?}");
-                    };
-                    let EvalValue::Decimal(k) = &rows[0].args[1] else {
-                        panic!("{label} {predicate}: {rows:?}");
-                    };
-                    assert_eq!(k.normalize().to_string(), value, "{label} {predicate}");
-                    assert_eq!(error, None, "{label} {predicate}: live {text:?}");
-                    let live: rust_decimal::Decimal = text.unwrap().parse().unwrap();
-                    assert_eq!(live.normalize().to_string(), value, "{label} {predicate}");
-                }
-                None => {
-                    assert!(kernel.is_err(), "{label} {predicate}: kernel {kernel:?}");
-                    assert!(error.is_some(), "{label} {predicate}: live {text:?}");
-                }
-            }
+            assert_total(&pool, &validated, &state, label, predicate, want).await;
         }
     }
 }
@@ -2116,36 +2083,118 @@ async fn a_live_value_past_the_budget_fails_as_the_kernel_fails_it() {
         let state = State::from_claims(claims);
         assert_eq!(agree(&pool, &validated, &state, label).await, 6, "{label}");
         for (predicate, want) in views.into_iter().zip(expected) {
-            let kernel = validated.enumerate_derived(predicate, &state);
-            let view = predicate.to_lowercase();
-            // Safe: identifiers are this test's constants.
-            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT total::text, _morpholog_error FROM {SCHEMA}.{view} WHERE book = $1"
-            )))
-            .bind("b")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            let (text, error): (Option<String>, Option<String>) =
-                (row.try_get(0).unwrap(), row.try_get(1).unwrap());
-            match want {
-                Some(value) => {
-                    let Ok(Some(rows)) = &kernel else {
-                        panic!("{label} {predicate}: kernel {kernel:?}");
-                    };
-                    let EvalValue::Decimal(k) = &rows[0].args[1] else {
-                        panic!("{label} {predicate}: {rows:?}");
-                    };
-                    assert_eq!(k.normalize().to_string(), value, "{label} {predicate}");
-                    assert_eq!(error, None, "{label} {predicate}: live {text:?}");
-                    let live: rust_decimal::Decimal = text.unwrap().parse().unwrap();
-                    assert_eq!(live.normalize().to_string(), value, "{label} {predicate}");
-                }
-                None => {
-                    assert!(kernel.is_err(), "{label} {predicate}: kernel {kernel:?}");
-                    assert!(error.is_some(), "{label} {predicate}: live {text:?}");
-                }
-            }
+            assert_total(&pool, &validated, &state, label, predicate, want).await;
+        }
+    }
+}
+
+/// The kernel's `total` for book `b` and its live view's: the same
+/// decimal, or both fail.
+async fn assert_total(
+    pool: &PgPool,
+    validated: &ValidatedProgram<'_>,
+    state: &State,
+    label: &str,
+    predicate: &str,
+    want: Option<&str>,
+) {
+    let kernel = validated.enumerate_derived(predicate, state);
+    let view = predicate.to_lowercase();
+    // Safe: identifiers are the tests' constants.
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT total::text, _morpholog_error FROM {SCHEMA}.{view} WHERE book = $1"
+    )))
+    .bind("b")
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let (text, error): (Option<String>, Option<String>) =
+        (row.try_get(0).unwrap(), row.try_get(1).unwrap());
+    match want {
+        Some(value) => {
+            let Ok(Some(rows)) = &kernel else {
+                panic!("{label} {predicate}: kernel {kernel:?}");
+            };
+            let EvalValue::Decimal(k) = &rows[0].args[1] else {
+                panic!("{label} {predicate}: {rows:?}");
+            };
+            assert_eq!(k.normalize().to_string(), value, "{label} {predicate}");
+            assert_eq!(error, None, "{label} {predicate}: live {text:?}");
+            let live: rust_decimal::Decimal = text.unwrap().parse().unwrap();
+            assert_eq!(live.normalize().to_string(), value, "{label} {predicate}");
+        }
+        None => {
+            assert!(kernel.is_err(), "{label} {predicate}: kernel {kernel:?}");
+            assert!(error.is_some(), "{label} {predicate}: live {text:?}");
+        }
+    }
+}
+
+/// A sum's total is held to the budget as any value is. Terms of
+/// `2^4095` each fit; two of them total `2^4096`, one bit past, and the
+/// total fails before `* 0` or a subtraction could bring it back, as in
+/// the kernel. At `2^4096 - 1` it holds, and terms that cancel to
+/// within it hold whatever their partial totals.
+const SUMMED: &str = "program summed
+predicate Book(book: Subject)
+predicate Term(t: Subject, book: Subject, x: Decimal, s: Decimal)
+predicate Zeroed(book: Subject, total: Decimal)
+predicate Cancelled(book: Subject, total: Decimal)
+";
+
+#[tokio::test]
+async fn a_live_total_past_the_budget_fails_before_it_can_cancel() {
+    let pool = test_pool().await;
+    let term = format!("s * {}", power("x", 63));
+    let text = format!(
+        "{SUMMED}derived Zeroed(book):\n    over Book(book: book)\n    value total = sum({term} | Term(t, book, x, s)) * 0 + 1\n\
+         derived Cancelled(book):\n    over Book(book: book)\n    value total = sum({term} | Term(t, book, x, s)) - sum({term} | Term(t, book, x, s)) + 1\n"
+    );
+    let program = morpholog_surface::parse_program(&text).unwrap();
+    let validated = program.validated().unwrap();
+    // `2^63 * (2^64)^63` is `2^4095`; `-1 * 1^63` is `-1`.
+    let term = |t: &str, x: &str, s: &str| {
+        claim_instance(
+            "Term",
+            &[
+                subj(t),
+                subj("b"),
+                morpholog_test_support::dec_str(x),
+                morpholog_test_support::dec_str(s),
+            ],
+        )
+    };
+    let (x, s) = ("18446744073709551616", "9223372036854775808");
+    type Case<'a> = (&'a str, Vec<ClaimInstance>, Option<&'a str>);
+    let cases: Vec<Case<'_>> = vec![
+        ("one term", vec![term("t1", x, s)], Some("1")),
+        (
+            "at the budget",
+            vec![term("t1", x, s), term("t2", x, s), term("t3", "1", "-1")],
+            Some("1"),
+        ),
+        (
+            "one bit past",
+            vec![term("t1", x, s), term("t2", x, s)],
+            None,
+        ),
+        (
+            "cancelling",
+            vec![
+                term("t1", x, s),
+                term("t2", x, s),
+                term("t3", x, "-9223372036854775808"),
+            ],
+            Some("1"),
+        ),
+    ];
+    for (label, claims, want) in cases {
+        let mut claims = claims;
+        claims.push(claim_instance("Book", &[subj("b")]));
+        let state = State::from_claims(claims);
+        assert_eq!(agree(&pool, &validated, &state, label).await, 2, "{label}");
+        for predicate in ["Zeroed", "Cancelled"] {
+            assert_total(&pool, &validated, &state, label, predicate, want).await;
         }
     }
 }

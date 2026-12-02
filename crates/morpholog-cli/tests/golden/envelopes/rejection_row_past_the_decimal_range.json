@@ -1,0 +1,65 @@
+{
+  "actor": {
+    "type": "subject",
+    "value": "alex"
+  },
+  "arguments": [
+    {
+      "type": "subject",
+      "value": "inv_1"
+    }
+  ],
+  "compared": {
+    "left": {
+      "type": "fraction",
+      "value": {
+        "denominator": "1",
+        "numerator": "79228162514264337593543950336"
+      }
+    },
+    "op": "<",
+    "right": {
+      "type": "decimal",
+      "value": "79228162514264337593543950335"
+    }
+  },
+  "kind": "require",
+  "reason": "require `under_the_largest_decimal` failed: past < 79228162514264337593543950335 did not hold over pre-state",
+  "rejected_at": "2026-06-01T12:00:00Z",
+  "rejection_id": "01900000-0000-7000-8000-000000000001",
+  "rule": "under_the_largest_decimal",
+  "transformation_name": "issue_invoice",
+  "witness": [
+    {
+      "value": {
+        "type": "fraction",
+        "value": {
+          "denominator": "1",
+          "numerator": "79228162514264337593543950336"
+        }
+      },
+      "var": "past"
+    },
+    {
+      "value": {
+        "type": "fraction",
+        "value": {
+          "denominator": "1",
+          "numerator": "-79228162514264337593543950336"
+        }
+      },
+      "var": "below"
+    },
+    {
+      "value": {
+        "type": "fraction",
+        "value": {
+          "denominator": "1",
+          "numerator": "79228162514264337593543950336",
+          "unit": "t"
+        }
+      },
+      "var": "weight"
+    }
+  ]
+}

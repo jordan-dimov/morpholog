@@ -489,6 +489,67 @@ async fn a_rejection_persists_the_comparison_it_blamed() {
     assert_eq!(rows[0].compared.as_ref(), Some(&compared));
 }
 
+/// A refusal comparing a number no decimal holds stores it exactly and
+/// reads it back as the proposal reported it: a quotient, and an
+/// integer past the decimal range, a fraction over 1.
+#[tokio::test]
+async fn a_rejection_reads_back_a_number_no_decimal_holds() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let p = parse_program(
+        "program exact\n\
+         predicate Entry(entry: Subject, amount: Decimal)\n\
+         transformation record(e, amount: Decimal, by: Decimal):\n\
+         \x20   let scaled = amount / by\n\
+         \x20   require small: scaled < 1\n\
+         \x20   admit Entry(e, amount)\n",
+    )
+    .expect("parses");
+    let pg = common::pg_program(p.clone());
+    let record = pg
+        .prepared()
+        .transformation(&"record".into())
+        .unwrap()
+        .clone();
+    let max = "79228162514264337593543950335";
+    for (amount, by, numerator, denominator) in [
+        (max, "0.5", "158456325028528675187087900670", "1"),
+        ("20", "3", "20", "3"),
+    ] {
+        reset_db(&pool).await;
+        let outcome = common::propose_pg_with_test_actor(
+            &pool,
+            &pg,
+            &record,
+            vec![
+                subj("e"),
+                morpholog_test_support::dec_str(amount),
+                morpholog_test_support::dec_str(by),
+            ],
+        )
+        .await
+        .expect("rejection is a lawful outcome");
+        let PgProposalOutcome::Rejected {
+            compared, witness, ..
+        } = outcome
+        else {
+            panic!("expected a refusal");
+        };
+        let compared = compared.expect("the gate failed at its comparison");
+        let reported = serde_json::to_value(&compared.left).unwrap();
+        assert_eq!(reported["type"], "fraction", "{reported}");
+        assert_eq!(reported["value"]["numerator"], numerator);
+        assert_eq!(reported["value"]["denominator"], denominator);
+
+        let rows = morpholog_postgres::list_rejection_rows(&pool, 10, None)
+            .await
+            .expect("reading the log back");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].compared.as_ref(), Some(&compared));
+        assert_eq!(rows[0].witness.as_ref(), Some(&witness));
+    }
+}
+
 /// A refused `or` of comparisons persists each branch's two values, in
 /// branch order, and reads back as the proposal reported them; the
 /// single blame stays absent. `--mentions` finds the refusal by a value

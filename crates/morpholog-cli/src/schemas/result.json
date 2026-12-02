@@ -95,7 +95,7 @@
       ]
     },
     "reported_value": {
-      "description": "A value a refusal or a trace reports: a tagged value, or a number no decimal holds, which a rule can compute and compare but nothing keeps. A fraction is reduced, its denominator at least 2, with the unit of a quantity.",
+      "description": "A value a refusal or a trace reports: a tagged value, or a number no decimal holds, which a rule can compute and compare but nothing keeps. A fraction is reduced, its denominator positive (1 for an integer past the decimal range), with the unit of a quantity. The patterns hold its shape; the kernel and the client also refuse one not reduced, one a decimal holds, or one past 4096 bits.",
       "oneOf": [
         { "$ref": "#/$defs/tagged_value" },
         {
@@ -110,7 +110,7 @@
               "required": ["numerator", "denominator"],
               "properties": {
                 "numerator": { "type": "string", "pattern": "^-?[1-9]\\d*$" },
-                "denominator": { "type": "string", "pattern": "^([2-9]|[1-9]\\d+)$" },
+                "denominator": { "type": "string", "pattern": "^[1-9]\\d*$" },
                 "unit": { "type": "string" }
               }
             }

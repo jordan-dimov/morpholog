@@ -127,6 +127,7 @@ CASES = {
     "rejection_row_gate.json": ("rejection_row", E.RejectionRow.from_json),
     "rejection_row_gate_with_witness.json": ("rejection_row", E.RejectionRow.from_json),
     "rejection_row_gate_with_compared.json": ("rejection_row", E.RejectionRow.from_json),
+    "rejection_row_past_the_decimal_range.json": ("rejection_row", E.RejectionRow.from_json),
     "rejection_row_gate_with_compared_branches.json": (
         "rejection_row",
         E.RejectionRow.from_json,

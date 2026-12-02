@@ -904,6 +904,53 @@ fn rejection_rows_serialize_as_pinned() {
         "rejection_row_gate_with_compared_branches.json",
         &to_value(&gate_with_branches),
     );
+    // Integers past the decimal range are fractions over 1, a quantity's
+    // with its unit.
+    let [past, below, weight] = past_range_sample();
+    let past_range = morpholog_postgres::RejectionRow {
+        rule: "under_the_largest_decimal".to_string(),
+        reason: "require `under_the_largest_decimal` failed: past < 79228162514264337593543950335 did not hold over pre-state".to_string(),
+        compared: Some(Compared {
+            op: "<".to_string(),
+            left: past.clone(),
+            right: EvalValue::Decimal(Decimal::MAX),
+        }),
+        compared_branches: None,
+        witness: Some(
+            [("past", past), ("below", below), ("weight", weight)]
+                .into_iter()
+                .map(|(var, value)| WitnessBinding {
+                    var: var.into(),
+                    value,
+                })
+                .collect(),
+        ),
+        ..gate_with_branches
+    };
+    assert_golden(
+        "rejection_row_past_the_decimal_range.json",
+        &to_value(&past_range),
+    );
+}
+
+/// `MAX + 1`, `0 - (MAX + 1)` and `MAX t + 1 t`, as the kernel computes
+/// them.
+fn past_range_sample() -> [EvalValue; 3] {
+    use morpholog_core::ir_builder::{add, dec, qty};
+    let max = Decimal::MAX.to_string();
+    let past = add(term(dec(&max)), term(dec("1")));
+    [
+        past.clone(),
+        sub(term(dec("0")), past),
+        add(term(qty(&max, "t")), term(qty("1", "t"))),
+    ]
+    .map(|expr| {
+        let value = morpholog_core::eval_value_over(&expr, &std::collections::HashMap::new(), &[])
+            .expect("a literal sum evaluates alone")
+            .expect("a value");
+        assert!(matches!(value, EvalValue::Fraction(_)), "{value:?}");
+        value
+    })
 }
 
 /// The witness a refused gate carries: the parameters and what the
@@ -3795,6 +3842,7 @@ fn every_golden_validates_against_its_defs_entry() {
         ("provision_report_current.json", "provision_report"),
         ("rejection_row.json", "rejection_row"),
         ("rejection_row_gate.json", "rejection_row"),
+        ("rejection_row_past_the_decimal_range.json", "rejection_row"),
         ("outbox_claim.json", "outbox_claim"),
         ("outbox_claim_null.json", "outbox_claim"),
         ("outbox_update_applied.json", "outbox_update"),

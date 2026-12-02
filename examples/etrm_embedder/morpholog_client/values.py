@@ -378,12 +378,30 @@ def decode_tagged(tagged: object) -> object:
 
 
 _NUMERATOR_PATTERN = re.compile(r"^-?[1-9]\d*$", re.ASCII)
-_DENOMINATOR_PATTERN = re.compile(r"^([2-9]|[1-9]\d+)$", re.ASCII)
+_DENOMINATOR_PATTERN = re.compile(r"^[1-9]\d*$", re.ASCII)
+_BUDGET = 2**4096
+
+
+def _a_decimal_holds(numerator: int, denominator: int) -> bool:
+    """As the kernel decides: a denominator of twos and fives, at most 28
+    places, a coefficient under 2^96."""
+    rest, twos, fives = denominator, 0, 0
+    while rest % 2 == 0:
+        rest //= 2
+        twos += 1
+    while rest % 5 == 0:
+        rest //= 5
+        fives += 1
+    places = max(twos, fives)
+    if rest != 1 or places > 28:
+        return False
+    return abs(numerator * 10**places // denominator) < 2**96
 
 
 def decode_reported(tagged: object) -> object:
     """A value a refusal or a trace reports: a tagged value, or an exact
-    fraction, reduced, its denominator at least 2."""
+    fraction as the kernel writes one: reduced, its denominator positive,
+    within 4096 bits, and no decimal."""
     if not isinstance(tagged, dict) or tagged.get("type") != "fraction":
         return decode_tagged(tagged)
     if set(tagged) != {"type", "value"}:
@@ -404,7 +422,12 @@ def decode_reported(tagged: object) -> object:
         and gcd(int(num), int(den)) == 1
     ):
         raise CodecError(f"not a reduced fraction: {value!r}")
-    return Exact(Fraction(int(num), int(den)), value.get("unit"))
+    n, d = int(num), int(den)
+    if abs(n) >= _BUDGET or d >= _BUDGET:
+        raise CodecError(f"a fraction past 4096 bits: {value!r}")
+    if _a_decimal_holds(n, d):
+        raise CodecError(f"a decimal holds this fraction, so it arrives as one: {value!r}")
+    return Exact(Fraction(n, d), value.get("unit"))
 
 
 # The generated read and payload models read their fields through these,

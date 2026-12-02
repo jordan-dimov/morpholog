@@ -18,7 +18,7 @@ The binary moves, the programmes do not. The full account is
 3. Try the release on a copy, `createdb -T live trial`, then drop it
    before the live run ([why the copy warns about roles](install.md#upgrading-an-existing-database)).
    Optional for a large record, to time the migration. Required when the
-   release notes say the semantics version moved: run steps 4 to 11 on the
+   release notes say the semantics version moved: run steps 4 to 12 on the
    copy with the new binary first, since what changed there changes on the
    live database too.
 4. `morpholog migrate --check --database-url "$DATABASE_URL"`. Exit 1
@@ -75,6 +75,10 @@ The binary moves, the programmes do not. The full account is
     contract changes: a client pins the binary version and refuses
     another before its first call
     ([the generated client](embedder-integration.md#the-generated-python-client-generate-python-client)).
+    A client reads what its own binary writes. A transcript or report
+    saved under an older binary may carry what the new client refuses,
+    such as the error kind `round_out_of_range`, gone from semantics
+    version 9; read it with the client generated then.
 12. Regenerate every generated view surface,
     `morpholog generate views a.morph --derived live --schema <schema> > views.sql`,
     diff it against the one applied, and apply it when it differs. A view
