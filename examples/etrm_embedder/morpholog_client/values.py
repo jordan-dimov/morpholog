@@ -22,6 +22,8 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from fractions import Fraction
+from math import gcd
 from typing import TypeVar
 
 # The schema pattern for decimal text, mirrored from the binary's
@@ -49,6 +51,16 @@ class Quantity:
 
     amount: Decimal
     unit: str
+
+
+@dataclass(frozen=True)
+class Exact:
+    """A number no decimal holds, as a refusal or a trace reports it: the
+    exact ratio, and the unit when it is a quantity. A rule can compute
+    and compare one; no claim, intent or argument carries one."""
+
+    value: Fraction
+    unit: str | None = None
 
 
 _NANOS_PER_SECOND = 1_000_000_000
@@ -363,6 +375,59 @@ def decode_tagged(tagged: object) -> object:
             return [decode_tagged(item) for item in value]
         case _:
             raise CodecError(f"unknown value tag {tag!r}")
+
+
+_NUMERATOR_PATTERN = re.compile(r"^-?[1-9]\d*$", re.ASCII)
+_DENOMINATOR_PATTERN = re.compile(r"^[1-9]\d*$", re.ASCII)
+_BUDGET = 2**4096
+
+
+def _a_decimal_holds(numerator: int, denominator: int) -> bool:
+    """As the kernel decides: a denominator of twos and fives, at most 28
+    places, a coefficient under 2^96."""
+    rest, twos, fives = denominator, 0, 0
+    while rest % 2 == 0:
+        rest //= 2
+        twos += 1
+    while rest % 5 == 0:
+        rest //= 5
+        fives += 1
+    places = max(twos, fives)
+    if rest != 1 or places > 28:
+        return False
+    return abs(numerator * 10**places // denominator) < 2**96
+
+
+def decode_reported(tagged: object) -> object:
+    """A value a refusal or a trace reports: a tagged value, or an exact
+    fraction as the kernel writes one: reduced, its denominator positive,
+    within 4096 bits, and no decimal."""
+    if not isinstance(tagged, dict) or tagged.get("type") != "fraction":
+        return decode_tagged(tagged)
+    if set(tagged) != {"type", "value"}:
+        raise CodecError(f"not a tagged value: {tagged!r}")
+    value = tagged["value"]
+    if (
+        not isinstance(value, dict)
+        or not {"numerator", "denominator"} <= set(value) <= {"numerator", "denominator", "unit"}
+        or not isinstance(value.get("unit", ""), str)
+    ):
+        raise CodecError(f"malformed fraction payload: {value!r}")
+    num, den = value["numerator"], value["denominator"]
+    if not (
+        isinstance(num, str)
+        and isinstance(den, str)
+        and _NUMERATOR_PATTERN.fullmatch(num)
+        and _DENOMINATOR_PATTERN.fullmatch(den)
+        and gcd(int(num), int(den)) == 1
+    ):
+        raise CodecError(f"not a reduced fraction: {value!r}")
+    n, d = int(num), int(den)
+    if abs(n) >= _BUDGET or d >= _BUDGET:
+        raise CodecError(f"a fraction past 4096 bits: {value!r}")
+    if _a_decimal_holds(n, d):
+        raise CodecError(f"a decimal holds this fraction, so it arrives as one: {value!r}")
+    return Exact(Fraction(n, d), value.get("unit"))
 
 
 # The generated read and payload models read their fields through these,

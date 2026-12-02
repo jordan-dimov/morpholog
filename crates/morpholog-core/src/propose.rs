@@ -100,6 +100,12 @@ impl Compared {
     pub fn holds(&self) -> Option<bool> {
         use std::cmp::Ordering;
         let ordering = || -> Option<Ordering> {
+            if matches!(self.left, EvalValue::Fraction(_))
+                || matches!(self.right, EvalValue::Fraction(_))
+            {
+                let ((x, u), (y, v)) = (self.left.as_exact()?, self.right.as_exact()?);
+                return (u == v).then(|| x.cmp_exact(&y));
+            }
             // A right operand of another kind orders nothing.
             match &self.left {
                 EvalValue::Decimal(l) => {
@@ -142,7 +148,8 @@ impl Compared {
                 EvalValue::Subject(_)
                 | EvalValue::Bool(_)
                 | EvalValue::Collection(_)
-                | EvalValue::CalendarSpan(_) => None,
+                | EvalValue::CalendarSpan(_)
+                | EvalValue::Fraction(_) => None,
             }
         };
         match self.op.as_str() {
@@ -697,6 +704,13 @@ pub(crate) fn stage_delta_inner(
     // No parameter can be declared as a calendar span, so one here is a
     // caller error. Refuse it before it reaches a claim through an `Any`
     // position or a collection element.
+    if let Some(exact) = transition.args.iter().find_map(EvalValue::unmaterialised) {
+        return Err(EvalError::TypeMismatch(format!(
+            "transformation `{}` cannot take {exact} as an argument: a value arrives \
+             as a decimal, never as a fraction",
+            transformation.name,
+        )));
+    }
     if transition
         .args
         .iter()
@@ -1435,6 +1449,12 @@ pub(crate) fn resolve_claim(
                 claim.predicate
             )));
         }
+        if let Some(exact) = value.unmaterialised() {
+            return Err(EvalError::ArithOutOfRange(format!(
+                "{exact} is not a decimal, so it cannot be admitted into claim `{}`: round it",
+                claim.predicate
+            )));
+        }
         if let Some(field) = declared.and_then(|d| d.get(i)) {
             let found = value.kind();
             if !field.kind.holds(&found) {
@@ -1473,6 +1493,12 @@ pub(crate) fn resolve_intent(
             return Err(EvalError::TypeMismatch(format!(
                 "a calendar span cannot be emitted in intent `{}`: it shifts a \
                  date inside an expression and is never itself a governed value",
+                intent.name
+            )));
+        }
+        if let Some(exact) = value.unmaterialised() {
+            return Err(EvalError::ArithOutOfRange(format!(
+                "{exact} is not a decimal, so it cannot be emitted in intent `{}`: round it",
                 intent.name
             )));
         }

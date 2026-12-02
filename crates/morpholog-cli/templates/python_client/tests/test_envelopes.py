@@ -7,6 +7,7 @@ import json
 import unittest
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from fractions import Fraction
 
 from _support import GOLDEN_DIR, TEMPLATES_DIR, golden
 
@@ -122,6 +123,53 @@ class RunOutcomes(unittest.TestCase):
         self.assertIsNone(plain.compared)
         row = envelopes.RejectionRow.from_json(golden("rejection_row_gate_with_compared.json"))
         self.assertEqual(row.compared.left, Decimal("152000"))
+
+    def test_a_refusal_reports_a_number_no_decimal_holds_exactly(self):
+        outcome = envelopes.parse_run_outcome(golden("rejected_gate_with_fraction.json"))
+        third = values.Exact(Fraction(20, 3))
+        self.assertEqual(outcome.compared.left, third)
+        self.assertEqual(outcome.compared.right, Decimal("10"))
+        self.assertEqual(outcome.witness[0].value, third)
+        printed = json.loads(envelopes.to_json(outcome))
+        self.assertEqual(printed["compared"]["left"], {"value": "20/3", "unit": None})
+        past = str(2**96)
+        for good, want in (
+            ({"numerator": "1", "denominator": "3"}, Fraction(1, 3)),
+            ({"numerator": past, "denominator": "1"}, Fraction(2**96)),
+            ({"numerator": "1", "denominator": str(10**29)}, Fraction(1, 10**29)),
+            ({"numerator": str(2**4096 - 1), "denominator": "1"}, Fraction(2**4096 - 1)),
+        ):
+            payload = golden("rejected_gate_with_fraction.json")
+            payload["compared"]["left"]["value"] = good
+            left = envelopes.parse_run_outcome(payload).compared.left
+            self.assertEqual(left, values.Exact(want), msg=good)
+        for bad in (
+            {"numerator": "40", "denominator": "6"},
+            {"numerator": "2", "denominator": "6"},
+            {"numerator": "20", "denominator": "1"},
+            {"numerator": "1", "denominator": "1"},
+            {"numerator": "1", "denominator": "2"},
+            {"numerator": str(2**96 - 1), "denominator": "1"},
+            {"numerator": "0", "denominator": "3"},
+            {"numerator": "20", "denominator": "0"},
+            {"numerator": "20", "denominator": "-3"},
+            {"numerator": str(2**4096), "denominator": "1"},
+            {"numerator": "1", "denominator": str(3 * 2**4095)},
+            {"numerator": "20", "denominator": "3", "scale": "2"},
+        ):
+            payload = golden("rejected_gate_with_fraction.json")
+            payload["compared"]["left"]["value"] = bad
+            with self.assertRaises(envelopes.EnvelopeError, msg=bad):
+                envelopes.parse_run_outcome(payload)
+
+    def test_an_integer_past_the_decimal_range_is_reported_over_one(self):
+        row = envelopes.RejectionRow.from_json(golden("rejection_row_past_the_decimal_range.json"))
+        past = Fraction(79228162514264337593543950336)
+        self.assertEqual(row.compared.left, values.Exact(past))
+        self.assertEqual(
+            [b.value for b in row.witness],
+            [values.Exact(past), values.Exact(-past), values.Exact(past, "t")],
+        )
 
     def test_a_refused_or_carries_each_branchs_values_in_order(self):
         outcome = envelopes.parse_run_outcome(golden("rejected_gate_with_compared_branches.json"))

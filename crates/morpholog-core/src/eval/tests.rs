@@ -599,7 +599,7 @@ mod eval_value_over {
     }
 
     fn range() -> EvalError {
-        EvalError::sum_out_of_decimal_range()
+        EvalError::ArithOutOfRange("a sum's own error".to_string())
     }
 
     /// The kernel evaluates the left side first and stops, so a division
@@ -650,10 +650,11 @@ mod eval_value_over {
         )]
         .into_iter()
         .collect();
-        assert!(matches!(
-            eval_value_over(&expr, &bindings, &[]),
-            Some(Err(EvalError::ArithOutOfRange(_)))
-        ));
+        // Past 28 places the product is exact, not refused.
+        let Some(Ok(EvalValue::Fraction(n))) = eval_value_over(&expr, &bindings, &[]) else {
+            panic!("an exact product");
+        };
+        assert_eq!(n.value().to_string(), "1/20000000000000000000000000000");
     }
 
     /// No result for a sum, or a node that reads state another way, is
@@ -701,38 +702,51 @@ mod exact_arithmetic {
         }
     }
 
-    fn refused(expr: &ValueExpr) {
-        assert!(
-            matches!(
-                eval(expr),
-                Err(EvalError::ArithOutOfRange(_) | EvalError::RoundOutOfRange { .. })
-            ),
-            "{expr:?} must refuse: {:?}",
-            eval(expr)
-        );
+    /// The exact value no decimal holds, as `numerator/denominator`.
+    fn fraction(expr: &ValueExpr) -> String {
+        match eval(expr) {
+            Ok(EvalValue::Fraction(n)) => n.value().to_string(),
+            other => panic!("expected an exact fraction: {other:?}"),
+        }
     }
 
     const MAX: &str = "79228162514264337593543950335";
 
+    /// A result no decimal holds is exact, never rounded.
     #[test]
-    fn an_inexact_result_is_refused_not_rounded() {
-        refused(&mul(lit("0.0000000000000000000000000001"), lit("0.5")));
-        refused(&add(lit(MAX), lit("0.4")));
-        refused(&sub(lit(MAX), lit("-0.4")));
+    fn a_result_no_decimal_holds_is_exact_not_rounded() {
+        assert_eq!(
+            fraction(&mul(lit("0.0000000000000000000000000001"), lit("0.5"))),
+            "1/20000000000000000000000000000"
+        );
+        assert_eq!(
+            fraction(&add(lit(MAX), lit("0.4"))),
+            "396140812571321687967719751677/5"
+        );
+        assert_eq!(
+            fraction(&sub(lit(MAX), lit("-0.4"))),
+            "396140812571321687967719751677/5"
+        );
         // Ten decimals times ten decimals with ten integer digits: the
         // exact product needs thirty significant digits.
-        refused(&mul(lit("0.9876543219"), lit("9876543210.9876543219")));
+        assert_eq!(
+            fraction(&mul(lit("0.9876543219"), lit("9876543210.9876543219"))),
+            "975461058776406035856774881961/100000000000000000000"
+        );
     }
 
     /// The product of the two mantissas is the most negative i128, whose
     /// magnitude no i128 holds: the fast path must hand it on, not panic
-    /// or wave the rounded figure through.
+    /// or wave a rounded figure through.
     #[test]
-    fn a_product_at_the_most_negative_i128_is_refused() {
-        refused(&mul(
-            lit("-922337203.6854775808"),
-            lit("1844674407.3709551616"),
-        ));
+    fn a_product_at_the_most_negative_i128_is_exact() {
+        assert_eq!(
+            fraction(&mul(
+                lit("-922337203.6854775808"),
+                lit("1844674407.3709551616"),
+            )),
+            "-162259276829213363391578010288128/95367431640625"
+        );
     }
 
     #[test]
@@ -761,19 +775,33 @@ mod exact_arithmetic {
         );
     }
 
-    /// Division keeps its own rounding rule: most quotients are inexact.
+    /// Past 28 places ordinary decimal arithmetic rounds. Where that
+    /// rounding drops only zeros its digits are kept, as before; where it
+    /// drops a digit the result is the exact fraction.
     #[test]
-    fn division_still_rounds_by_its_rule() {
+    fn past_28_places_ordinary_digits_are_kept_only_when_exact() {
         assert_eq!(
-            ok(&div(lit("1"), lit("3"))).to_string(),
-            "0.3333333333333333333333333333"
+            ok(&mul(lit("0.00000000000000001"), lit("1.000000000000"))).to_string(),
+            "0.0000000000000000100000000000"
+        );
+        assert_eq!(
+            fraction(&mul(lit("0.00000000000000003"), lit("0.000000000007"))),
+            "21/100000000000000000000000000000"
         );
     }
 
-    /// `round` is judged on the multiple it selects. A doubled remainder
-    /// or an unchosen candidate outside the range is no reason to refuse.
+    /// Division is exact too: a quotient that does not terminate is a
+    /// fraction, and one that does is a decimal.
     #[test]
-    fn round_refuses_only_when_the_selected_multiple_does_not_fit() {
+    fn division_is_exact() {
+        assert_eq!(fraction(&div(lit("1"), lit("3"))), "1/3");
+        assert_eq!(ok(&div(lit("1"), lit("8"))).to_string(), "0.125");
+    }
+
+    /// `round` is the nearest multiple, exactly, whether or not a decimal
+    /// holds it: only keeping it asks for a decimal.
+    #[test]
+    fn round_is_the_exact_nearest_multiple() {
         assert_eq!(
             ok(&round(lit("60000000000000000000000000000"), lit(MAX))),
             Decimal::from_str_exact(MAX).unwrap()
@@ -793,13 +821,20 @@ mod exact_arithmetic {
             "8"
         );
         // The nearest multiple of 0.3 here has a tenth and 29 digits.
-        refused(&round(lit("79228162514264337593543950334"), lit("0.3")));
-        // The selected multiple is the most negative i128 in units: too
-        // wide for a decimal, and its magnitude too wide for the i128.
-        refused(&round(
-            lit("-17014118346046923173168730371"),
-            lit("3961408125713216879.6771975168"),
-        ));
+        assert_eq!(
+            fraction(&round(lit("79228162514264337593543950334"), lit("0.3"))),
+            "792281625142643375935439503341/10"
+        );
+        // The selected multiple is the most negative i128 in units.
+        assert_eq!(
+            fraction(&round(
+                lit("-17014118346046923173168730371"),
+                lit("3961408125713216879.6771975168"),
+            )),
+            "-166153499473114484112975882535043072/9765625"
+        );
+        // A quantum no decimal holds gives its own multiples.
+        assert_eq!(fraction(&round(lit("0.5"), div(lit("1"), lit("3")))), "2/3");
     }
 }
 
@@ -824,10 +859,6 @@ fn every_kernel_error_has_one_published_kind() {
             span: String::new(),
         },
         EvalError::PeriodIndexNotWhole(String::new()),
-        EvalError::RoundOutOfRange {
-            value: String::new(),
-            quantum: String::new(),
-        },
         EvalError::ArithOutOfRange(String::new()),
         EvalError::EmptyExtremum {
             op: "max",
@@ -891,10 +922,17 @@ fn remainder_matches_integer_arithmetic() {
             let at =
                 |d: Decimal| BigInt::from(d.mantissa()) * BigInt::from(10).pow(scale - d.scale());
             let reference = at(a) % at(b);
-            let got = checked_decimal_op(ArithOp::Mod, a, b).expect("a remainder always fits");
+            let got =
+                match numeric_arith(ArithOp::Mod, &EvalValue::Decimal(a), &EvalValue::Decimal(b)) {
+                    Ok(EvalValue::Decimal(got)) => got,
+                    other => panic!("{a} % {b}: a remainder is always a decimal, got {other:?}"),
+                };
             assert_eq!(at(got), reference, "{a} % {b} gave {got}");
+            // Where the units fit an i128, the remainder keeps the digits
+            // ordinary decimal arithmetic gives.
+            let fits = i128::try_from(at(a)).is_ok() && i128::try_from(at(b)).is_ok();
             match a.checked_rem(b) {
-                Some(r) if at(r) == reference => {
+                Some(r) if at(r) == reference && fits => {
                     assert_eq!(got.serialize(), r.serialize(), "{a} % {b} kept its digits");
                 }
                 _ => corrected += 1,
@@ -918,7 +956,11 @@ fn remainder_by_zero_keeps_its_name() {
     ] {
         for zero in [Decimal::ZERO, Decimal::from_i128_with_scale(0, 28)] {
             assert_eq!(
-                checked_decimal_op(ArithOp::Mod, a, zero),
+                numeric_arith(
+                    ArithOp::Mod,
+                    &EvalValue::Decimal(a),
+                    &EvalValue::Decimal(zero)
+                ),
                 Err(EvalError::DivisionByZero)
             );
         }

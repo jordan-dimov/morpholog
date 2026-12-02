@@ -67,6 +67,10 @@ pub enum EvalValue {
         amount: Decimal,
         unit: Unit,
     },
+    /// An exact number no decimal can hold, with its
+    /// unit when it is a quantity. Evaluation only: every storage and
+    /// wire boundary refuses it, and no input can carry one.
+    Fraction(crate::numeric::NonDecimal),
 }
 
 /// An IR literal is a runtime value already; nothing can fail here.
@@ -106,8 +110,17 @@ pub(crate) fn cmp_value(a: &EvalValue, b: &EvalValue) -> std::cmp::Ordering {
             EvalValue::Timestamp(_) => 5,
             EvalValue::Duration(_) => 6,
             EvalValue::Quantity { .. } => 7,
+            EvalValue::Fraction(n) if n.unit().is_some() => 7,
             EvalValue::CalendarSpan(_) => 8,
+            EvalValue::Fraction(_) => 0,
         }
+    }
+    // A fraction against a decimal or another fraction of the same rank:
+    // unit first, then the exact value.
+    if (matches!(a, EvalValue::Fraction(_)) || matches!(b, EvalValue::Fraction(_)))
+        && let (Some((x, u)), Some((y, v))) = (a.as_exact(), b.as_exact())
+    {
+        return u.cmp(&v).then_with(|| x.cmp_exact(&y));
     }
     match (a, b) {
         (EvalValue::Decimal(a), EvalValue::Decimal(b)) => a.cmp(b),
@@ -178,7 +191,55 @@ impl EvalValue {
             | EvalValue::Date(_)
             | EvalValue::Timestamp(_)
             | EvalValue::Duration(_)
-            | EvalValue::Quantity { .. } => false,
+            | EvalValue::Quantity { .. }
+            | EvalValue::Fraction(_) => false,
+        }
+    }
+
+    /// The first value no decimal holds, directly or inside a collection.
+    /// Every storage and wire boundary refuses such a value: round it.
+    pub(crate) fn unmaterialised(&self) -> Option<&crate::numeric::Fraction> {
+        match self {
+            EvalValue::Fraction(n) => Some(n.value()),
+            EvalValue::Collection(items) => items.iter().find_map(Self::unmaterialised),
+            EvalValue::Decimal(_)
+            | EvalValue::Subject(_)
+            | EvalValue::Bool(_)
+            | EvalValue::Date(_)
+            | EvalValue::Timestamp(_)
+            | EvalValue::Duration(_)
+            | EvalValue::Quantity { .. }
+            | EvalValue::CalendarSpan(_) => None,
+        }
+    }
+
+    /// The exact value and unit of a number: a decimal, a quantity or a
+    /// fraction. `None` for every other kind.
+    pub(crate) fn as_exact(&self) -> Option<(crate::numeric::Fraction, Option<&Unit>)> {
+        use crate::numeric::Fraction;
+        match self {
+            EvalValue::Decimal(d) => Some((Fraction::from_decimal(*d), None)),
+            EvalValue::Quantity { amount, unit } => {
+                Some((Fraction::from_decimal(*amount), Some(unit)))
+            }
+            EvalValue::Fraction(n) => Some((n.value().clone(), n.unit())),
+            EvalValue::Subject(_)
+            | EvalValue::Bool(_)
+            | EvalValue::Collection(_)
+            | EvalValue::Date(_)
+            | EvalValue::Timestamp(_)
+            | EvalValue::Duration(_)
+            | EvalValue::CalendarSpan(_) => None,
+        }
+    }
+
+    /// The canonical form of an exact number: a decimal, or a quantity,
+    /// wherever one holds it exactly, else a fraction.
+    pub(crate) fn exact(value: crate::numeric::Fraction, unit: Option<Unit>) -> Self {
+        match (value.demote(), unit) {
+            (Some(d), None) => EvalValue::Decimal(d),
+            (Some(amount), Some(unit)) => EvalValue::Quantity { amount, unit },
+            (None, unit) => EvalValue::Fraction(crate::numeric::NonDecimal::new(value, unit)),
         }
     }
 
@@ -196,6 +257,7 @@ impl EvalValue {
             EvalValue::Timestamp(_) => K::Timestamp,
             EvalValue::Duration(_) => K::Duration,
             EvalValue::CalendarSpan(_) => K::CalendarSpan,
+            EvalValue::Fraction(n) => n.unit().map_or(K::Decimal, |u| K::Quantity(u.clone())),
             EvalValue::Quantity { unit, .. } => K::Quantity(unit.clone()),
         }
     }
@@ -1058,9 +1120,10 @@ pub(crate) enum Bound {
 impl From<EvalValue> for Bound {
     fn from(value: EvalValue) -> Self {
         match value {
-            EvalValue::Subject(_) | EvalValue::Collection(_) | EvalValue::Quantity { .. } => {
-                Bound::Shared(Arc::new(value))
-            }
+            EvalValue::Subject(_)
+            | EvalValue::Collection(_)
+            | EvalValue::Quantity { .. }
+            | EvalValue::Fraction(_) => Bound::Shared(Arc::new(value)),
             inline @ (EvalValue::Decimal(_)
             | EvalValue::Bool(_)
             | EvalValue::Date(_)

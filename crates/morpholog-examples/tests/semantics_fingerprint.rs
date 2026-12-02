@@ -90,9 +90,6 @@ fn error(e: &EvalError) -> Value {
         EvalError::PeriodIndexNotWhole(index) => {
             json!({"error": "period_index_not_whole", "index": index})
         }
-        EvalError::RoundOutOfRange { value, quantum } => {
-            json!({"error": "round_out_of_range", "value": value, "quantum": quantum})
-        }
         EvalError::ArithOutOfRange(_) => json!({"error": "arith_out_of_range"}),
         EvalError::EmptyExtremum { op, body: _ } => json!({"error": "empty_extremum", "op": op}),
         EvalError::UnknownDefinition(name) => json!({"error": "unknown_definition", "name": name}),
@@ -1223,6 +1220,85 @@ transformation to_multiple(x, q):
     }
 }
 
+/// Exact arithmetic's resource limit: a sum's terms'
+/// common denominator may reach 4096 bits and not pass it. The limit is
+/// order-free, so each set is asked in two storage orders, and a sum past
+/// it errs though its total is a decimal. A term's own error outranks it.
+fn exact_fixtures(out: &mut BTreeMap<String, Fingerprints>) {
+    use morpholog_test_support::{dec, subj};
+    let program = morpholog_surface::parse_program(
+        "
+program exact
+
+predicate Share(s: Subject, n: Decimal, d: Decimal)
+predicate Total(t: Decimal)
+
+transformation is_half():
+    require sum(n / d | Share(s, n, d)) = 0.5
+
+transformation keep_rounded():
+    let t = round(sum(n / d | Share(s, n, d)), 0.0001)
+    admit Total(t)
+
+transformation keep_exact():
+    let t = sum(n / d | Share(s, n, d))
+    admit Total(t)
+",
+    )
+    .unwrap();
+    let share = |i: usize, n: i64, d: i64| morpholog_core::ClaimInstance {
+        predicate: "Share".into(),
+        args: vec![subj(&format!("s{i:05}")), dec(n), dec(d)],
+    };
+    let state = |terms: &[(i64, i64)]| {
+        State::from_claims(
+            terms
+                .iter()
+                .enumerate()
+                .map(|(i, &(n, d))| share(i, n, d))
+                .collect(),
+        )
+    };
+    // +1/p and -1/p over primes up to `last`, then 1/2: every positive
+    // first, or each pair together.
+    let cancelling = |last: i64, grouped: bool| {
+        let ps: Vec<i64> = (2..=last)
+            .filter(|n: &i64| (2..).take_while(|f: &i64| f * f <= *n).all(|f| n % f != 0))
+            .collect();
+        let mut terms: Vec<(i64, i64)> = if grouped {
+            ps.iter()
+                .map(|&p| (1, p))
+                .chain(ps.iter().map(|&p| (-1, p)))
+                .collect()
+        } else {
+            ps.iter().flat_map(|&p| [(1, p), (-1, p)]).collect()
+        };
+        terms.push((1, 2));
+        terms
+    };
+    let is_half = program.transformation("is_half").unwrap();
+    let rounded = program.transformation("keep_rounded").unwrap();
+    let exact = program.transformation("keep_exact").unwrap();
+    let mut zero_divisor = cancelling(2897, true);
+    zero_divisor.push((1, 0));
+    // The primes up to 2887 multiply to 4093 bits; with 2897, 4104.
+    let cases = [
+        ("within_budget_grouped", is_half, cancelling(2887, true)),
+        ("within_budget_paired", is_half, cancelling(2887, false)),
+        ("past_budget_grouped", is_half, cancelling(2897, true)),
+        ("past_budget_paired", is_half, cancelling(2897, false)),
+        ("a_term_error_outranks_the_budget", is_half, zero_divisor),
+        ("thirds_kept_rounded", rounded, vec![(1, 3), (1, 3), (1, 3)]),
+        ("a_third_kept_rounded", rounded, vec![(1, 3)]),
+        ("a_third_kept_exact", exact, vec![(1, 3)]),
+        ("a_half_kept_exact", exact, vec![(1, 2)]),
+    ];
+    for (name, t, terms) in cases {
+        let (input, decided) = proposal_case(&program, t, vec![], &state(&terms));
+        record(out, format!("fixture/exact/{name}"), &input, &decided);
+    }
+}
+
 fn corpus() -> BTreeMap<String, Fingerprints> {
     let mut out = BTreeMap::new();
     for program in morpholog_examples::all_programs() {
@@ -1231,6 +1307,7 @@ fn corpus() -> BTreeMap<String, Fingerprints> {
     }
     fixtures(&mut out);
     arithmetic_fixtures(&mut out);
+    exact_fixtures(&mut out);
     bounded_fixtures(&mut out);
     kind_fixtures(&mut out);
     digest_cases(&mut out);

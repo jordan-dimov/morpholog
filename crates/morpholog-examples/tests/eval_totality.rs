@@ -15,9 +15,9 @@
 //! books.
 //!
 //! Numeric witnesses include the decimal maximum. Only on vectors carrying
-//! it, the out-of-range errors (`ArithOutOfRange`, `RoundOutOfRange`) are
-//! expected. Anywhere else they fail the suite like any kernel error, and a
-//! panic fails it everywhere.
+//! it, the out-of-range error (`ArithOutOfRange`) is expected. Anywhere
+//! else it fails the suite like any kernel error, and a panic fails it
+//! everywhere.
 
 mod common;
 use common::all_programs;

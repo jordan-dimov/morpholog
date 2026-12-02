@@ -474,10 +474,17 @@ async fn schema_but_order(pool: &PgPool) -> Vec<String> {
          SELECT 'index ' || indexdef FROM pg_indexes
          WHERE schemaname IN ('morpholog', 'morpholog_read')
          UNION ALL
-         SELECT 'function ' || pg_get_functiondef(p.oid)
+         SELECT 'function ' || pg_get_functiondef(p.oid) || ' marked '
+                || coalesce(obj_description(p.oid, 'pg_proc'), '')
          FROM pg_proc p
          WHERE p.pronamespace IN ('morpholog'::regnamespace, 'morpholog_read'::regnamespace)
            AND p.prokind IN ('f', 'p')
+         UNION ALL
+         SELECT 'aggregate ' || a.aggfnoid::regprocedure || ' ' || a.aggtransfn::regprocedure
+                || ' ' || a.aggfinalfn::regprocedure || ' ' || coalesce(a.agginitval, '')
+                || ' marked ' || coalesce(obj_description(a.aggfnoid, 'pg_proc'), '')
+         FROM pg_aggregate a JOIN pg_proc p ON p.oid = a.aggfnoid
+         WHERE p.pronamespace IN ('morpholog'::regnamespace, 'morpholog_read'::regnamespace)
          UNION ALL
          SELECT 'trigger ' || pg_get_triggerdef(t.oid)
          FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
@@ -577,6 +584,92 @@ async fn a_baseline_database_migrated_to_the_head_has_the_fresh_schema() {
         "fresh only: {fresh_only:#?}\nmigrated only: {migrated_only:#?}"
     );
     assert_eq!(found.len(), expected.len());
+}
+
+/// A live view generated before semantics version 9 divides with
+/// `decimal_div_v1`, which rounded a quotient to 28 places where the
+/// kernel's quotient is now exact. Migrated, such a view fails naming the
+/// fix instead of keeping the old answer; a view that does not divide
+/// reads as before. The real chronology: a database at migration 33 with
+/// the view applied, then the migration, then the reads.
+#[tokio::test]
+async fn a_view_that_divided_before_the_migration_fails_naming_the_fix() {
+    let Ok(base) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let name = format!("morpholog_old_views_{}", std::process::id());
+    let name = name.as_str();
+    let admin = morpholog_postgres::with_connection_defaults(&with_database(&base, "postgres"));
+    let admin_pool = sqlx::PgPool::connect(&admin).await.expect("maintenance db");
+    ddl(
+        &admin_pool,
+        format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+    )
+    .await
+    .unwrap();
+    ddl(&admin_pool, format!("CREATE DATABASE {name}"))
+        .await
+        .unwrap();
+    let pool = sqlx::PgPool::connect_lazy(&morpholog_postgres::with_connection_defaults(
+        &with_database(&base, name),
+    ))
+    .unwrap();
+
+    // The database as migration 33 left it: the division of migration 026,
+    // and no record of 34. The fraction functions 34 creates may stay, as
+    // it accepts them where they are exactly its own.
+    morpholog_postgres::initialise_schema(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "DROP FUNCTION morpholog.decimal_div_v1(numeric, numeric);
+         DELETE FROM morpholog.schema_migrations WHERE version = 34;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!("../sql/migrations/026_decimal_arithmetic.sql"))
+        .execute(&pool)
+        .await
+        .expect("migration 026's division");
+    sqlx::raw_sql(
+        "CREATE SCHEMA old_views;
+         CREATE VIEW old_views.shares AS SELECT morpholog.decimal_div_v1(1, 3) AS share;
+         CREATE VIEW old_views.totals AS SELECT morpholog.decimal_exact_v1(1.5 + 2.5) AS total;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before: String = sqlx::query_scalar("SELECT share::text FROM old_views.shares")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let report = morpholog_postgres::apply_migrations(&pool).await;
+    let share = sqlx::query_scalar::<_, String>("SELECT share::text FROM old_views.shares")
+        .fetch_one(&pool)
+        .await;
+    let total: Result<String, _> = sqlx::query_scalar("SELECT total::text FROM old_views.totals")
+        .fetch_one(&pool)
+        .await;
+    pool.close().await;
+    ddl(
+        &admin_pool,
+        format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(before, "0.3333333333333333333333333333");
+    let report = report.expect("the database at 33 migrates");
+    assert_eq!(
+        report.applied.iter().map(|m| m.version).collect::<Vec<_>>(),
+        vec![34]
+    );
+    let error = share.expect_err("the old quotient is not read").to_string();
+    assert!(
+        error.contains("regenerate it with `morpholog generate views`"),
+        "{error}"
+    );
+    assert_eq!(total.unwrap(), "4.0");
 }
 
 /// The upgrade a v0.0.14 deployment makes: its database is behind this

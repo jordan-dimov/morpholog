@@ -852,12 +852,12 @@ async fn every_whole_in_fragment_programme_agrees_with_the_kernel() {
 // Dirty history: the one-directional contract
 // ============================================================
 
-/// The overflow that compares as holding: under a floor of zero, two
-/// lines of the largest decimal total past the range while `>= 0` is
-/// true of the oversized number. The kernel errors; only the range
-/// test itself can make the compiled check say the same.
+/// A total past the decimal range: under a floor of zero, two lines of
+/// the largest decimal total exactly, and `>= 0` holds of that total.
+/// The compiled check cannot hold the total, so it hands the binding to
+/// the kernel, and both stages admit.
 #[tokio::test]
-async fn an_overflow_that_compares_as_holding_is_the_kernels_error_on_both_stages() {
+async fn a_total_past_the_decimal_range_is_decided_alike_on_both_stages() {
     let program = morpholog_surface::parse_program(HOSTILE[0]).expect("two_lines parses");
     assert_eq!(program.name, "two_lines");
     let validated = program.validated().expect("validates");
@@ -889,9 +889,13 @@ async fn an_overflow_that_compares_as_holding_is_the_kernels_error_on_both_stage
     )
     .await;
     match probe {
-        Ok(Probe::KernelErrorAgreed) => {}
+        Ok(Probe::Observed(obs)) => assert!(
+            matches!(obs.kernel, Some(Outcome::Accepted { .. })),
+            "the exact total holds: {:?}",
+            obs.kernel
+        ),
+        Ok(Probe::KernelErrorAgreed) => panic!("an exact total is no error"),
         Ok(Probe::BodyRejected) => panic!("the body admits"),
-        Ok(Probe::Observed(obs)) => panic!("the kernel must error, got {:?}", obs.kernel),
         Err(ProbeFailure::Disagreement(d)) => panic!("{d}"),
         Err(ProbeFailure::Kernel(e)) => panic!("body error {e:?}"),
         Err(ProbeFailure::Pg(e)) => panic!("pg error {e:?}"),
@@ -957,8 +961,9 @@ transformation enable_and_hold(flag, x, q):
 
 /// One act admits another predicate's row with the same arguments as
 /// its own last admission. The error query places a row among its own
-/// predicate's admissions, so the first of the two out-of-range products
-/// the kernel meets, in statement order, is the one it names.
+/// predicate's admissions, so the first of the two roundings that err (a
+/// quantum that is not positive, its own per row), in statement order, is
+/// the one it names.
 #[tokio::test]
 async fn error_order_does_not_confuse_equal_arguments_from_different_predicates() {
     let program = morpholog_surface::parse_program(
@@ -967,7 +972,7 @@ predicate Enabled(flag: Subject)
 predicate Noise(x: Subject, q: Decimal[MW])
 predicate Terms(x: Subject, q: Decimal[MW])
 invariant scaled_quantity_is_positive:
-    Enabled(_) and Terms(_, q) implies q * 10 > 0 MW
+    Enabled(_) and Terms(_, q) implies round(q / 1 MW, q / 1 MW - 79228162514264337593543950335 - 1) > 0
 transformation enable_and_hold(flag, x1, q1, x2, q2):
     admit Enabled(flag)
     admit Noise(x2, q2)
@@ -2709,13 +2714,19 @@ fn dec_text(text: &str) -> EvalValue {
 #[tokio::test]
 async fn arithmetic_decides_on_the_kernels_exact_values() {
     let cases: &[(&str, &str, Option<bool>)] = &[
-        ("n * 0.5 > 0", "0.0000000000000000000000000001", None),
+        ("n * 0.5 > 0", "0.0000000000000000000000000001", Some(true)),
         ("n * 0.5 > 0", "0.000000000000000000000000001", Some(true)),
-        ("n + 0.4 = n", MAX, None),
+        ("n + 0.4 = n", MAX, Some(false)),
         ("n - 0.25 < n", "10", Some(true)),
-        ("(n / 3) * 3 = n", "1", Some(false)),
+        ("(n / 3) * 3 = n", "1", Some(true)),
         ("round(n, 19) <= n", MAX, Some(true)),
-        ("round(n, 0.3) <= n", "79228162514264337593543950334", None),
+        // The nearest multiple, ...334.1, is no decimal: compared exactly.
+        (
+            "round(n, 0.3) <= n",
+            "79228162514264337593543950334",
+            Some(false),
+        ),
+        ("round(n, 10) = n + 5", MAX, Some(true)),
         (
             "round(n, 40000000000000000000000000000) = 40000000000000000000000000000",
             "50000000000000000000000000000",
@@ -2725,7 +2736,23 @@ async fn arithmetic_decides_on_the_kernels_exact_values() {
         ("min(n, 5) + max(n, 5) = n + 5", "7.25", Some(true)),
         ("n % 3 = 1", "10", Some(true)),
         ("round(n, 0.01) = 2.35", "2.345", Some(true)),
-        ("n * 9876543210.9876543219 > 0", "0.9876543219", None),
+        ("n * 9876543210.9876543219 > 0", "0.9876543219", Some(true)),
+        ("n * n = n", MAX, Some(false)),
+        // A value no decimal holds is handed to the kernel wherever it
+        // sits: under `not`, in either arm of `or`, under `and`, inside a
+        // builtin. SQL's NULL must not be lost to three-valued logic.
+        ("not (n / 3 > 1)", "1", Some(true)),
+        ("n / 3 > 1 or n < 100", "1", Some(true)),
+        ("n / 3 > 1 or n > 100", "1", Some(false)),
+        ("n / 3 < 1 and n < 100", "1", Some(true)),
+        ("min(n / 3, 5) * 3 = n", "1", Some(true)),
+        ("round(n / 3, 0.01) = 0.33", "1", Some(true)),
+        ("n / 3 = 0.3333333333333333333333333333", "1", Some(false)),
+        (
+            "not (n / 3 = 0.3333333333333333333333333333)",
+            "1",
+            Some(true),
+        ),
     ];
     for (body, n, accepted) in cases {
         let verdict =
@@ -2749,14 +2776,13 @@ async fn arithmetic_decides_on_the_kernels_exact_values() {
 
 /// Where the kernel errs, both stages name the same error, the
 /// kernel-first one: the left side before the right, a failed argument
-/// never skipped by `min` or `max`, an equality that errs never false,
-/// the away result of `round` an error only when it wins.
+/// never skipped by `min` or `max`, an equality that errs never false.
 #[tokio::test]
 async fn arithmetic_errors_are_the_kernels_first_error() {
     let zero_div = "n / (n - n)";
     let cases: Vec<(String, &str, Expect)> = vec![
-        ("round(n, 10) <= n".to_string(), MAX, |e| {
-            matches!(e, EvalError::RoundOutOfRange { .. })
+        ("round(n, n - n - 1) <= n".to_string(), MAX, |e| {
+            matches!(e, EvalError::RoundQuantumNotPositive(_))
         }),
         (format!("min({zero_div}, 5) <= 10"), "1", |e| {
             *e == EvalError::DivisionByZero
@@ -2764,15 +2790,21 @@ async fn arithmetic_errors_are_the_kernels_first_error() {
         (format!("max(5, {zero_div}) <= 10"), "1", |e| {
             *e == EvalError::DivisionByZero
         }),
-        ("n * n = n".to_string(), MAX, |e| {
-            matches!(e, EvalError::ArithOutOfRange(_))
+        // A quantum that is not positive is the second error source:
+        // exact arithmetic overflows nothing a test can reach cheaply.
+        ("round(n, n - n - 1) = n".to_string(), MAX, |e| {
+            matches!(e, EvalError::RoundQuantumNotPositive(_))
         }),
-        (format!("({zero_div}) + (n * n) <= n"), MAX, |e| {
-            *e == EvalError::DivisionByZero
-        }),
-        (format!("(n * n) + ({zero_div}) <= n"), MAX, |e| {
-            matches!(e, EvalError::ArithOutOfRange(_))
-        }),
+        (
+            format!("({zero_div}) + round(n, n - n - 1) <= n"),
+            MAX,
+            |e| *e == EvalError::DivisionByZero,
+        ),
+        (
+            format!("round(n, n - n - 1) + ({zero_div}) <= n"),
+            MAX,
+            |e| matches!(e, EvalError::RoundQuantumNotPositive(_)),
+        ),
         ("n % (n - n) = 0".to_string(), "4", |e| {
             *e == EvalError::DivisionByZero
         }),
@@ -2819,6 +2851,18 @@ async fn arithmetic_over_sums_is_the_kernels() {
         );
     }
     let two_max = [price("a", MAX), price("b", MAX)];
+    // Two of the largest decimals total exactly, past the decimal range.
+    let verdict = arithmetic_probe(
+        &sum_rule("sum(p | Price(_, p)) + 1 <= c"),
+        &two_max,
+        "cap",
+        vec![subj("k"), dec_text("1")],
+    )
+    .await;
+    assert!(
+        matches!(verdict, Verdict::Rejected),
+        "an exact total past the range"
+    );
     let cases: Vec<(&str, Rows, Expect)> = vec![
         (
             "sum(p | Price(_, p)) / sum(1 | Price(_, _)) <= c",
@@ -2826,18 +2870,28 @@ async fn arithmetic_over_sums_is_the_kernels() {
             |e| *e == EvalError::DivisionByZero,
         ),
         (
-            "sum(p | Price(_, p)) * sum(p | Price(_, p)) <= c",
+            "round(sum(p | Price(_, p)), c - c) <= c",
             vec![price("a", MAX)],
-            |e| matches!(e, EvalError::ArithOutOfRange(m) if m.contains(" * ")),
+            |e| matches!(e, EvalError::RoundQuantumNotPositive(_)),
         ),
         (
             "(c / (c - c)) + sum(p | Price(_, p)) <= c",
             two_max.to_vec(),
             |e| *e == EvalError::DivisionByZero,
         ),
-        ("sum(p | Price(_, p)) + 1 <= c", two_max.to_vec(), |e| {
-            *e == EvalError::sum_out_of_decimal_range()
-        }),
+        // A sum's own error: a total no longer overflows, but it cannot
+        // mix a decimal with a quantity.
+        (
+            "sum(p | Price(_, p)) + 1 <= c",
+            vec![
+                price("a", "1"),
+                (
+                    "Price",
+                    serde_json::json!([subject("b"), {"type": "quantity", "value": {"amount": "1", "unit": "USD"}}]),
+                ),
+            ],
+            |e| matches!(e, EvalError::TypeMismatch(m) if m.contains("Sum cannot mix")),
+        ),
     ];
     for (body, rows, expected) in cases {
         match arithmetic_probe(

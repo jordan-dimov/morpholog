@@ -361,6 +361,12 @@ pub(crate) fn enumerate_derived(
         let value_ctx = EvalContext::new(state, None, &per_key, None, index).with_memo(&memo);
         for value_def in &derived.values {
             let v = eval_value(&value_def.expr, &value_ctx)?;
+            if let Some(exact) = v.unmaterialised() {
+                return Err(EvalError::ArithOutOfRange(format!(
+                    "{exact} is not a decimal, so it cannot be a derived value of `{}`: round it",
+                    derived.predicate
+                )));
+            }
             if v.contains_calendar_span() {
                 return Err(EvalError::TypeMismatch(format!(
                     "a calendar span cannot be a derived value of `{}`: it shifts \

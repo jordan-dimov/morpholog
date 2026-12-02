@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from fractions import Fraction
 from collections.abc import Set as AbstractSet
 from typing import Callable, Generic, TypeVar
 
@@ -123,6 +124,13 @@ class _Fields:
 
     def tagged(self, key: str) -> object:
         return _tagged(f"{self.name}.{key}", self.data.get(key))
+
+    def reported(self, key: str) -> object:
+        """A value a refusal or a trace reports, an exact fraction too."""
+        try:
+            return values.decode_reported(self.data.get(key))
+        except values.CodecError as exc:
+            raise EnvelopeError(f"{self.name}.{key}: {exc}") from exc
 
     def timestamp(self, key: str) -> datetime:
         return _timestamp(f"{self.name}.{key}", self.data.get(key))
@@ -377,7 +385,7 @@ class WitnessBinding:
     @classmethod
     def from_json(cls, payload: object) -> WitnessBinding:
         data = _strict("witness binding", payload, {"var", "value"})
-        return cls(var=data.text("var"), value=data.tagged("value"))
+        return cls(var=data.text("var"), value=data.reported("value"))
 
 
 @dataclass(frozen=True)
@@ -391,7 +399,9 @@ class Compared:
     @classmethod
     def from_json(cls, payload: object) -> Compared:
         data = _strict("compared", payload, {"op", "left", "right"})
-        return cls(op=data.text("op"), left=data.tagged("left"), right=data.tagged("right"))
+        return cls(
+            op=data.text("op"), left=data.reported("left"), right=data.reported("right")
+        )
 
 
 @dataclass(frozen=True)
@@ -1200,7 +1210,6 @@ KERNEL_ERROR_KINDS = frozenset(
         "round_quantum_not_positive",
         "period_span_not_positive",
         "period_index_not_whole",
-        "round_out_of_range",
         "arith_out_of_range",
         "empty_extremum",
         "unknown_definition",
@@ -4669,6 +4678,8 @@ def _plain(value: object) -> object:
         return {f.name: getattr(value, f.name) for f in fields(value)}
     if isinstance(value, Decimal):
         return values.encode_decimal(value)
+    if isinstance(value, Fraction):
+        return f"{value.numerator}/{value.denominator}"
     if isinstance(value, datetime):
         return values.encode_timestamp(value)
     if isinstance(value, date):

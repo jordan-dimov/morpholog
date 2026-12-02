@@ -144,10 +144,11 @@ async fn both_routes(
     (spec, real)
 }
 
-/// One entry is unbalanced; another's total overflows a decimal. On both
-/// routes a posting elsewhere is admitted, a posting onto the overflowing
-/// entry is a range error with nothing recorded, and a posting onto the
-/// unbalanced entry is refused for that entry, not the other's error.
+/// One entry is unbalanced; another's lines mix a quantity into its
+/// decimal amounts, so its total errors. On both routes a posting
+/// elsewhere is admitted, a posting onto the mixed entry is a kernel error
+/// with nothing recorded, and a posting onto the unbalanced entry is
+/// refused for that entry, not the other's error.
 #[tokio::test]
 async fn admission_is_case_local_on_both_routes() {
     let pool = test_pool().await;
@@ -155,9 +156,15 @@ async fn admission_is_case_local_on_both_routes() {
         entry("e0"),
         line("e0", 1, "account_cash", dec(5), dec(0)),
         entry("e1"),
-        line("e1", 1, "account_cash", max(), dec(0)),
+        line(
+            "e1",
+            1,
+            "account_cash",
+            morpholog_test_support::qty("1", "USD"),
+            dec(0),
+        ),
         line("e1", 2, "account_other", dec(1), dec(0)),
-        line("e1", 3, "account_revenue", dec(0), max()),
+        line("e1", 3, "account_revenue", dec(0), dec(1)),
         line("e1", 4, "account_revenue", dec(0), dec(1)),
     ];
 
@@ -169,9 +176,9 @@ async fn admission_is_case_local_on_both_routes() {
     assert_eq!(real, spec);
 
     let (spec, real) = both_routes(&pool, &seeded, "e1", 10).await;
-    assert_eq!(
-        spec,
-        RouteObservation::Kernel(EvalError::sum_out_of_decimal_range())
+    assert!(
+        matches!(&spec, RouteObservation::Kernel(EvalError::TypeMismatch(m)) if m.contains("Sum cannot mix")),
+        "{spec:?}"
     );
     assert_eq!(real, spec);
     assert_eq!(

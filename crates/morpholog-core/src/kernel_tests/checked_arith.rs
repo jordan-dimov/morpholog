@@ -1,8 +1,7 @@
-//! An out-of-range arithmetic result anywhere in the value grammar is the
-//! named `ArithOutOfRange` refusal, never a panic. Plain rust_decimal
-//! operators panic on overflow, even division by a tiny divisor. Each
-//! refusal case is a well-typed input; the remainder case pins the one
-//! operator with no reachable overflow.
+//! Arithmetic past the decimal range is exact, never a panic and never a
+//! rounded figure. Plain rust_decimal operators panic on overflow, even
+//! division by a tiny divisor, so each case is a well-typed input the
+//! fast path must hand on. Only the 4096-bit budget refuses, by name.
 
 use crate::ir_builder::{
     add, claim, dec, div, eq, modulo, mul, params, qty, require, sub, sum, term, transformation,
@@ -14,10 +13,96 @@ use crate::{EvalError, Outcome, Prop, State};
 const MAX: &str = "79228162514264337593543950335";
 const TINY: &str = "0.0000000000000000000000000001";
 
-fn refuses_out_of_range(prop: Prop) {
+fn holds(prop: Prop, state: State) {
     let t = transformation("probe", params(&[]), vec![require(prop)]);
+    let outcome = propose_with_test_actor(&t, vec![], &state, &[], &[])
+        .expect("evaluates exactly, without an error");
+    assert!(
+        matches!(outcome, Outcome::Accepted { .. }),
+        "expected the exact equality to hold: {outcome:?}"
+    );
+}
+
+#[test]
+fn a_product_past_the_decimal_range_is_exact() {
+    holds(
+        eq(
+            mul(term(dec(MAX)), term(dec("2"))),
+            add(term(dec(MAX)), term(dec(MAX))),
+        ),
+        State::default(),
+    );
+}
+
+#[test]
+fn a_quotient_past_the_decimal_range_is_exact() {
+    // The non-obvious one: a tiny divisor takes the quotient past the
+    // range though neither operand is extreme.
+    holds(
+        eq(
+            div(div(term(dec("8")), term(dec(TINY))), term(dec("10"))),
+            term(dec("8000000000000000000000000000")),
+        ),
+        State::default(),
+    );
+}
+
+#[test]
+fn a_sum_or_difference_past_the_decimal_range_is_exact() {
+    holds(
+        eq(
+            sub(add(term(dec(MAX)), term(dec("1"))), term(dec("1"))),
+            term(dec(MAX)),
+        ),
+        State::default(),
+    );
+    holds(
+        eq(
+            add(
+                sub(sub(term(dec("0")), term(dec(MAX))), term(dec("1"))),
+                term(dec("1")),
+            ),
+            sub(term(dec("0")), term(dec(MAX))),
+        ),
+        State::default(),
+    );
+}
+
+#[test]
+fn quantity_arithmetic_past_the_decimal_range_is_exact() {
+    holds(
+        eq(
+            sub(
+                add(term(qty(MAX, "USD")), term(qty(MAX, "USD"))),
+                term(qty(MAX, "USD")),
+            ),
+            term(qty(MAX, "USD")),
+        ),
+        State::default(),
+    );
+    holds(
+        eq(
+            div(mul(term(qty(MAX, "USD")), term(dec("2"))), term(dec("2"))),
+            term(qty(MAX, "USD")),
+        ),
+        State::default(),
+    );
+}
+
+#[test]
+fn a_product_past_the_budget_is_refused_by_name() {
+    // MAX has 96 bits; 43 of them multiply past 4096.
+    let mut product = term(dec(MAX));
+    for _ in 1..43 {
+        product = mul(product, term(dec(MAX)));
+    }
+    let t = transformation(
+        "probe",
+        params(&[]),
+        vec![require(eq(product, term(dec("0"))))],
+    );
     let err = propose_with_test_actor(&t, vec![], &State::default(), &[], &[])
-        .expect_err("expected the named out-of-range refusal");
+        .expect_err("past the budget is an error");
     assert!(
         matches!(err, EvalError::ArithOutOfRange(_)),
         "expected ArithOutOfRange, got: {err:?}"
@@ -25,60 +110,22 @@ fn refuses_out_of_range(prop: Prop) {
 }
 
 #[test]
-fn multiplication_overflow_is_refused_by_name() {
-    refuses_out_of_range(eq(mul(term(dec(MAX)), term(dec("2"))), term(dec("0"))));
-}
-
-#[test]
-fn division_overflow_is_refused_by_name() {
-    // The non-obvious one: a tiny divisor overflows the quotient even
-    // though neither operand is extreme.
-    refuses_out_of_range(eq(div(term(dec("8")), term(dec(TINY))), term(dec("0"))));
-}
-
-#[test]
-fn addition_and_subtraction_overflow_are_refused_by_name() {
-    refuses_out_of_range(eq(add(term(dec(MAX)), term(dec("1"))), term(dec("0"))));
-    refuses_out_of_range(eq(
-        sub(sub(term(dec("0")), term(dec(MAX))), term(dec("1"))),
-        term(dec("0")),
-    ));
-}
-
-#[test]
-fn quantity_arithmetic_overflow_is_refused_by_name() {
-    // Same-unit addition past the range, and a bare-decimal scale-up.
-    refuses_out_of_range(eq(
-        add(term(qty(MAX, "USD")), term(qty(MAX, "USD"))),
-        term(qty("0", "USD")),
-    ));
-    refuses_out_of_range(eq(
-        mul(term(qty(MAX, "USD")), term(dec("2"))),
-        term(qty("0", "USD")),
-    ));
-}
-
-#[test]
-fn sum_accumulation_overflow_is_refused_by_name() {
+fn a_running_total_past_the_decimal_range_is_exact() {
     // The realistic route: no single absurd literal, just admitted
-    // amounts whose running total leaves the range.
+    // amounts whose total leaves the range.
     let state = State::from_claims(vec![
         claim_instance("Position", &[subj("a"), dec_str(MAX)]),
         claim_instance("Position", &[subj("b"), dec_str("1")]),
     ]);
-    let t = transformation(
-        "probe",
-        params(&[]),
-        vec![require(eq(
-            sum(var("amt"), claim("Position", vec![var("s"), var("amt")])),
-            term(dec("0")),
-        ))],
-    );
-    let err = propose_with_test_actor(&t, vec![], &state, &[], &[])
-        .expect_err("the running total must refuse, not panic");
-    assert!(
-        matches!(err, EvalError::ArithOutOfRange(_)),
-        "expected ArithOutOfRange, got: {err:?}"
+    holds(
+        eq(
+            sub(
+                sum(var("amt"), claim("Position", vec![var("s"), var("amt")])),
+                term(dec("1")),
+            ),
+            term(dec(MAX)),
+        ),
+        state,
     );
 }
 
@@ -123,9 +170,8 @@ fn sum_is_order_independent_over_cancelling_extremes() {
 }
 
 #[test]
-fn sum_refuses_only_a_genuinely_unrepresentable_total_in_any_order() {
-    // [MAX, MAX, -1] truly totals past the range: every ordering
-    // refuses, none panics, none answers.
+fn a_total_past_the_decimal_range_is_the_same_in_any_order() {
+    // [MAX, MAX, -1] totals 2 MAX - 1 in every order.
     let values = [MAX, MAX, "-1"];
     let orders: &[[usize; 3]] = &[[0, 1, 2], [0, 2, 1], [2, 0, 1]];
     for order in orders {
@@ -136,19 +182,15 @@ fn sum_refuses_only_a_genuinely_unrepresentable_total_in_any_order() {
                 claim_instance("Position", &[subj(&format!("s{i}")), dec_str(values[v])])
             })
             .collect();
-        let t = transformation(
-            "probe",
-            params(&[]),
-            vec![require(eq(
-                sum(var("amt"), claim("Position", vec![var("s"), var("amt")])),
-                term(dec("0")),
-            ))],
-        );
-        let err = propose_with_test_actor(&t, vec![], &State::from_claims(claims), &[], &[])
-            .expect_err("an unrepresentable total must refuse in every order");
-        assert!(
-            matches!(err, EvalError::ArithOutOfRange(_)),
-            "order {order:?}: expected ArithOutOfRange, got: {err:?}"
+        holds(
+            eq(
+                sub(
+                    sum(var("amt"), claim("Position", vec![var("s"), var("amt")])),
+                    term(dec(MAX)),
+                ),
+                sub(term(dec(MAX)), term(dec("1"))),
+            ),
+            State::from_claims(claims),
         );
     }
 }
@@ -311,8 +353,9 @@ fn a_bounded_check_and_the_whole_check_agree_on_a_remainder() {
 
 #[test]
 fn a_remainder_by_a_computed_divisor_is_exact() {
-    // `1 / 3` comes out at 28 digits; rust_decimal 1.43 then gives
-    // 0.3219... for this remainder, where it is 0.0000000018446744073709551615.
+    // `1 / 3` is exact, and a whole number is a whole number of thirds.
+    // Rounded to 28 digits it left 0.0000000018446744073709551615, and
+    // rust_decimal 1.43 gave 0.3219... from that.
     let t = transformation(
         "probe",
         params(&[]),
@@ -321,7 +364,7 @@ fn a_remainder_by_a_computed_divisor_is_exact() {
                 term(dec("18446744073709551615")),
                 div(term(dec("1")), term(dec("3"))),
             ),
-            term(dec("0.0000000018446744073709551615")),
+            term(dec("0")),
         ))],
     );
     let outcome = propose_with_test_actor(&t, vec![], &State::default(), &[], &[])

@@ -272,6 +272,7 @@ pub(crate) fn eval_value_to_bare_json(v: &EvalValue) -> Value {
         // A span never reaches storage or the wire, but render it
         // rather than panic.
         EvalValue::CalendarSpan(s) => Value::String(s.to_string()),
+        EvalValue::Fraction(n) => Value::String(n.value().to_string()),
         EvalValue::Collection(items) => {
             Value::Array(items.iter().map(eval_value_to_bare_json).collect())
         }

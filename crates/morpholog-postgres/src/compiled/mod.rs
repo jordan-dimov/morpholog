@@ -687,7 +687,9 @@ fn decode_error(
             .ok_or_else(|| PgError::InvalidState(format!("error column {name} is null")))
     };
     match column("kind")?.as_str() {
-        "range" => Ok(Some(EvalError::sum_out_of_decimal_range())),
+        // A total past the decimal range is exact in the kernel, which
+        // decides.
+        "range" => Ok(None),
         "sum_kind" => Ok(None),
         "compare" => {
             let domain = match column("domain")?.as_str() {
@@ -733,6 +735,9 @@ fn decode_error(
             };
             match morpholog_core::eval_value_over(expr, &bindings, &sums) {
                 Some(Err(e)) => Ok(Some(e)),
+                // SQL stops where a decimal cannot hold the value; the
+                // kernel's exact value decides the rule.
+                Some(Ok(_)) => Ok(None),
                 other => Err(PgError::InvalidState(format!(
                     "the compiled check reported an error the kernel does not raise for {payload}: {other:?}"
                 ))),
@@ -1216,6 +1221,9 @@ fn leaf_side(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Option<Side> {
             let Some(Pending::Sum(rendered)) = ctx.pending.pop() else {
                 return None;
             };
+            if operand.exact {
+                return None;
+            }
             let Ordered::Numeric { sql, .. } = operand.ordered else {
                 return None;
             };
@@ -2022,6 +2030,7 @@ impl<'a> Ctx<'a> {
             binding_calls: false,
             in_domain: false,
             computed_targets: false,
+            materialise: false,
             in_truth_call: false,
             counter: 0,
             required: BTreeSet::new(),
@@ -2060,6 +2069,10 @@ struct Ctx<'a> {
     /// decimals, computed per row: a live derived view's values. The
     /// compiled invariant checks decide admission, and keep refusing it.
     computed_targets: bool,
+    /// Rendering a live view's value as a whole, where an exact value is
+    /// kept as the decimal that holds it, or the row names its failure.
+    /// Cleared inside a comparison and for a sum inside arithmetic.
+    materialise: bool,
     /// Rendering the body of a fully bound call under a sum, which the
     /// sum reads as a truth test: whether the body holds, never how many
     /// ways. An `or` there is a truth test too, and a sum may close a
@@ -2887,7 +2900,7 @@ fn tagged_json(ev: &EvalValue) -> Result<String, CompileReason> {
 fn case_key(ev: &EvalValue) -> Option<String> {
     fn storable(ev: &EvalValue) -> bool {
         match ev {
-            EvalValue::CalendarSpan(_) => false,
+            EvalValue::CalendarSpan(_) | EvalValue::Fraction(_) => false,
             EvalValue::Collection(items) => items.iter().all(storable),
             EvalValue::Decimal(_)
             | EvalValue::Subject(_)
@@ -3585,6 +3598,9 @@ struct Operand {
     /// For a decimal or a quantity: its amount and the unit its value
     /// carries (NULL for a bare decimal), read from the value itself.
     dd: Option<(String, String)>,
+    /// The amount is an exact fraction (`numeric[]`), not a decimal: a
+    /// live view's quotient. Compared and ordered with `rat_cmp_v1`.
+    exact: bool,
     /// The unit, when it is known before any value is read: `Some(None)`
     /// for a bare decimal literal or a sum, `Some(Some(unit))` for a
     /// quantity literal, `None` for a value read at run time.
@@ -3643,24 +3659,44 @@ fn equality_sql(
     ctx: &mut Ctx<'_>,
 ) -> Result<Rendered, CompileReason> {
     let start = ctx.pending.len();
-    let l = value_sql(a, env, ctx)?;
-    let r = value_sql(b, env, ctx)?;
-    let clause = match (&l.key, &r.key, &l.ordered, &r.ordered) {
-        (Some(x), Some(y), _, _) => format!("({x}) = ({y})"),
-        // Two totals: decimals, never null.
-        (None, None, Ordered::Numeric { sql: x, .. }, Ordered::Numeric { sql: y, .. }) => {
-            format!("({x}) = ({y})")
-        }
-        // A total against a stored value: equal only to a decimal of the
-        // same amount, and a value of another kind reads as null here.
-        (None, _, Ordered::Numeric { sql: x, .. }, Ordered::Numeric { sql: y, .. })
-        | (_, None, Ordered::Numeric { sql: x, .. }, Ordered::Numeric { sql: y, .. }) => {
-            format!("({x}) IS NOT DISTINCT FROM ({y})")
-        }
-        _ => {
+    let outside = std::mem::replace(&mut ctx.materialise, false);
+    let rendered = value_sql(a, env, ctx).and_then(|l| Ok((l, value_sql(b, env, ctx)?)));
+    ctx.materialise = outside;
+    let (l, r) = rendered?;
+    let clause = if l.exact || r.exact {
+        // Equal only to a number of the same value and unit; a value of
+        // another kind reads as null here, and is unequal.
+        let (Some(x), Some(y), Some((_, xu)), Some((_, yu))) = (
+            exact_amount(&l),
+            exact_amount(&r),
+            l.dd.as_ref(),
+            r.dd.as_ref(),
+        ) else {
             return Err(CompileReason::UnvalidatedShape {
-                detail: "equality across value flavours".to_string(),
+                detail: "an exact value equated across value flavours".to_string(),
             });
+        };
+        format!(
+            "COALESCE(({xu}) IS NOT DISTINCT FROM ({yu}) AND morpholog.rat_cmp_v1({x}, {y}) = 0, false)"
+        )
+    } else {
+        match (&l.key, &r.key, &l.ordered, &r.ordered) {
+            (Some(x), Some(y), _, _) => format!("({x}) = ({y})"),
+            // Two totals: decimals, never null.
+            (None, None, Ordered::Numeric { sql: x, .. }, Ordered::Numeric { sql: y, .. }) => {
+                format!("({x}) = ({y})")
+            }
+            // A total against a stored value: equal only to a decimal of the
+            // same amount, and a value of another kind reads as null here.
+            (None, _, Ordered::Numeric { sql: x, .. }, Ordered::Numeric { sql: y, .. })
+            | (_, None, Ordered::Numeric { sql: x, .. }, Ordered::Numeric { sql: y, .. }) => {
+                format!("({x}) IS NOT DISTINCT FROM ({y})")
+            }
+            _ => {
+                return Err(CompileReason::UnvalidatedShape {
+                    detail: "equality across value flavours".to_string(),
+                });
+            }
         }
     };
     let clause = if negated {
@@ -3669,6 +3705,16 @@ fn equality_sql(
         clause
     };
     Ok(close_comparison(clause, None, start, env, ctx))
+}
+
+/// An operand's amount as an exact fraction (`numeric[]`).
+fn exact_amount(operand: &Operand) -> Option<String> {
+    let (amount, _) = operand.dd.as_ref()?;
+    Some(if operand.exact {
+        amount.clone()
+    } else {
+        format!("morpholog.rat_v1({amount})")
+    })
 }
 
 /// An ordered comparison. Where the kernel raises (an operand of another
@@ -3682,8 +3728,11 @@ fn ordered_sql(
     ctx: &mut Ctx<'_>,
 ) -> Result<Rendered, CompileReason> {
     let start = ctx.pending.len();
-    let l = value_sql(a, env, ctx)?;
-    let r = value_sql(b, env, ctx)?;
+    let outside = std::mem::replace(&mut ctx.materialise, false);
+    let rendered = value_sql(a, env, ctx).and_then(|l| Ok((l, value_sql(b, env, ctx)?)));
+    ctx.materialise = outside;
+    let (l, r) = rendered?;
+    let exact = l.exact || r.exact;
     let op = match op {
         CompareOp::Le => "<=",
         CompareOp::Lt => "<",
@@ -3713,9 +3762,17 @@ fn ordered_sql(
             }
             _ => tests.push(format!("({xu}) IS NOT DISTINCT FROM ({yu})")),
         }
-        let clause = format!("({xa}) {op} ({ya})");
+        let clause = match (exact_amount(&l), exact_amount(&r)) {
+            (Some(x), Some(y)) if exact => format!("morpholog.rat_cmp_v1({x}, {y}) {op} 0"),
+            _ => format!("({xa}) {op} ({ya})"),
+        };
         let raises = raising(and_all(&tests), domain, lt, rt);
         return Ok(close_comparison(clause, raises, start, env, ctx));
+    }
+    if exact {
+        return Err(CompileReason::UnvalidatedShape {
+            detail: "an exact value ordered across value flavours".to_string(),
+        });
     }
     let (clause, raises) = match (domain, &l.ordered, &r.ordered) {
         (
@@ -3880,6 +3937,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 ordered,
                 dd: arith::column_dd(col),
                 static_unit: None,
+                exact: false,
             })
         }
         ValueExpr::Term(Term::Literal(v)) => literal_operand(v),
@@ -3922,6 +3980,8 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             // definition's call, computed per row; any other computed
             // target refuses.
             let mut kind_report = ErrorReport::SumKind;
+            let mut rat = false;
+            let mut computed = false;
             let (val, kind_test, can_meet_foreign): (String, String, bool) = match value.as_ref() {
                 ValueExpr::Term(Term::Var(v)) => {
                     let Some(Bound::Col(col)) = r.env.get(v) else {
@@ -3953,7 +4013,9 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 ValueExpr::Arith { .. } | ValueExpr::Call { .. } | ValueExpr::Defined { .. }
                     if ctx.computed_targets =>
                 {
-                    let amount = arith::row_target(value, &r.env, ctx)?;
+                    let (amount, exact) = arith::row_target(value, &r.env, ctx)?;
+                    rat = exact;
+                    computed = true;
                     kind_report = ErrorReport::SumTarget;
                     (amount.clone(), format!("bool_or(({amount}) IS NULL)"), true)
                 }
@@ -3976,14 +4038,63 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             let alias = format!("l{}", ctx.counter);
             ctx.counter += 1;
             let total = format!("{alias}.s");
+            // An exact total is NULL only past the budget; kept as a
+            // value, it must also be a decimal.
+            let (aggregate, range_error, kept) = if !rat {
+                // A live view's total inside arithmetic is exact and
+                // need not be a decimal. Kept, or compared in a check, it
+                // must be.
+                let range_error = if ctx.computed_targets && !ctx.materialise {
+                    "false".to_string()
+                } else {
+                    range_error_sql(&total)
+                };
+                // Stored decimals have at most 28 places, so their common
+                // denominator is within the budget. Computed ones may not
+                // be: terms of at most 600 places share a denominator
+                // dividing 10^600, within it; past that the budget is the
+                // kernel's, the reduced denominators' least common
+                // multiple, and the total is NULL past it. The total
+                // itself is held to the budget as any value is, so terms
+                // each within it cannot sum past it and cancel later.
+                let aggregate = if computed {
+                    format!(
+                        "morpholog.dec_budget_v1(CASE WHEN COALESCE(max(scale({val})), 0) <= 600 OR (SELECT morpholog.rat_sum_v1(morpholog.rat_v1({val})) FROM {} WHERE {} AND ({val}) IS NOT NULL) IS NOT NULL THEN COALESCE(sum({val}), 0::numeric) END)",
+                        from_list(&r),
+                        r.conjunction()
+                    )
+                } else {
+                    format!("COALESCE(sum({val}), 0::numeric)")
+                };
+                let range_error = if computed {
+                    format!("(({total}) IS NULL OR {range_error})")
+                } else {
+                    range_error
+                };
+                (aggregate, range_error, total.clone())
+            } else if ctx.materialise {
+                let kept = format!("morpholog.rat_decimal_v1({total})");
+                (
+                    format!("morpholog.rat_sum_v1({val})"),
+                    format!("({kept}) IS NULL"),
+                    kept,
+                )
+            } else {
+                (
+                    format!("morpholog.rat_sum_v1({val})"),
+                    format!("({total}) IS NULL"),
+                    total.clone(),
+                )
+            };
+            let exact = rat && !ctx.materialise;
             ctx.pending.push(Pending::Sum(RenderedSum {
                 lateral: format!(
-                    "LATERAL (SELECT COALESCE(sum({val}), 0::numeric) AS s, COALESCE({kind_test}, false) AS f FROM {} WHERE {}) {alias}",
+                    "LATERAL (SELECT {aggregate} AS s, COALESCE({kind_test}, false) AS f FROM {} WHERE {}) {alias}",
                     from_list(&r),
                     r.conjunction()
                 ),
                 body,
-                range_error: range_error_sql(&total),
+                range_error,
                 kind_error: format!("{alias}.f"),
                 kind_report,
                 can_meet_foreign,
@@ -3991,13 +4102,16 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             Ok(Operand {
                 key: None,
                 ordered: Ordered::Numeric {
-                    sql: total.clone(),
-                    tagged: format!(
-                        "jsonb_build_object('type', 'decimal', 'value', ({total})::text)"
-                    ),
+                    sql: kept.clone(),
+                    tagged: if exact {
+                        format!("morpholog.rat_tagged_v1({kept}, NULL::text)")
+                    } else {
+                        format!("jsonb_build_object('type', 'decimal', 'value', ({kept})::text)")
+                    },
                 },
-                dd: Some((total, "NULL::text".to_string())),
+                dd: Some((kept, "NULL::text".to_string())),
                 static_unit: Some(None),
+                exact,
             })
         }
         ValueExpr::Arith { .. } | ValueExpr::Call { .. } => arith::computed_operand(expr, env, ctx),
@@ -4054,10 +4168,12 @@ fn literal_operand(value: &Value) -> Result<Operand, CompileReason> {
         | EvalValue::Bool(_)
         | EvalValue::Collection(_)
         | EvalValue::Duration(_)
-        | EvalValue::CalendarSpan(_) => Ordered::None(None),
+        | EvalValue::CalendarSpan(_)
+        | EvalValue::Fraction(_) => Ordered::None(None),
     };
     Ok(Operand {
         key: Some(key_lit(&ev)?),
+        exact: false,
         ordered,
         dd: arith::literal_dd(value),
         static_unit: match value {

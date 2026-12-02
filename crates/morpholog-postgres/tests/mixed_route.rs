@@ -109,8 +109,7 @@ async fn the_mixed_route_reaches_the_kernels_decision_over_the_gallery() {
 /// conditional value whose condition always holds keeps it out).
 /// `c_viol` and `i_viol` refuse an amount over ten;
 /// `c_err` and `i_err` raise on a figure at the decimal ceiling, in the
-/// database (a sum past the range) and in the kernel (an addition past
-/// it). One act admits both figures, so every invariant is touched.
+/// database (over a sum) and in the kernel (over the act's figure). One act admits both figures, so every invariant is touched.
 fn interleaved(order: &[&str]) -> Program {
     let mut text = String::from(
         "program precedence\n\
@@ -121,8 +120,14 @@ fn interleaved(order: &[&str]) -> Program {
         let body = match *name {
             "c_viol" => "forall a in Amount(id, v): v <= 10",
             "i_viol" => "forall a in Amount(id, v): if(Amount(id, v), v * 2, v * 2) <= 20",
-            "c_err" => "sum(v | Big(id, v)) <= 0",
-            "i_err" => "forall b in Big(id, v): if(Big(id, v), v + 1, v + 1) <= v",
+            // The quantum is not positive once the figure reaches the
+            // largest decimal, so `round` errs there and not below it.
+            "c_err" => {
+                "round(sum(v | Big(id, v)), 79228162514264337593543950335 - sum(v | Big(id, v))) <= 0"
+            }
+            "i_err" => {
+                "forall b in Big(id, v): if(Big(id, v), round(v, 79228162514264337593543950335 - v), 0) <= v"
+            }
             other => panic!("{other}"),
         };
         text.push_str(&format!("invariant {name}: {body}\n"));
@@ -193,9 +198,9 @@ async fn the_first_violation_in_programme_order_is_named_whichever_evaluator_own
 
 /// An error in one evaluator and a violation in the other, in both
 /// declaration orders: the earlier wins, error or rejection, as in the
-/// kernel. The seeded ceiling figures make the whole-state sum raise;
-/// the act's own ceiling figure makes the addition raise, since the
-/// addition is checked over the act's case alone; the act's amount makes
+/// kernel. The seeded ceiling figures make the rounding of the whole-state sum raise;
+/// the act's own ceiling figure makes the rounding raise, since the
+/// rounding is checked over the act's case alone; the act's amount makes
 /// the violations fire.
 #[tokio::test]
 async fn the_first_error_or_violation_in_programme_order_wins_across_evaluators() {

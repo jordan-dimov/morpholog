@@ -51,6 +51,7 @@ CASES = {
     "rejected_with_witness.json": ("rejected", E.parse_run_outcome),
     "rejected_gate_with_witness.json": ("rejected", E.parse_run_outcome),
     "rejected_gate_with_compared.json": ("rejected", E.parse_run_outcome),
+    "rejected_gate_with_fraction.json": ("rejected", E.parse_run_outcome),
     "rejected_gate_with_compared_branches.json": ("rejected", E.parse_run_outcome),
     "rejected_gate_with_related_parameters.json": ("rejected", E.parse_run_outcome),
     "traced_committed.json": ("traced_envelope", E.TracedEnvelope.from_json),
@@ -126,6 +127,7 @@ CASES = {
     "rejection_row_gate.json": ("rejection_row", E.RejectionRow.from_json),
     "rejection_row_gate_with_witness.json": ("rejection_row", E.RejectionRow.from_json),
     "rejection_row_gate_with_compared.json": ("rejection_row", E.RejectionRow.from_json),
+    "rejection_row_past_the_decimal_range.json": ("rejection_row", E.RejectionRow.from_json),
     "rejection_row_gate_with_compared_branches.json": (
         "rejection_row",
         E.RejectionRow.from_json,

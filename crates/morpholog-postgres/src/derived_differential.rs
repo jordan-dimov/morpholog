@@ -227,7 +227,7 @@ derived OrderTotal(order):
     value total = sum(q * price * (1 - d / 100) | SalesLine(l, order, _, q) and LinePrice(l, price, _, d))
 derived OrderThird(order):
     over Order(order: order)
-    value third = sum(price / 3 | SalesLine(l, order, _, q) and LinePrice(l, price, _, d))
+    value third = round(sum(price / 3 | SalesLine(l, order, _, q) and LinePrice(l, price, _, d)), 0.0001)
 derived GuardedRatio(order):
     over Order(order: order)
     value ratio = sum(q / d | SalesLine(l, order, _, q) and LinePrice(l, _, _, d) and LineGuard(l, f) and q > f)
@@ -1324,12 +1324,7 @@ async fn a_computed_target_is_the_kernels_figure() {
     assert_eq!(agree(&pool, &validated, &state, "totals built").await, 4);
     for (view, column, predicate, expected) in [
         ("order_total", "total", "OrderTotal", "39.55"),
-        (
-            "order_third",
-            "third",
-            "OrderThird",
-            "5.6666666666666666666666666666",
-        ),
+        ("order_third", "third", "OrderThird", "5.6667"),
         ("guarded_ratio", "ratio", "GuardedRatio", "0.64"),
         ("order_net", "net", "OrderNet", "39.55"),
     ] {
@@ -1349,9 +1344,10 @@ async fn a_computed_target_is_the_kernels_figure() {
 }
 
 /// Where the kernel cannot compute a row's target, the view names
-/// `value` for that order alone: a zero divisor, a product no decimal
-/// holds, an operand of another kind. A total past the range from rows
-/// that are each in range is `sum_range`. A body that raises on one line
+/// `value` for that order alone: a zero divisor, an operand of another
+/// kind. A product past the decimal range is exact, so a total that is
+/// no decimal, from such a product or from rows that are each in range,
+/// is `sum_range`. A body that raises on one line
 /// outranks a target that raises on another, as the kernel finds the
 /// body's matches before it computes a target: `scope`.
 #[tokio::test]
@@ -1374,7 +1370,7 @@ async fn a_computed_target_that_raises_names_why() {
             order_lines("o", &[("l1", max.clone(), dec(2), dec(0), dec(0))]),
             "order_total",
             "total",
-            "value",
+            "sum_range",
         ),
         (
             "an operand of another kind",
@@ -1388,7 +1384,7 @@ async fn a_computed_target_that_raises_names_why() {
             order_lines("o", &[("l1", max.clone(), dec(2), dec(0), dec(0))]),
             "order_net",
             "net",
-            "value",
+            "sum_range",
         ),
         (
             "an operand of another kind, through a definition",
@@ -1658,6 +1654,547 @@ fn domain_scans(node: &serde_json::Value, out: &mut Vec<String>) {
     if let Some(children) = node["Plans"].as_array() {
         for child in children {
             domain_scans(child, out);
+        }
+    }
+}
+
+/// A live value through a quotient is the kernel's,
+/// exactly. Kept rounded, it is the kernel's decimal; kept unrounded, it
+/// fails where no decimal holds it; past the denominator budget it fails
+/// in every order, though it totals zero. The attacker modelled writes
+/// the shares and chooses the order they are stored in.
+const EXACT: &str = "program exact_live
+predicate Book(book: Subject)
+predicate Share(share: Subject, book: Subject, num: Decimal, den: Decimal)
+predicate Rounded(book: Subject, total: Decimal)
+predicate Unrounded(book: Subject, total: Decimal)
+derived Rounded(book):
+    over Book(book: book)
+    value total = round(sum(n / d | Share(s, book, n, d)), 0.0001)
+derived Unrounded(book):
+    over Book(book: book)
+    value total = sum(n / d | Share(s, book, n, d))
+transformation share(s, book, num: Decimal, den: Decimal):
+    admit Share(s, book, num, den)
+";
+
+fn shares(book: &str, terms: &[(i64, i64)], prefix: &str) -> Vec<ClaimInstance> {
+    let mut claims = vec![claim_instance("Book", &[subj(book)])];
+    for (i, (n, d)) in terms.iter().enumerate() {
+        claims.push(claim_instance(
+            "Share",
+            &[
+                subj(&format!("{prefix}{i:05}")),
+                subj(book),
+                dec(*n),
+                dec(*d),
+            ],
+        ));
+    }
+    claims
+}
+
+#[tokio::test]
+async fn a_live_value_through_a_quotient_is_the_kernels_exactly() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(EXACT).unwrap();
+    let validated = program.validated().unwrap();
+    let primes: Vec<i64> = (2..4000)
+        .filter(|n: &i64| (2..).take_while(|f: &i64| f * f <= *n).all(|f| n % f != 0))
+        .collect();
+    let grouped: Vec<(i64, i64)> = primes
+        .iter()
+        .map(|&p| (1, p))
+        .chain(primes.iter().map(|&p| (-1, p)))
+        .collect();
+    let paired: Vec<(i64, i64)> = primes.iter().flat_map(|&p| [(1, p), (-1, p)]).collect();
+    let mut reversed = grouped.clone();
+    reversed.reverse();
+    // (label, shares, Rounded, Unrounded): None where the row fails.
+    type Case<'a> = (&'a str, Vec<(i64, i64)>, Option<&'a str>, Option<&'a str>);
+    let cases: Vec<Case<'_>> = vec![
+        ("thirds", vec![(1, 3), (1, 3), (1, 3)], Some("1"), Some("1")),
+        ("a third", vec![(1, 3)], Some("0.3333"), None),
+        ("seventeen thirds", vec![(17, 3)], Some("5.6667"), None),
+        ("halves", vec![(1, 2), (1, 4)], Some("0.75"), Some("0.75")),
+        ("a zero divisor", vec![(1, 3), (1, 0)], None, None),
+        ("primes grouped", grouped, None, None),
+        ("primes paired", paired, None, None),
+        ("primes reversed", reversed, None, None),
+    ];
+    for (label, terms, rounded, unrounded) in cases {
+        let state = State::from_claims(shares("b", &terms, "s"));
+        assert_eq!(agree(&pool, &validated, &state, label).await, 2, "{label}");
+        for (view, predicate, expected) in [
+            ("rounded", "Rounded", rounded),
+            ("unrounded", "Unrounded", unrounded),
+        ] {
+            let kernel = validated.enumerate_derived(predicate, &state);
+            // Safe: identifiers are this test's constants.
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT total::text, _morpholog_error FROM {SCHEMA}.{view} WHERE book = $1"
+            )))
+            .bind("b")
+            .fetch_one(&pool)
+            .await;
+            let (text, error): (Option<String>, Option<String>) = match &row {
+                Ok(r) => (r.try_get(0).unwrap(), r.try_get(1).unwrap()),
+                Err(e) => panic!("{label} {predicate}: {e}"),
+            };
+            match expected {
+                Some(value) => {
+                    let Ok(Some(rows)) = kernel else {
+                        panic!("{label} {predicate}: kernel {kernel:?}");
+                    };
+                    let EvalValue::Decimal(k) = &rows[0].args[1] else {
+                        panic!("{label} {predicate}: {rows:?}");
+                    };
+                    assert_eq!(k.normalize().to_string(), value, "{label} {predicate}");
+                    assert_eq!(error, None, "{label} {predicate}");
+                    let live: rust_decimal::Decimal = text.unwrap().parse().unwrap();
+                    assert_eq!(live.normalize().to_string(), value, "{label} {predicate}");
+                }
+                None => {
+                    assert!(kernel.is_err(), "{label} {predicate}: kernel {kernel:?}");
+                    assert!(error.is_some(), "{label} {predicate}: live {text:?}");
+                    assert_eq!(text, None, "{label} {predicate}");
+                }
+            }
+        }
+    }
+}
+
+/// A quotient compared, or passed to `abs`, `min` or `max`, in a live
+/// view is the kernel's exact comparison, not one over a rounded decimal.
+const COMPARED: &str = "program compared
+predicate Book(book: Subject)
+predicate Share(share: Subject, book: Subject, num: Decimal, den: Decimal)
+predicate Large(book: Subject, total: Decimal)
+predicate Third(book: Subject, total: Decimal)
+predicate Other(book: Subject, total: Decimal)
+predicate Small(book: Subject, total: Decimal)
+predicate Least(book: Subject, total: Decimal)
+predicate Most(book: Subject, total: Decimal)
+predicate Spread(book: Subject, total: Decimal)
+derived Large(book):
+    over Book(book: book)
+    value total = sum(n | Share(s, book, n, d) and n / d > 1)
+derived Third(book):
+    over Book(book: book)
+    value total = sum(n | Share(s, book, n, d) and n / d = 2 / 6)
+derived Other(book):
+    over Book(book: book)
+    value total = sum(n | Share(s, book, n, d) and n / d != 0.3333333333333333333333333333)
+derived Small(book):
+    over Book(book: book)
+    value total = sum(n | Share(s, book, n, d) and abs(n / d) <= 1 / 3)
+derived Least(book):
+    over Book(book: book)
+    value total = round(min(sum(n / d | Share(s, book, n, d)), 5 / 3), 0.0001)
+derived Most(book):
+    over Book(book: book)
+    value total = round(max(sum(n / d | Share(s, book, n, d)), 1 / 7), 0.0001)
+derived Spread(book):
+    over Book(book: book)
+    value total = round(abs(sum(n / d | Share(s, book, n, d))), 0.0001)
+";
+
+#[tokio::test]
+async fn a_quotient_compared_in_a_live_view_is_the_kernels_exact_comparison() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(COMPARED).unwrap();
+    let validated = program.validated().unwrap();
+    let cases: Vec<(&str, Vec<(i64, i64)>)> = vec![
+        ("a third", vec![(1, 3)]),
+        ("a third written twice over", vec![(2, 6)]),
+        ("minus a third", vec![(-1, 3)]),
+        ("four thirds", vec![(4, 3)]),
+        (
+            "just past one",
+            vec![(1_000_000_000_000_000_001, 1_000_000_000_000_000_000)],
+        ),
+        ("a seventh", vec![(1, 7)]),
+        ("halves", vec![(1, 2), (1, 2)]),
+        (
+            "thirds summing past five thirds",
+            vec![(1, 3), (4, 3), (1, 3)],
+        ),
+        ("a zero divisor", vec![(1, 3), (1, 0)]),
+        ("none", vec![]),
+    ];
+    for (label, terms) in cases {
+        let state = State::from_claims(shares("b", &terms, "s"));
+        assert_eq!(agree(&pool, &validated, &state, label).await, 7, "{label}");
+    }
+}
+
+/// A live value whose intermediate leaves the decimal
+/// range and comes back is the kernel's. A live view has no kernel to
+/// hand the binding to, so the SQL itself must keep the exact value.
+const CANCELLING: &str = "program cancelling
+predicate Book(book: Subject)
+predicate Amount(a: Subject, book: Subject, v: Decimal)
+predicate Back(book: Subject, total: Decimal)
+predicate Halved(book: Subject, total: Decimal)
+predicate Adjusted(book: Subject, total: Decimal)
+predicate Past(book: Subject, total: Decimal)
+derived Back(book):
+    over Book(book: book)
+    value total = (sum(v | Amount(a, book, v)) + 1) - 1
+derived Halved(book):
+    over Book(book: book)
+    value total = (sum(v | Amount(a, book, v)) * 2) / 2
+derived Adjusted(book):
+    over Book(book: book)
+    value total = sum(v | Amount(a, book, v)) - 79228162514264337593543950335
+derived Past(book):
+    over Book(book: book)
+    value total = sum(v | Amount(a, book, v)) + 1
+transformation amount(a, book, v: Decimal):
+    admit Amount(a, book, v)
+";
+
+#[tokio::test]
+async fn a_live_value_leaving_the_decimal_range_and_coming_back_is_the_kernels() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(CANCELLING).unwrap();
+    let validated = program.validated().unwrap();
+    let max = "79228162514264337593543950335";
+    // One MAX: back to MAX, halved back to MAX, adjusted to 0, and MAX + 1
+    // kept is no decimal. Two MAX: the sum itself leaves the range.
+    type Case<'a> = (&'a str, Vec<&'a str>, [Option<&'a str>; 4]);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "one max",
+            vec![max],
+            [Some(max), Some(max), Some("0"), None],
+        ),
+        ("two max", vec![max, max], [None, None, Some(max), None]),
+    ];
+    for (label, amounts, expected) in cases {
+        let mut claims = vec![claim_instance("Book", &[subj("b")])];
+        for (i, v) in amounts.iter().enumerate() {
+            claims.push(claim_instance(
+                "Amount",
+                &[
+                    subj(&format!("a{i}")),
+                    subj("b"),
+                    morpholog_test_support::dec_str(v),
+                ],
+            ));
+        }
+        let state = State::from_claims(claims);
+        assert_eq!(agree(&pool, &validated, &state, label).await, 4, "{label}");
+        for (predicate, want) in ["Back", "Halved", "Adjusted", "Past"]
+            .into_iter()
+            .zip(expected)
+        {
+            assert_total(&pool, &validated, &state, label, predicate, want).await;
+        }
+    }
+}
+
+/// A live `round` is the kernel's exact nearest multiple,
+/// a decimal or not; only the value kept must be a decimal.
+const ROUNDED: &str = "program rounded
+predicate Book(book: Subject)
+predicate Amount(a: Subject, book: Subject, v: Decimal)
+predicate Tenths(book: Subject, total: Decimal)
+predicate Thirds(book: Subject, total: Decimal)
+predicate Kept(book: Subject, total: Decimal)
+derived Tenths(book):
+    over Book(book: book)
+    value total = round(sum(v | Amount(a, book, v)) * 10 + 1, 5) / 10
+derived Thirds(book):
+    over Book(book: book)
+    value total = round(sum(v | Amount(a, book, v)) / 7, 1 / 3) * 3
+derived Kept(book):
+    over Book(book: book)
+    value total = round(sum(v | Amount(a, book, v)) / 7, 1 / 3)
+";
+
+#[tokio::test]
+async fn a_live_round_is_the_kernels_exact_multiple() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(ROUNDED).unwrap();
+    let validated = program.validated().unwrap();
+    let max = "79228162514264337593543950335";
+    // (label, amount, [Tenths, Thirds, Kept]): None where the row fails.
+    let cases: Vec<(&str, &str, [Option<&str>; 3])> = vec![
+        (
+            "the largest decimal",
+            max,
+            [
+                Some(max),
+                Some("33954926791827573254375978715"),
+                Some("11318308930609191084791992905"),
+            ],
+        ),
+        ("two", "2", [Some("2"), Some("1"), None]),
+        ("three quarters", "0.75", [Some("1"), Some("0"), Some("0")]),
+    ];
+    for (label, amount, expected) in cases {
+        let state = State::from_claims(vec![
+            claim_instance("Book", &[subj("b")]),
+            claim_instance(
+                "Amount",
+                &[
+                    subj("a"),
+                    subj("b"),
+                    morpholog_test_support::dec_str(amount),
+                ],
+            ),
+        ]);
+        assert_eq!(agree(&pool, &validated, &state, label).await, 3, "{label}");
+        for (predicate, want) in ["Tenths", "Thirds", "Kept"].into_iter().zip(expected) {
+            let kernel = validated.enumerate_derived(predicate, &state);
+            match want {
+                Some(value) => {
+                    let Ok(Some(rows)) = &kernel else {
+                        panic!("{label} {predicate}: kernel {kernel:?}");
+                    };
+                    let EvalValue::Decimal(k) = &rows[0].args[1] else {
+                        panic!("{label} {predicate}: {rows:?}");
+                    };
+                    assert_eq!(k.normalize().to_string(), value, "{label} {predicate}");
+                }
+                None => assert!(kernel.is_err(), "{label} {predicate}: kernel {kernel:?}"),
+            }
+        }
+    }
+}
+
+/// `x` multiplied by itself `n` times, as a balanced product so its depth
+/// stays small.
+fn power(x: &str, n: u32) -> String {
+    if n == 1 {
+        return x.to_string();
+    }
+    format!("({} * {})", power(x, n / 2), power(x, n - n / 2))
+}
+
+/// The 4096-bit budget in a live view is the kernel's, where the
+/// value's size is not its magnitude. `1e-28` to the 45th has a
+/// denominator past the budget though it is tiny; `1 + 1e-28` to the
+/// 45th is near 1 with a numerator and a denominator past it; both pass
+/// at the 44th. Multiplied by zero after the 45th, the value still
+/// fails, as the kernel fails it. A sum of decimal terms each within the
+/// budget fails when the terms' common denominator passes it: `2^-1260`
+/// and `5^-1260` together need `10^1260` (4186 bits); at the 44th power,
+/// `10^1232` (4093 bits) holds.
+fn budgeted() -> String {
+    let mut text = String::from(
+        "program budgeted
+predicate Book(book: Subject)
+predicate Base(t: Subject, book: Subject, x: Decimal)
+predicate Term(t: Subject, book: Subject, x: Decimal, s: Decimal)
+predicate Back44(book: Subject, total: Decimal)
+predicate Back45(book: Subject, total: Decimal)
+predicate Above44(book: Subject, total: Decimal)
+predicate Above45(book: Subject, total: Decimal)
+predicate Within(book: Subject, total: Decimal)
+predicate Over(book: Subject, total: Decimal)
+",
+    );
+    for (name, n) in [("Back44", 44), ("Back45", 45)] {
+        text.push_str(&format!(
+            "derived {name}(book):\n    over Book(book: book)\n    value total = sum({} * 0 + 1 | Base(t, book, x))\n",
+            power("x", n)
+        ));
+    }
+    for (name, n) in [("Above44", 44), ("Above45", 45)] {
+        text.push_str(&format!(
+            "derived {name}(book):\n    over Book(book: book)\n    value total = sum(1 | Base(t, book, x) and {} > 0)\n",
+            power("x", n)
+        ));
+    }
+    for (name, n) in [("Within", 44), ("Over", 45)] {
+        text.push_str(&format!(
+            "derived {name}(book):\n    over Book(book: book)\n    value total = sum(s * {} | Term(t, book, x, s)) * 0 + 1\n",
+            power("x", n)
+        ));
+    }
+    text
+}
+
+#[tokio::test]
+async fn a_live_value_past_the_budget_fails_as_the_kernel_fails_it() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(&budgeted()).unwrap();
+    let validated = program.validated().unwrap();
+    if let Err(e) = render_views(
+        &validated,
+        SCHEMA,
+        &format!("sha256:{}", "0".repeat(64)),
+        DerivedSource::Live,
+        &Default::default(),
+        false,
+    ) {
+        panic!("the live views must compile: {e:?}");
+    }
+    let base = |x: &str| {
+        claim_instance(
+            "Base",
+            &[subj("t"), subj("b"), morpholog_test_support::dec_str(x)],
+        )
+    };
+    let term = |t: &str, x: &str, s: &str| {
+        claim_instance(
+            "Term",
+            &[
+                subj(t),
+                subj("b"),
+                morpholog_test_support::dec_str(x),
+                morpholog_test_support::dec_str(s),
+            ],
+        )
+    };
+    // 2^-28 and 5^-28, each a decimal of 28 places.
+    let (half, fifth) = (
+        "0.0000000037252902984619140625",
+        "0.0000000000000000000268435456",
+    );
+    let views = ["Back44", "Back45", "Above44", "Above45", "Within", "Over"];
+    type Case<'a> = (&'a str, Vec<ClaimInstance>, [Option<&'a str>; 6]);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "tiny",
+            vec![base("0.0000000000000000000000000001")],
+            [Some("1"), None, Some("1"), None, Some("1"), Some("1")],
+        ),
+        (
+            "near one",
+            vec![base("1.0000000000000000000000000001")],
+            [Some("1"), None, Some("1"), None, Some("1"), Some("1")],
+        ),
+        (
+            "common denominator",
+            vec![
+                term("t1", half, "1"),
+                term("t2", fifth, "1"),
+                term("t3", fifth, "-1"),
+            ],
+            [Some("0"), Some("0"), Some("0"), Some("0"), Some("1"), None],
+        ),
+    ];
+    for (label, claims, expected) in cases {
+        let mut claims = claims;
+        claims.push(claim_instance("Book", &[subj("b")]));
+        let state = State::from_claims(claims);
+        assert_eq!(agree(&pool, &validated, &state, label).await, 6, "{label}");
+        for (predicate, want) in views.into_iter().zip(expected) {
+            assert_total(&pool, &validated, &state, label, predicate, want).await;
+        }
+    }
+}
+
+/// The kernel's `total` for book `b` and its live view's: the same
+/// decimal, or both fail.
+async fn assert_total(
+    pool: &PgPool,
+    validated: &ValidatedProgram<'_>,
+    state: &State,
+    label: &str,
+    predicate: &str,
+    want: Option<&str>,
+) {
+    let kernel = validated.enumerate_derived(predicate, state);
+    let view = predicate.to_lowercase();
+    // Safe: identifiers are the tests' constants.
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT total::text, _morpholog_error FROM {SCHEMA}.{view} WHERE book = $1"
+    )))
+    .bind("b")
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let (text, error): (Option<String>, Option<String>) =
+        (row.try_get(0).unwrap(), row.try_get(1).unwrap());
+    match want {
+        Some(value) => {
+            let Ok(Some(rows)) = &kernel else {
+                panic!("{label} {predicate}: kernel {kernel:?}");
+            };
+            let EvalValue::Decimal(k) = &rows[0].args[1] else {
+                panic!("{label} {predicate}: {rows:?}");
+            };
+            assert_eq!(k.normalize().to_string(), value, "{label} {predicate}");
+            assert_eq!(error, None, "{label} {predicate}: live {text:?}");
+            let live: rust_decimal::Decimal = text.unwrap().parse().unwrap();
+            assert_eq!(live.normalize().to_string(), value, "{label} {predicate}");
+        }
+        None => {
+            assert!(kernel.is_err(), "{label} {predicate}: kernel {kernel:?}");
+            assert!(error.is_some(), "{label} {predicate}: live {text:?}");
+        }
+    }
+}
+
+/// A sum's total is held to the budget as any value is. Terms of
+/// `2^4095` each fit; two of them total `2^4096`, one bit past, and the
+/// total fails before `* 0` or a subtraction could bring it back, as in
+/// the kernel. At `2^4096 - 1` it holds, and terms that cancel to
+/// within it hold whatever their partial totals.
+const SUMMED: &str = "program summed
+predicate Book(book: Subject)
+predicate Term(t: Subject, book: Subject, x: Decimal, s: Decimal)
+predicate Zeroed(book: Subject, total: Decimal)
+predicate Cancelled(book: Subject, total: Decimal)
+";
+
+#[tokio::test]
+async fn a_live_total_past_the_budget_fails_before_it_can_cancel() {
+    let pool = test_pool().await;
+    let term = format!("s * {}", power("x", 63));
+    let text = format!(
+        "{SUMMED}derived Zeroed(book):\n    over Book(book: book)\n    value total = sum({term} | Term(t, book, x, s)) * 0 + 1\n\
+         derived Cancelled(book):\n    over Book(book: book)\n    value total = sum({term} | Term(t, book, x, s)) - sum({term} | Term(t, book, x, s)) + 1\n"
+    );
+    let program = morpholog_surface::parse_program(&text).unwrap();
+    let validated = program.validated().unwrap();
+    // `2^63 * (2^64)^63` is `2^4095`; `-1 * 1^63` is `-1`.
+    let term = |t: &str, x: &str, s: &str| {
+        claim_instance(
+            "Term",
+            &[
+                subj(t),
+                subj("b"),
+                morpholog_test_support::dec_str(x),
+                morpholog_test_support::dec_str(s),
+            ],
+        )
+    };
+    let (x, s) = ("18446744073709551616", "9223372036854775808");
+    type Case<'a> = (&'a str, Vec<ClaimInstance>, Option<&'a str>);
+    let cases: Vec<Case<'_>> = vec![
+        ("one term", vec![term("t1", x, s)], Some("1")),
+        (
+            "at the budget",
+            vec![term("t1", x, s), term("t2", x, s), term("t3", "1", "-1")],
+            Some("1"),
+        ),
+        (
+            "one bit past",
+            vec![term("t1", x, s), term("t2", x, s)],
+            None,
+        ),
+        (
+            "cancelling",
+            vec![
+                term("t1", x, s),
+                term("t2", x, s),
+                term("t3", x, "-9223372036854775808"),
+            ],
+            Some("1"),
+        ),
+    ];
+    for (label, claims, want) in cases {
+        let mut claims = claims;
+        claims.push(claim_instance("Book", &[subj("b")]));
+        let state = State::from_claims(claims);
+        assert_eq!(agree(&pool, &validated, &state, label).await, 2, "{label}");
+        for predicate in ["Zeroed", "Cancelled"] {
+            assert_total(&pool, &validated, &state, label, predicate, want).await;
         }
     }
 }

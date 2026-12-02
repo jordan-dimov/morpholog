@@ -3,11 +3,12 @@
 //! unit read from the stored value's own tag (no unit for a bare decimal),
 //! and the amount is NULL exactly where the kernel errs: `+`, `-`, `*`
 //! and `%` keep their exact result only where a decimal holds it
-//! (`morpholog.decimal_exact_v1`), division rounds as the kernel's does
-//! (`decimal_div_v1`), `round` selects its multiple over exact steps
+//! (`morpholog.decimal_exact_v1`), and so does division (`rat_decimal_v1`
+//! of the exact quotient), `round` selects its multiple over exact steps
 //! (`decimal_round_v2`), and a kind or unit the kernel refuses yields
-//! NULL. The kernel itself names the error, over the bindings and sum
-//! results the probe reports.
+//! NULL. Where a NULL is no error of the kernel's (an exact value no
+//! decimal holds), the kernel decides. The kernel itself names the
+//! error, over the bindings and sum results the probe reports.
 
 // A new value kind or construct must be decided here, not defaulted.
 #![warn(clippy::wildcard_enum_match_arm)]
@@ -31,6 +32,11 @@ struct Dd {
     amount: String,
     unit: String,
     flavour: Flavour,
+    /// `amount` is an exact fraction, `ARRAY[numerator, denominator]`,
+    /// not a `numeric`: a live view's value that went through `/` or
+    /// `%`, which no decimal may hold. Once exact, every operation over
+    /// it stays exact.
+    rat: bool,
 }
 
 const NO_UNIT: &str = "NULL::text";
@@ -56,7 +62,7 @@ pub(super) fn row_target(
     expr: &ValueExpr,
     env: &Env,
     ctx: &mut Ctx<'_>,
-) -> Result<String, CompileReason> {
+) -> Result<(String, bool), CompileReason> {
     let start = ctx.pending.len();
     let mut sums = Vec::new();
     let dd = render(expr, env, ctx, &mut sums)?;
@@ -72,9 +78,9 @@ pub(super) fn row_target(
     }
     // A stored quantity where a decimal is declared keeps its unit
     // through the kernel's arithmetic; its bare amount is not the target.
-    Ok(format!(
-        "(CASE WHEN ({}) IS NULL THEN {} END)",
-        dd.unit, dd.amount
+    Ok((
+        format!("(CASE WHEN ({}) IS NULL THEN {} END)", dd.unit, dd.amount),
+        dd.rat,
     ))
 }
 
@@ -87,7 +93,16 @@ pub(super) fn computed_operand(
 ) -> Result<Operand, CompileReason> {
     let start = ctx.pending.len();
     let mut sums = Vec::new();
-    let dd = render(expr, env, ctx, &mut sums)?;
+    let mut dd = render(expr, env, ctx, &mut sums)?;
+    if dd.rat && ctx.materialise {
+        // The decimal that holds the exact value, NULL where none does:
+        // the kernel refuses to keep such a value, naming it.
+        dd.amount = format!("morpholog.rat_decimal_v1({})", dd.amount);
+        dd.rat = false;
+    } else if ctx.materialise {
+        // Kept, a live value must be a decimal; inside, it need not be.
+        dd.amount = format!("morpholog.decimal_exact_v1({})", dd.amount);
+    }
     // The sums inside report through this value's probe, in walk order.
     let inner: Vec<Pending> = ctx.pending.drain(start..).collect();
     for p in inner {
@@ -111,6 +126,24 @@ pub(super) fn computed_operand(
         condition: format!("({}) IS NULL", dd.amount),
         report: ErrorReport::Value { index, vars, sums },
     }));
+    if dd.rat {
+        // Compared exactly (`rat_cmp_v1`), never by its equality key.
+        let tagged = format!("morpholog.rat_tagged_v1({}, {})", dd.amount, dd.unit);
+        let ordered = match dd.flavour {
+            Flavour::Bare => Ordered::Numeric {
+                sql: format!("(CASE WHEN ({}) IS NULL THEN {} END)", dd.unit, dd.amount),
+                tagged,
+            },
+            Flavour::Unit => Ordered::Quantity { tagged },
+        };
+        return Ok(Operand {
+            key: None,
+            dd: Some((dd.amount, dd.unit)),
+            static_unit: None,
+            exact: true,
+            ordered,
+        });
+    }
     let tagged = format!(
         "(CASE WHEN ({a}) IS NULL THEN NULL::jsonb WHEN ({u}) IS NULL THEN jsonb_build_object('type', 'decimal', 'value', trim_scale({a})::text) ELSE jsonb_build_object('type', 'quantity', 'value', jsonb_build_object('amount', trim_scale({a})::text, 'unit', {u})) END)",
         a = dd.amount,
@@ -123,6 +156,7 @@ pub(super) fn computed_operand(
             key,
             dd: runtime,
             static_unit: None,
+            exact: false,
             ordered: Ordered::Numeric {
                 sql: format!("(CASE WHEN ({}) IS NULL THEN {} END)", dd.unit, dd.amount),
                 tagged,
@@ -132,6 +166,7 @@ pub(super) fn computed_operand(
             key,
             dd: runtime,
             static_unit: None,
+            exact: false,
             ordered: Ordered::Quantity { tagged },
         },
     })
@@ -167,6 +202,7 @@ fn render(
                     amount,
                     unit,
                     flavour,
+                    rat: false,
                 })
             }
             Some(Bound::Lit(value)) => literal(value),
@@ -183,7 +219,12 @@ fn render(
             construct: "decided_at",
         }),
         ValueExpr::Sum { .. } => {
-            let operand = value_sql(expr, env, ctx)?;
+            // A sum inside arithmetic is an operand, never the value kept.
+            let outside = std::mem::replace(&mut ctx.materialise, false);
+            let operand = value_sql(expr, env, ctx);
+            ctx.materialise = outside;
+            let operand = operand?;
+            let rat = operand.exact;
             let Some(Pending::Sum(RenderedSum {
                 lateral,
                 range_error,
@@ -212,13 +253,19 @@ fn render(
                 ),
                 unit: NO_UNIT.to_string(),
                 flavour: Flavour::Bare,
+                rat,
             })
         }
         ValueExpr::Arith { op, left, right } => {
             let l = render(left, env, ctx, sums)?;
             let r = render(right, env, ctx, sums)?;
             within_budget(&[&l, &r])?;
-            arith(*op, &l, &r)
+            if ctx.computed_targets && (matches!(op, ArithOp::Div | ArithOp::Mod) || l.rat || r.rat)
+            {
+                rat_arith(*op, &l, &r)
+            } else {
+                arith(*op, &l, &r, ctx.computed_targets)
+            }
         }
         ValueExpr::Call { builtin, args } => {
             // A digest is not arithmetic: refused as itself, before its
@@ -233,7 +280,15 @@ fn render(
                 rendered.push(render(arg, env, ctx, sums)?);
             }
             within_budget(&rendered.iter().collect::<Vec<_>>())?;
-            call(*builtin, &rendered)
+            // A live view's `round` is exact: its multiple need not be a
+            // decimal, and no kernel stands behind the view to decide.
+            if rendered.iter().any(|d| d.rat)
+                || (ctx.computed_targets && *builtin == Builtin::Round)
+            {
+                rat_call(*builtin, &rendered)
+            } else {
+                call(*builtin, &rendered)
+            }
         }
         // The body under the frame its arguments give, as the kernel
         // evaluates it.
@@ -286,11 +341,13 @@ fn literal(value: &Value) -> Result<Dd, CompileReason> {
             amount: format!("{}::numeric", quote_literal(&d.to_string())),
             unit: NO_UNIT.to_string(),
             flavour: Flavour::Bare,
+            rat: false,
         }),
         Value::Quantity { amount, unit } => Ok(Dd {
             amount: format!("{}::numeric", quote_literal(&amount.to_string())),
             unit: format!("{}::text", quote_literal(unit.as_str())),
             flavour: Flavour::Unit,
+            rat: false,
         }),
         Value::Timestamp(_) | Value::Date(_) | Value::Duration(_) | Value::CalendarSpan(_) => {
             Err(time_arithmetic())
@@ -322,8 +379,18 @@ fn exact(sql: &str) -> String {
 
 /// The kernel's operator table over decimals and quantities, with the
 /// units the values carry.
-fn arith(op: ArithOp, l: &Dd, r: &Dd) -> Result<Dd, CompileReason> {
+/// `live`: a live view's value, with no kernel to hand an inexact
+/// binding to. Its `+ - *` stay exact `numeric`, held only to the
+/// budget, and only the value kept must be a decimal.
+fn arith(op: ArithOp, l: &Dd, r: &Dd, live: bool) -> Result<Dd, CompileReason> {
     use Flavour::{Bare, Unit};
+    let exact = |sql: &str| {
+        if live {
+            format!("morpholog.dec_budget_v1({sql})")
+        } else {
+            exact(sql)
+        }
+    };
     let (xa, xu, ya, yu) = (&l.amount, &l.unit, &r.amount, &r.unit);
     let flavour = match (op, l.flavour, r.flavour) {
         (_, Bare, Bare) => Bare,
@@ -354,7 +421,7 @@ fn arith(op: ArithOp, l: &Dd, r: &Dd) -> Result<Dd, CompileReason> {
         ),
         ArithOp::Div => (
             format!(
-                "(CASE WHEN ({yu}) IS NULL OR ({xu}) = ({yu}) THEN morpholog.decimal_div_v1({xa}, {ya}) END)"
+                "(CASE WHEN ({yu}) IS NULL OR ({xu}) = ({yu}) THEN morpholog.rat_decimal_v1(morpholog.rat_div_v1(morpholog.rat_v1({xa}), morpholog.rat_v1({ya}))) END)"
             ),
             format!("(CASE WHEN ({yu}) IS NULL THEN {xu} END)"),
         ),
@@ -370,7 +437,105 @@ fn arith(op: ArithOp, l: &Dd, r: &Dd) -> Result<Dd, CompileReason> {
         amount,
         unit,
         flavour,
+        rat: false,
     })
+}
+
+/// A decimal amount as an exact fraction; an exact one as it is.
+fn as_rat(d: &Dd) -> String {
+    if d.rat {
+        d.amount.clone()
+    } else {
+        format!("morpholog.rat_v1({})", d.amount)
+    }
+}
+
+/// The kernel's operator table, exactly: `arith`'s units, with each
+/// amount an exact fraction. NULL past the budget and on a zero divisor,
+/// as the kernel errs.
+fn rat_arith(op: ArithOp, l: &Dd, r: &Dd) -> Result<Dd, CompileReason> {
+    let shape = arith(op, l, r, true)?;
+    let (xu, yu) = (&l.unit, &r.unit);
+    let (x, y) = (as_rat(l), as_rat(r));
+    let amount = match op {
+        ArithOp::Add | ArithOp::Sub => {
+            let f = if op == ArithOp::Add { "add" } else { "sub" };
+            format!(
+                "(CASE WHEN ({xu}) IS NOT DISTINCT FROM ({yu}) THEN morpholog.rat_{f}_v1({x}, {y}) END)"
+            )
+        }
+        ArithOp::Mul => format!(
+            "(CASE WHEN ({xu}) IS NULL OR ({yu}) IS NULL THEN morpholog.rat_mul_v1({x}, {y}) END)"
+        ),
+        ArithOp::Div => format!(
+            "(CASE WHEN ({yu}) IS NULL OR ({xu}) = ({yu}) THEN morpholog.rat_div_v1({x}, {y}) END)"
+        ),
+        ArithOp::Mod => format!(
+            "(CASE WHEN ({xu}) IS NULL AND ({yu}) IS NULL THEN morpholog.rat_rem_v1({x}, {y}) END)"
+        ),
+    };
+    Ok(Dd {
+        amount,
+        unit: shape.unit,
+        flavour: shape.flavour,
+        rat: true,
+    })
+}
+
+/// A builtin over an exact argument, as `call` over decimals: `abs`
+/// keeps the unit, `min` and `max` need one unit, `round` gives the
+/// exact multiple.
+fn rat_call(builtin: Builtin, args: &[Dd]) -> Result<Dd, CompileReason> {
+    match (builtin, args) {
+        (Builtin::Abs, [x]) => Ok(Dd {
+            amount: format!("morpholog.rat_abs_v1({})", as_rat(x)),
+            unit: x.unit.clone(),
+            flavour: x.flavour,
+            rat: true,
+        }),
+        (Builtin::Min | Builtin::Max, [x, y]) => {
+            if x.flavour != y.flavour {
+                return Err(across_flavours("an extremum"));
+            }
+            let f = if builtin == Builtin::Min {
+                "min"
+            } else {
+                "max"
+            };
+            Ok(Dd {
+                amount: format!(
+                    "(CASE WHEN ({}) IS NOT DISTINCT FROM ({}) THEN morpholog.rat_{f}_v1({}, {}) END)",
+                    x.unit,
+                    y.unit,
+                    as_rat(x),
+                    as_rat(y)
+                ),
+                unit: x.unit.clone(),
+                flavour: x.flavour,
+                rat: true,
+            })
+        }
+        (Builtin::Round, [v, q]) => {
+            if v.flavour != Flavour::Bare || q.flavour != Flavour::Bare {
+                return Err(across_flavours("round"));
+            }
+            Ok(Dd {
+                amount: format!(
+                    "(CASE WHEN ({}) IS NULL AND ({}) IS NULL THEN morpholog.rat_round_v1({}, {}) END)",
+                    v.unit,
+                    q.unit,
+                    as_rat(v),
+                    as_rat(q)
+                ),
+                unit: NO_UNIT.to_string(),
+                flavour: Flavour::Bare,
+                rat: true,
+            })
+        }
+        _ => Err(CompileReason::UnvalidatedShape {
+            detail: format!("builtin `{}` over an exact value", builtin.name()),
+        }),
+    }
 }
 
 /// The builtins the kernel defines over decimals and quantities: `abs`
@@ -382,6 +547,7 @@ fn call(builtin: Builtin, args: &[Dd]) -> Result<Dd, CompileReason> {
             amount: format!("abs({})", x.amount),
             unit: x.unit.clone(),
             flavour: x.flavour,
+            rat: false,
         }),
         (Builtin::Min | Builtin::Max, [x, y]) => {
             if x.flavour != y.flavour {
@@ -399,6 +565,7 @@ fn call(builtin: Builtin, args: &[Dd]) -> Result<Dd, CompileReason> {
                 ),
                 unit: x.unit.clone(),
                 flavour: x.flavour,
+                rat: false,
             })
         }
         (Builtin::Round, [v, q]) => {
@@ -412,6 +579,7 @@ fn call(builtin: Builtin, args: &[Dd]) -> Result<Dd, CompileReason> {
                 ),
                 unit: NO_UNIT.to_string(),
                 flavour: Flavour::Bare,
+                rat: false,
             })
         }
         (Builtin::PeriodIndex | Builtin::PeriodStartOf | Builtin::Periods, _) => {
@@ -495,7 +663,9 @@ pub(super) fn decode(payload: &serde_json::Value) -> Option<Decoded> {
         let result = if sum.get("kind")?.as_bool()? {
             return Some(Decoded::KernelDecides);
         } else if sum.get("range")?.as_bool()? {
-            Err(morpholog_core::EvalError::sum_out_of_decimal_range())
+            // Past the decimal range the kernel's total is exact, so the
+            // kernel decides.
+            return Some(Decoded::KernelDecides);
         } else {
             Ok(EvalValue::Decimal(
                 sum.get("total")?.as_str()?.parse().ok()?,

@@ -226,37 +226,18 @@ $$;
 
 COMMENT ON FUNCTION decimal_fit_v1(numeric) IS 'morpholog decimal fit v1';
 
--- The kernel's quotient: the exact quotient fitted as `decimal_fit_v1`
--- fits an exact result, from integer steps, since PostgreSQL's `/` rounds
--- at a scale of its own. NULL on a zero divisor or when nothing fits.
+-- Retired: only a view generated before semantics version 9 calls it,
+-- and such a view must be generated again, since a quotient is now
+-- exact. Kept, so the view fails naming the fix.
 CREATE FUNCTION decimal_div_v1(a numeric, b numeric) RETURNS numeric
     LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
-DECLARE
-    bound constant numeric := 79228162514264337593543950336;
-    n numeric;
-    q numeric;
-    r numeric;
 BEGIN
-    IF b = 0 THEN
-        RETURN NULL;
-    END IF;
-    FOR s IN REVERSE 28..0 LOOP
-        n := a * ('1e' || s)::numeric;
-        q := div(n, b);
-        r := abs(n - q * b);
-        IF 2 * r > abs(b) OR (2 * r = abs(b) AND mod(q, 2) <> 0) THEN
-            q := q + sign(a) * sign(b);
-        END IF;
-        IF abs(q) < bound THEN
-            RETURN q * ('1e-' || s)::numeric;
-        END IF;
-    END LOOP;
-    RETURN NULL;
+    RAISE EXCEPTION 'a view generated before semantics version 9 divides here, rounding a quotient to 28 places; regenerate it with `morpholog generate views` and apply it again';
 END
 $$;
 
-COMMENT ON FUNCTION decimal_div_v1(numeric, numeric) IS 'morpholog decimal division v1';
+COMMENT ON FUNCTION decimal_div_v1(numeric, numeric) IS 'morpholog decimal division v1 retired';
 
 -- The kernel's `round(v, q)`, step by step: each step is fitted as the
 -- kernel's own operations are, and the away-from-zero result is needed
@@ -373,6 +354,270 @@ END
 $$;
 
 COMMENT ON FUNCTION decimal_max_v1(numeric, numeric) IS 'morpholog decimal max v1';
+
+-- Reduced, sign on the numerator, NULL past the budget: the kernel's
+-- `Fraction::new`. A reduced numerator or denominator of more than 4096
+-- bits is out of budget: |x| >= 2^4096.
+CREATE FUNCTION rat_norm_v1(n numeric, d numeric) RETURNS numeric[]
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    budget constant numeric := 2::numeric ^ 4096;
+    g numeric;
+BEGIN
+    IF d = 0 THEN
+        RETURN NULL;
+    END IF;
+    g := gcd(n, d);
+    IF g > 1 THEN
+        n := div(n, g);
+        d := div(d, g);
+    END IF;
+    IF d < 0 THEN
+        n := -n;
+        d := -d;
+    END IF;
+    IF abs(n) >= budget OR d >= budget THEN
+        RETURN NULL;
+    END IF;
+    RETURN ARRAY[trunc(n), trunc(d)];
+END
+$$;
+COMMENT ON FUNCTION rat_norm_v1(numeric, numeric) IS 'morpholog rat norm v1';
+
+-- A decimal as a fraction: its units over a power of ten.
+CREATE FUNCTION rat_v1(x numeric) RETURNS numeric[]
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+    SELECT morpholog.rat_norm_v1(x * (10::numeric ^ scale(x)), 10::numeric ^ scale(x))
+$$;
+COMMENT ON FUNCTION rat_v1(numeric) IS 'morpholog rat v1';
+
+-- A live view's exact `numeric` held to the budget: the value, or NULL
+-- where its reduced numerator or denominator passes 4096 bits, as the
+-- kernel's `Fraction::new`. Under 10^600 with at most 600 places it is
+-- within the budget, so the exact test runs only past that.
+CREATE FUNCTION dec_budget_v1(x numeric) RETURNS numeric
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+    SELECT CASE
+        WHEN abs(x) < 1e600 AND scale(x) <= 600 THEN x
+        WHEN morpholog.rat_v1(x) IS NOT NULL THEN x
+    END
+$$;
+COMMENT ON FUNCTION dec_budget_v1(numeric) IS 'morpholog dec budget v1';
+
+CREATE FUNCTION rat_add_v1(a numeric[], b numeric[]) RETURNS numeric[]
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+    SELECT morpholog.rat_norm_v1(a[1] * b[2] + b[1] * a[2], a[2] * b[2])
+$$;
+COMMENT ON FUNCTION rat_add_v1(numeric[], numeric[]) IS 'morpholog rat add v1';
+
+CREATE FUNCTION rat_sub_v1(a numeric[], b numeric[]) RETURNS numeric[]
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+    SELECT morpholog.rat_norm_v1(a[1] * b[2] - b[1] * a[2], a[2] * b[2])
+$$;
+COMMENT ON FUNCTION rat_sub_v1(numeric[], numeric[]) IS 'morpholog rat sub v1';
+
+CREATE FUNCTION rat_mul_v1(a numeric[], b numeric[]) RETURNS numeric[]
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+    SELECT morpholog.rat_norm_v1(a[1] * b[1], a[2] * b[2])
+$$;
+COMMENT ON FUNCTION rat_mul_v1(numeric[], numeric[]) IS 'morpholog rat mul v1';
+
+-- NULL on a zero divisor, through rat_norm_v1's zero denominator.
+CREATE FUNCTION rat_div_v1(a numeric[], b numeric[]) RETURNS numeric[]
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+    SELECT morpholog.rat_norm_v1(a[1] * b[2], a[2] * b[1])
+$$;
+COMMENT ON FUNCTION rat_div_v1(numeric[], numeric[]) IS 'morpholog rat div v1';
+
+-- The remainder with the dividend's sign, a - b * trunc(a / b), as the
+-- kernel's `Fraction::rem`. `div` truncates toward zero.
+CREATE FUNCTION rat_rem_v1(a numeric[], b numeric[]) RETURNS numeric[]
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    q numeric;
+BEGIN
+    IF b[1] = 0 THEN
+        RETURN NULL;
+    END IF;
+    q := div(a[1] * b[2], a[2] * b[1]);
+    RETURN morpholog.rat_norm_v1(a[1] * b[2] - q * b[1] * a[2], a[2] * b[2]);
+END
+$$;
+COMMENT ON FUNCTION rat_rem_v1(numeric[], numeric[]) IS 'morpholog rat rem v1';
+
+-- -1, 0 or 1: the denominators are positive, so cross-multiplying orders.
+CREATE FUNCTION rat_cmp_v1(a numeric[], b numeric[]) RETURNS integer
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+    SELECT sign(a[1] * b[2] - b[1] * a[2])::integer
+$$;
+COMMENT ON FUNCTION rat_cmp_v1(numeric[], numeric[]) IS 'morpholog rat cmp v1';
+
+-- The kernel's `abs`, `min` and `max` over exact values: strict, so a
+-- failed argument is never skipped. Equal values are the same array.
+CREATE FUNCTION rat_abs_v1(a numeric[]) RETURNS numeric[]
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+    SELECT ARRAY[abs(a[1]), a[2]]
+$$;
+COMMENT ON FUNCTION rat_abs_v1(numeric[]) IS 'morpholog rat abs v1';
+
+CREATE FUNCTION rat_min_v1(a numeric[], b numeric[]) RETURNS numeric[]
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+    SELECT CASE WHEN morpholog.rat_cmp_v1(a, b) <= 0 THEN a ELSE b END
+$$;
+COMMENT ON FUNCTION rat_min_v1(numeric[], numeric[]) IS 'morpholog rat min v1';
+
+CREATE FUNCTION rat_max_v1(a numeric[], b numeric[]) RETURNS numeric[]
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+    SELECT CASE WHEN morpholog.rat_cmp_v1(a, b) >= 0 THEN a ELSE b END
+$$;
+COMMENT ON FUNCTION rat_max_v1(numeric[], numeric[]) IS 'morpholog rat max v1';
+
+-- The multiple of q nearest to a, halves away from zero: the kernel's
+-- `round`. NULL for a quantum that is not positive and past the budget.
+CREATE FUNCTION rat_round_v1(a numeric[], q numeric[]) RETURNS numeric[]
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    rn numeric := a[1] * q[2];
+    rd numeric := a[2] * q[1];
+    k numeric;
+    rest numeric;
+    result numeric[];
+BEGIN
+    IF q[1] <= 0 THEN
+        RETURN NULL;
+    END IF;
+    k := div(rn, rd);
+    rest := rn - k * rd;
+    IF 2 * abs(rest) >= rd THEN
+        k := k + sign(rn);
+    END IF;
+    RETURN morpholog.rat_norm_v1(k * q[1], q[2]);
+END
+$$;
+COMMENT ON FUNCTION rat_round_v1(numeric[], numeric[]) IS 'morpholog rat round v1';
+
+-- The decimal holding exactly this value, else NULL: a denominator of
+-- twos and fives only, at most 28 places, a coefficient under 2^96. The
+-- smallest scale that holds it, as the kernel's `demote`.
+CREATE FUNCTION rat_decimal_v1(a numeric[]) RETURNS numeric
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    bound constant numeric := 79228162514264337593543950336;
+    d numeric := a[2];
+    twos integer := 0;
+    fives integer := 0;
+    s integer;
+    coefficient numeric;
+BEGIN
+    WHILE mod(d, 2) = 0 LOOP
+        d := div(d, 2);
+        twos := twos + 1;
+    END LOOP;
+    WHILE mod(d, 5) = 0 LOOP
+        d := div(d, 5);
+        fives := fives + 1;
+    END LOOP;
+    IF d <> 1 THEN
+        RETURN NULL;
+    END IF;
+    s := greatest(twos, fives);
+    IF s > 28 THEN
+        RETURN NULL;
+    END IF;
+    coefficient := div(a[1] * (10::numeric ^ s), a[2]);
+    IF abs(coefficient) >= bound THEN
+        RETURN NULL;
+    END IF;
+    RETURN round(coefficient * ('1e-' || s)::numeric, s);
+END
+$$;
+COMMENT ON FUNCTION rat_decimal_v1(numeric[]) IS 'morpholog rat decimal v1';
+
+-- An exact value as the kernel's tagged form, for an error report: a
+-- decimal or a quantity where a decimal holds it, else a fraction.
+CREATE FUNCTION rat_tagged_v1(a numeric[], u text) RETURNS jsonb
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+AS $$
+    SELECT CASE
+        WHEN a IS NULL THEN NULL::jsonb
+        WHEN morpholog.rat_decimal_v1(a) IS NOT NULL AND u IS NULL THEN
+            jsonb_build_object('type', 'decimal', 'value', trim_scale(morpholog.rat_decimal_v1(a))::text)
+        WHEN morpholog.rat_decimal_v1(a) IS NOT NULL THEN
+            jsonb_build_object('type', 'quantity', 'value', jsonb_build_object('amount', trim_scale(morpholog.rat_decimal_v1(a))::text, 'unit', u))
+        WHEN u IS NULL THEN
+            jsonb_build_object('type', 'fraction', 'value', jsonb_build_object('numerator', trim_scale(a[1])::text, 'denominator', trim_scale(a[2])::text))
+        ELSE
+            jsonb_build_object('type', 'fraction', 'value', jsonb_build_object('numerator', trim_scale(a[1])::text, 'denominator', trim_scale(a[2])::text, 'unit', u))
+    END
+$$;
+COMMENT ON FUNCTION rat_tagged_v1(numeric[], text) IS 'morpholog rat tagged v1';
+
+-- An exact total, as the kernel's `ExactSum`: the state is a numerator
+-- over the least common multiple of the terms' reduced denominators,
+-- reduced only at the end. That common denominator is the budget's
+-- measure: it never shrinks and does not depend on the order of the
+-- rows, so a sum whose terms' common denominator passes 4096 bits is
+-- NULL (an error) in every order, even if it totals zero, and no row
+-- costs more than full-width arithmetic. The numerator is not held to
+-- the budget, so cancelling terms never fail in one order and pass in
+-- another. Not strict: a NULL term is an erroneous row, and it makes
+-- the whole total NULL, never silently drops out. The empty total is
+-- zero.
+CREATE FUNCTION rat_sum_step_v1(state numeric[], term numeric[]) RETURNS numeric[]
+    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
+AS $$
+DECLARE
+    budget constant numeric := 2::numeric ^ 4096;
+    g numeric;
+    widen numeric;
+BEGIN
+    IF state IS NULL OR term IS NULL THEN
+        RETURN NULL;
+    END IF;
+    IF term[2] = state[2] THEN
+        RETURN ARRAY[state[1] + term[1], state[2]];
+    END IF;
+    g := gcd(state[2], term[2]);
+    widen := div(term[2], g);
+    IF widen = 1 THEN
+        RETURN ARRAY[state[1] + term[1] * div(state[2], term[2]), state[2]];
+    END IF;
+    IF state[2] * widen >= budget THEN
+        RETURN NULL;
+    END IF;
+    RETURN ARRAY[state[1] * widen + term[1] * div(state[2], g), state[2] * widen];
+END
+$$;
+COMMENT ON FUNCTION rat_sum_step_v1(numeric[], numeric[]) IS 'morpholog rat sum step v1';
+
+CREATE FUNCTION rat_sum_final_v1(state numeric[]) RETURNS numeric[]
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+AS $$
+    SELECT CASE WHEN state IS NULL THEN NULL ELSE morpholog.rat_norm_v1(state[1], state[2]) END
+$$;
+COMMENT ON FUNCTION rat_sum_final_v1(numeric[]) IS 'morpholog rat sum final v1';
+
+CREATE AGGREGATE rat_sum_v1(numeric[]) (
+    SFUNC = rat_sum_step_v1,
+    STYPE = numeric[],
+    FINALFUNC = rat_sum_final_v1,
+    INITCOND = '{0,1}'
+);
+COMMENT ON AGGREGATE rat_sum_v1(numeric[]) IS 'morpholog rat sum v1';
 
 -- The one equality the compiled checks compare stored values by: a key
 -- that is equal exactly when the kernel says two values are equal, for
@@ -1099,4 +1344,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (30, 'state_snapshots'),
     (31, 'deployment_identity'),
     (32, 'rejection_compared_branches'),
-    (33, 'index_positions');
+    (33, 'index_positions'),
+    (34, 'exact_fractions');

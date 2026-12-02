@@ -189,10 +189,7 @@ pub struct ArgumentCase {
 /// Whether a kernel error is an out-of-range refusal, which is expected (not a bug) on an
 /// `ArgumentCase` with `permits_range_refusal`.
 pub fn is_permitted_range_error(e: &EvalError) -> bool {
-    matches!(
-        e,
-        EvalError::ArithOutOfRange(_) | EvalError::RoundOutOfRange { .. }
-    )
+    matches!(e, EvalError::ArithOutOfRange(_))
 }
 
 /// Boundary argument vectors for one transformation: a baseline, then the baseline with one

@@ -135,7 +135,11 @@ fn sql(op: Op) -> &'static str {
         Op::Add => "morpholog.decimal_exact_v1(a + b)",
         Op::Sub => "morpholog.decimal_exact_v1(a - b)",
         Op::Mul => "morpholog.decimal_exact_v1(a * b)",
-        Op::Div => "morpholog.decimal_div_v1(a, b)",
+        // As the compiled route renders it: a quotient only where it is
+        // exact, NULL (hand back to the kernel) where it is not.
+        Op::Div => {
+            "morpholog.rat_decimal_v1(morpholog.rat_div_v1(morpholog.rat_v1(a), morpholog.rat_v1(b)))"
+        }
         Op::Rem => "CASE WHEN b = 0 THEN NULL ELSE morpholog.decimal_exact_v1(mod(a, b)) END",
         Op::Round => "morpholog.decimal_round_v2(a, b)",
         Op::Min => "morpholog.decimal_min_v1(a, b)",
@@ -199,11 +203,14 @@ async fn each_sql_function_gives_the_kernels_value_or_fails_where_it_errs() {
         for ((a, b), got) in pairs.iter().zip(got) {
             let want = kernel(op, *a, *b);
             let got = got.map(|t| Decimal::from_str(&t).expect("the function returns a decimal"));
+            // SQL is the fast path: a value is the kernel's; NULL hands
+            // the binding back, where the kernel errs or its exact value
+            // is no decimal.
             match (&want, got) {
                 (Ok(EvalValue::Decimal(w)), Some(g)) => {
                     assert_eq!(*w, g, "{} over {a} and {b}", sql(op));
                 }
-                (Err(_), None) => {}
+                (Err(_) | Ok(EvalValue::Fraction(_)), None) => {}
                 (want, got) => panic!("{} over {a} and {b}: kernel {want:?}, SQL {got:?}", sql(op)),
             }
             checked += 1;
@@ -212,7 +219,7 @@ async fn each_sql_function_gives_the_kernels_value_or_fails_where_it_errs() {
                     (Ok(EvalValue::Decimal(w)), Some(e)) => {
                         assert_eq!(*w, e, "{op:?} over {a} and {b} must be exact");
                     }
-                    (Err(_), None) => refused_inexact += 1,
+                    (Err(_) | Ok(EvalValue::Fraction(_)), None) => refused_inexact += 1,
                     (want, exact) => panic!(
                         "{op:?} over {a} and {b}: kernel {want:?}, exact {exact:?}; \
                          the kernel answers exactly where a decimal holds the result"
@@ -224,7 +231,7 @@ async fn each_sql_function_gives_the_kernels_value_or_fails_where_it_errs() {
     assert!(checked > 70_000, "anti-vacuity: checked {checked}");
     assert!(
         refused_inexact > 1_000,
-        "anti-vacuity: the sweep must reach results that do not fit, got {refused_inexact}"
+        "anti-vacuity: the sweep must reach results no decimal holds, got {refused_inexact}"
     );
 }
 

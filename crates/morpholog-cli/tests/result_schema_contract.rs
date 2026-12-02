@@ -415,6 +415,27 @@ fn run_outcomes_serialize_as_pinned() {
             refused_by: morpholog_postgres::RefusedBy::Gate,
         }),
     );
+    // A rule compares a number no decimal holds; the refusal reports it
+    // exactly, in the witness and the comparison.
+    let share = fraction_sample();
+    assert_golden(
+        "rejected_gate_with_fraction.json",
+        &to_value(&PgProposalOutcome::Rejected {
+            reason: "require failed: share >= 10 did not hold over pre-state".to_string(),
+            rule: None,
+            witness: vec![WitnessBinding {
+                var: "share".into(),
+                value: share.clone(),
+            }],
+            compared: Some(Compared {
+                op: ">=".to_string(),
+                left: share,
+                right: EvalValue::Decimal(Decimal::from(10)),
+            }),
+            compared_branches: Vec::new(),
+            refused_by: morpholog_postgres::RefusedBy::Gate,
+        }),
+    );
     // A failed `or` of comparisons: each branch's values, no single blame.
     assert_golden(
         "rejected_gate_with_compared_branches.json",
@@ -430,6 +451,43 @@ fn run_outcomes_serialize_as_pinned() {
     assert_golden(
         "rejected_with_witness.json",
         &to_value(&rejected_with_witness_outcome()),
+    );
+}
+
+/// `20 / 3`, as the kernel computes it: a value only evaluation makes.
+fn fraction_sample() -> EvalValue {
+    use morpholog_core::ir_builder::dec;
+    let quotient = div(term(dec("20")), term(dec("3")));
+    let value = morpholog_core::eval_value_over(&quotient, &std::collections::HashMap::new(), &[])
+        .expect("a literal quotient evaluates alone")
+        .expect("20 / 3 is a value");
+    assert!(matches!(value, EvalValue::Fraction(_)), "{value:?}");
+    value
+}
+
+/// A refusal reports a fraction; a claim, an intent or an argument never
+/// carries one, so the schema admits it in the first and refuses it in
+/// the others.
+#[test]
+fn a_fraction_is_reported_never_kept() {
+    let schema = result_schema();
+    let defs = schema.get("$defs").expect("$defs");
+    let refused: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(golden_dir().join("rejected_gate_with_fraction.json")).unwrap(),
+    )
+    .unwrap();
+    validate(&refused, &defs["rejected"], defs, "rejected").expect("a refusal reports a fraction");
+    let fraction = refused["compared"]["left"].clone();
+    let mut committed: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(golden_dir().join("committed.json")).unwrap(),
+    )
+    .unwrap();
+    validate(&committed, &defs["committed"], defs, "committed")
+        .expect("the golden validates as it stands");
+    committed["asserted_claims"][0]["args"][1] = fraction;
+    assert!(
+        validate(&committed, &defs["committed"], defs, "committed").is_err(),
+        "a committed claim carries a fraction"
     );
 }
 
@@ -846,6 +904,53 @@ fn rejection_rows_serialize_as_pinned() {
         "rejection_row_gate_with_compared_branches.json",
         &to_value(&gate_with_branches),
     );
+    // Integers past the decimal range are fractions over 1, a quantity's
+    // with its unit.
+    let [past, below, weight] = past_range_sample();
+    let past_range = morpholog_postgres::RejectionRow {
+        rule: "under_the_largest_decimal".to_string(),
+        reason: "require `under_the_largest_decimal` failed: past < 79228162514264337593543950335 did not hold over pre-state".to_string(),
+        compared: Some(Compared {
+            op: "<".to_string(),
+            left: past.clone(),
+            right: EvalValue::Decimal(Decimal::MAX),
+        }),
+        compared_branches: None,
+        witness: Some(
+            [("past", past), ("below", below), ("weight", weight)]
+                .into_iter()
+                .map(|(var, value)| WitnessBinding {
+                    var: var.into(),
+                    value,
+                })
+                .collect(),
+        ),
+        ..gate_with_branches
+    };
+    assert_golden(
+        "rejection_row_past_the_decimal_range.json",
+        &to_value(&past_range),
+    );
+}
+
+/// `MAX + 1`, `0 - (MAX + 1)` and `MAX t + 1 t`, as the kernel computes
+/// them.
+fn past_range_sample() -> [EvalValue; 3] {
+    use morpholog_core::ir_builder::{add, dec, qty};
+    let max = Decimal::MAX.to_string();
+    let past = add(term(dec(&max)), term(dec("1")));
+    [
+        past.clone(),
+        sub(term(dec("0")), past),
+        add(term(qty(&max, "t")), term(qty("1", "t"))),
+    ]
+    .map(|expr| {
+        let value = morpholog_core::eval_value_over(&expr, &std::collections::HashMap::new(), &[])
+            .expect("a literal sum evaluates alone")
+            .expect("a value");
+        assert!(matches!(value, EvalValue::Fraction(_)), "{value:?}");
+        value
+    })
 }
 
 /// The witness a refused gate carries: the parameters and what the
@@ -3662,6 +3767,7 @@ fn every_golden_validates_against_its_defs_entry() {
         ("rejected.json", "rejected"),
         ("rejected_with_explanation.json", "rejected"),
         ("rejected_gate_with_related_parameters.json", "rejected"),
+        ("rejected_gate_with_fraction.json", "rejected"),
         ("traced_committed.json", "traced_envelope"),
         ("traced_rejected.json", "traced_envelope"),
         ("traced_rejected_at_gate.json", "traced_envelope"),
@@ -3736,6 +3842,7 @@ fn every_golden_validates_against_its_defs_entry() {
         ("provision_report_current.json", "provision_report"),
         ("rejection_row.json", "rejection_row"),
         ("rejection_row_gate.json", "rejection_row"),
+        ("rejection_row_past_the_decimal_range.json", "rejection_row"),
         ("outbox_claim.json", "outbox_claim"),
         ("outbox_claim_null.json", "outbox_claim"),
         ("outbox_update_applied.json", "outbox_update"),

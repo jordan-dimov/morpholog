@@ -115,17 +115,13 @@ fn an_exact_multiple_beyond_the_count_range_still_rounds() {
 }
 
 #[test]
-fn a_result_outside_the_decimal_range_is_a_named_error_not_a_panic() {
+fn a_result_past_the_decimal_range_is_the_exact_multiple() {
     // Decimal::MAX ends in ...335; the nearest multiple of 10 is the
-    // half case, which rounds away from zero to past MAX. The exact
-    // answer is unrepresentable, so the kernel refuses by name.
-    refuses(
-        eq(
-            round(term(dec("79228162514264337593543950335")), term(dec("10"))),
-            term(dec("0")),
-        ),
-        &["round out of decimal range"],
-    );
+    // half case, which rounds away from zero to past MAX: exactly MAX + 5.
+    holds(eq(
+        round(term(dec("79228162514264337593543950335")), term(dec("10"))),
+        crate::ir_builder::add(term(dec("79228162514264337593543950335")), term(dec("5"))),
+    ));
 }
 
 #[test]
@@ -210,6 +206,6 @@ fn non_decimal_operand_is_a_type_error() {
             round(term(crate::ir_builder::qty("5", "USD")), term(dec("0.01"))),
             term(dec("5")),
         ),
-        &["round is defined on decimals"],
+        &["round is defined on a decimal or a quantity"],
     );
 }

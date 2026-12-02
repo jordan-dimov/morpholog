@@ -23,7 +23,8 @@ pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Subject
         | EvalValue::Timestamp(_)
         | EvalValue::Duration(_)
         | EvalValue::CalendarSpan(_)
-        | EvalValue::Quantity { .. }) => Err(serde::de::Error::custom(format!(
+        | EvalValue::Quantity { .. }
+        | EvalValue::Fraction(_)) => Err(serde::de::Error::custom(format!(
             "actor must be a subject, got {other:?}"
         ))),
     }

@@ -15,9 +15,12 @@ The binary moves, the programmes do not. The full account is
    workers, the service. A process that keeps running writes under the old schema
    until it restarts.
 2. Back up: `pg_dump "$DATABASE_URL" > before-upgrade.sql`.
-3. Optional, for a large record: try the migration on a copy,
-   `createdb -T live trial`, migrate the copy, then drop it before the
-   live run ([why the copy warns about roles](install.md#upgrading-an-existing-database)).
+3. Try the release on a copy, `createdb -T live trial`, then drop it
+   before the live run ([why the copy warns about roles](install.md#upgrading-an-existing-database)).
+   Optional for a large record, to time the migration. Required when the
+   release notes say the semantics version moved: run steps 4 to 12 on the
+   copy with the new binary first, since what changed there changes on the
+   live database too.
 4. `morpholog migrate --check --database-url "$DATABASE_URL"`. Exit 1
    until the schema is current. A staged migration reports
    `activation_preflight`: the estimated preparation time and writer
@@ -46,12 +49,22 @@ The binary moves, the programmes do not. The full account is
 8. `morpholog audit verify --database-url "$DATABASE_URL"`. `passes`
    true: the record still agrees with itself. `tree_size` counts every
    audit row, the migration's control rows included.
-9. When the release notes say the semantics version moved:
-   `morpholog rehearse a.morph --database-url "$DATABASE_URL"` with each
-   programme you serve, unchanged. Read it as a diagnostic: a
-   `would_error` row is a proposal that errors under this binary when
-   re-decided against the prefix before it
-   ([what each row class means](embedder-integration.md#when-the-programme-changes-and-the-ledger-stays)).
+9. When the release notes say the semantics version moved, check each
+   programme you serve, unchanged, on the copy. Each check answers a
+   different question, and none answers another's:
+
+   | Check | What it shows |
+   |---|---|
+   | `morpholog check a.morph --database-url "$DATABASE_URL"` | The programme is still valid, and the stored claims still fit it. `check --verbose` names what still compiles. |
+   | `morpholog rehearse a.morph --database-url "$DATABASE_URL"` | Every past proposal re-decided: a `would_error` row is one that errors under this binary when re-decided against the prefix before it ([what each row class means](embedder-integration.md#when-the-programme-changes-and-the-ledger-stays)). |
+   | `morpholog inspect derived a.morph <Derived> --database-url "$DATABASE_URL"`, for every derived claim | Each derived claim still computes from today's state. A rehearsal re-decides proposals and never reads a derived claim, so it cannot show this. |
+   | step 12, the views | Each live view still reads. |
+   | step 8, `audit verify` | The record still agrees with itself. |
+
+   A derived claim that errors errs whole: `inspect derived` returns no
+   rows, only the error, because the kernel computes the claim as one
+   answer. Its live view reports the same failure row by row, in
+   `_morpholog_error`, beside the rows that compute.
 10. `morpholog provision indexes --check a.morph b.morph --database-url "$DATABASE_URL"`,
    then without `--check` if it exits non-zero. A new binary can need
    different indexes with no migration at all
@@ -62,7 +75,21 @@ The binary moves, the programmes do not. The full account is
     contract changes: a client pins the binary version and refuses
     another before its first call
     ([the generated client](embedder-integration.md#the-generated-python-client-generate-python-client)).
-12. Start every process on the new binary.
+    A client reads what its own binary writes. A transcript or report
+    saved under an older binary may carry what the new client refuses,
+    such as the error kind `round_out_of_range`, gone from semantics
+    version 9; read it with the client generated then.
+12. Regenerate every generated view surface,
+    `morpholog generate views a.morph --derived live --schema <schema> > views.sql`,
+    diff it against the one applied, and apply it when it differs. A view
+    computes in SQL as the binary that generated it did. When the
+    semantics version moved, a view generated before may disagree with
+    `inspect derived`; one the release retires fails naming this step.
+    A `cache` view reads what `refresh derived` last computed, so run the
+    refresh on the new binary too. A derived claim that now errs fails
+    the refresh, and the rows the old binary computed stay in place until
+    the programme is fixed and the refresh succeeds.
+13. Start every process on the new binary.
 
 ## Deploying a changed programme
 

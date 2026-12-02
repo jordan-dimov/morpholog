@@ -455,8 +455,9 @@ pub enum Builtin {
     /// decimals, quantities, and durations.
     Abs,
     /// `round(x, quantum)`: the multiple of `quantum` nearest to `x`,
-    /// with exact halves rounding away from zero (2.345 to 0.01 is 2.35;
-    /// -2.345 is -2.35). Bare decimals in and out. A non-positive quantum
+    /// exactly, with exact halves rounding away from zero (2.345 to 0.01
+    /// is 2.35; -2.345 is -2.35). A decimal, or a quantity with a quantum
+    /// of its unit; any positive quantum, `1 / 3` too. A non-positive quantum
     /// is refused at validation when literal, and otherwise raises
     /// [`crate::EvalError::RoundQuantumNotPositive`] at evaluation.
     Round,
