@@ -1,0 +1,30 @@
+{
+  "compared": {
+    "left": {
+      "type": "fraction",
+      "value": {
+        "denominator": "3",
+        "numerator": "20"
+      }
+    },
+    "op": ">=",
+    "right": {
+      "type": "decimal",
+      "value": "10"
+    }
+  },
+  "reason": "require failed: share >= 10 did not hold over pre-state",
+  "status": "rejected",
+  "witness": [
+    {
+      "value": {
+        "type": "fraction",
+        "value": {
+          "denominator": "3",
+          "numerator": "20"
+        }
+      },
+      "var": "share"
+    }
+  ]
+}

@@ -228,6 +228,91 @@ pub fn morpholog_core::ir_builder::value_of_with_default(&str, alloc::vec::Vec<m
 pub fn morpholog_core::ir_builder::var(&str) -> morpholog_core::Term
 pub fn morpholog_core::ir_builder::wildcard() -> morpholog_core::Term
 pub fn morpholog_core::ir_builder::xor(morpholog_core::Prop, morpholog_core::Prop) -> morpholog_core::Prop
+pub mod morpholog_core::numeric
+pub enum morpholog_core::numeric::ExactError
+pub morpholog_core::numeric::ExactError::DivisionByZero
+pub morpholog_core::numeric::ExactError::OverBudget
+pub morpholog_core::numeric::ExactError::SumOverBudget
+impl core::clone::Clone for morpholog_core::numeric::ExactError
+pub fn morpholog_core::numeric::ExactError::clone(&self) -> morpholog_core::numeric::ExactError
+impl core::cmp::Eq for morpholog_core::numeric::ExactError
+impl core::cmp::PartialEq for morpholog_core::numeric::ExactError
+pub fn morpholog_core::numeric::ExactError::eq(&self, &morpholog_core::numeric::ExactError) -> bool
+impl core::fmt::Debug for morpholog_core::numeric::ExactError
+pub fn morpholog_core::numeric::ExactError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for morpholog_core::numeric::ExactError
+impl core::marker::Freeze for morpholog_core::numeric::ExactError
+impl core::marker::Send for morpholog_core::numeric::ExactError
+impl core::marker::Sync for morpholog_core::numeric::ExactError
+impl core::marker::Unpin for morpholog_core::numeric::ExactError
+impl core::marker::UnsafeUnpin for morpholog_core::numeric::ExactError
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::numeric::ExactError
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::numeric::ExactError
+pub struct morpholog_core::numeric::Fraction
+impl morpholog_core::numeric::Fraction
+pub fn morpholog_core::numeric::Fraction::add(&self, &Self) -> core::result::Result<Self, morpholog_core::numeric::ExactError>
+pub fn morpholog_core::numeric::Fraction::cmp_exact(&self, &Self) -> core::cmp::Ordering
+pub fn morpholog_core::numeric::Fraction::demote(&self) -> core::option::Option<rust_decimal::decimal::Decimal>
+pub fn morpholog_core::numeric::Fraction::denominator(&self) -> &num_bigint::bigint::BigInt
+pub fn morpholog_core::numeric::Fraction::div(&self, &Self) -> core::result::Result<Self, morpholog_core::numeric::ExactError>
+pub fn morpholog_core::numeric::Fraction::from_decimal(rust_decimal::decimal::Decimal) -> Self
+pub fn morpholog_core::numeric::Fraction::is_zero(&self) -> bool
+pub fn morpholog_core::numeric::Fraction::mul(&self, &Self) -> core::result::Result<Self, morpholog_core::numeric::ExactError>
+pub fn morpholog_core::numeric::Fraction::new(num_bigint::bigint::BigInt, num_bigint::bigint::BigInt) -> core::result::Result<Self, morpholog_core::numeric::ExactError>
+pub fn morpholog_core::numeric::Fraction::numerator(&self) -> &num_bigint::bigint::BigInt
+pub fn morpholog_core::numeric::Fraction::rem(&self, &Self) -> core::result::Result<Self, morpholog_core::numeric::ExactError>
+pub fn morpholog_core::numeric::Fraction::round_to(&self, &Self) -> core::result::Result<Self, morpholog_core::numeric::ExactError>
+pub fn morpholog_core::numeric::Fraction::sub(&self, &Self) -> core::result::Result<Self, morpholog_core::numeric::ExactError>
+impl core::clone::Clone for morpholog_core::numeric::Fraction
+pub fn morpholog_core::numeric::Fraction::clone(&self) -> morpholog_core::numeric::Fraction
+impl core::cmp::Eq for morpholog_core::numeric::Fraction
+pub fn morpholog_core::numeric::Fraction::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_core::numeric::Fraction
+pub fn morpholog_core::numeric::Fraction::eq(&self, &morpholog_core::numeric::Fraction) -> bool
+impl core::fmt::Debug for morpholog_core::numeric::Fraction
+pub fn morpholog_core::numeric::Fraction::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for morpholog_core::numeric::Fraction
+pub fn morpholog_core::numeric::Fraction::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for morpholog_core::numeric::Fraction
+pub fn morpholog_core::numeric::Fraction::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for morpholog_core::numeric::Fraction
+impl serde_core::ser::Serialize for morpholog_core::numeric::Fraction
+pub fn morpholog_core::numeric::Fraction::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for morpholog_core::numeric::Fraction
+pub fn morpholog_core::numeric::Fraction::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Freeze for morpholog_core::numeric::Fraction
+impl core::marker::Send for morpholog_core::numeric::Fraction
+impl core::marker::Sync for morpholog_core::numeric::Fraction
+impl core::marker::Unpin for morpholog_core::numeric::Fraction
+impl core::marker::UnsafeUnpin for morpholog_core::numeric::Fraction
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::numeric::Fraction
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::numeric::Fraction
+pub struct morpholog_core::numeric::NonDecimal
+impl morpholog_core::numeric::NonDecimal
+pub fn morpholog_core::numeric::NonDecimal::unit(&self) -> core::option::Option<&morpholog_core::Unit>
+pub fn morpholog_core::numeric::NonDecimal::value(&self) -> &morpholog_core::numeric::Fraction
+impl core::clone::Clone for morpholog_core::numeric::NonDecimal
+pub fn morpholog_core::numeric::NonDecimal::clone(&self) -> morpholog_core::numeric::NonDecimal
+impl core::cmp::Eq for morpholog_core::numeric::NonDecimal
+pub fn morpholog_core::numeric::NonDecimal::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_core::numeric::NonDecimal
+pub fn morpholog_core::numeric::NonDecimal::eq(&self, &morpholog_core::numeric::NonDecimal) -> bool
+impl core::fmt::Debug for morpholog_core::numeric::NonDecimal
+pub fn morpholog_core::numeric::NonDecimal::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for morpholog_core::numeric::NonDecimal
+pub fn morpholog_core::numeric::NonDecimal::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for morpholog_core::numeric::NonDecimal
+impl serde_core::ser::Serialize for morpholog_core::numeric::NonDecimal
+pub fn morpholog_core::numeric::NonDecimal::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for morpholog_core::numeric::NonDecimal
+pub fn morpholog_core::numeric::NonDecimal::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Freeze for morpholog_core::numeric::NonDecimal
+impl core::marker::Send for morpholog_core::numeric::NonDecimal
+impl core::marker::Sync for morpholog_core::numeric::NonDecimal
+impl core::marker::Unpin for morpholog_core::numeric::NonDecimal
+impl core::marker::UnsafeUnpin for morpholog_core::numeric::NonDecimal
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::numeric::NonDecimal
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::numeric::NonDecimal
 pub mod morpholog_core::rehearse
 pub enum morpholog_core::rehearse::RowClass
 pub morpholog_core::rehearse::RowClass::DifferentDelta
@@ -769,9 +854,6 @@ pub morpholog_core::EvalError::PeriodSpanNotPositive
 pub morpholog_core::EvalError::PeriodSpanNotPositive::builtin: &'static str
 pub morpholog_core::EvalError::PeriodSpanNotPositive::span: alloc::string::String
 pub morpholog_core::EvalError::PreStateUnavailable
-pub morpholog_core::EvalError::RoundOutOfRange
-pub morpholog_core::EvalError::RoundOutOfRange::quantum: alloc::string::String
-pub morpholog_core::EvalError::RoundOutOfRange::value: alloc::string::String
 pub morpholog_core::EvalError::RoundQuantumNotPositive(alloc::string::String)
 pub morpholog_core::EvalError::SubjectSourceExhausted
 pub morpholog_core::EvalError::TypeMismatch(alloc::string::String)
@@ -785,7 +867,6 @@ impl morpholog_core::EvalError
 pub const morpholog_core::EvalError::KINDS: &'static [&'static str]
 pub fn morpholog_core::EvalError::kind(&self) -> &'static str
 pub fn morpholog_core::EvalError::sum_cannot_take(bool, &morpholog_core::EvalValue) -> Self
-pub fn morpholog_core::EvalError::sum_out_of_decimal_range() -> Self
 impl core::clone::Clone for morpholog_core::EvalError
 pub fn morpholog_core::EvalError::clone(&self) -> morpholog_core::EvalError
 impl core::cmp::Eq for morpholog_core::EvalError
@@ -814,6 +895,7 @@ pub morpholog_core::EvalValue::Collection(alloc::vec::Vec<morpholog_core::EvalVa
 pub morpholog_core::EvalValue::Date(jiff::civil::date::Date)
 pub morpholog_core::EvalValue::Decimal(rust_decimal::decimal::Decimal)
 pub morpholog_core::EvalValue::Duration(jiff::signed_duration::SignedDuration)
+pub morpholog_core::EvalValue::Fraction(morpholog_core::numeric::NonDecimal)
 pub morpholog_core::EvalValue::Quantity
 pub morpholog_core::EvalValue::Quantity::amount: rust_decimal::decimal::Decimal
 pub morpholog_core::EvalValue::Quantity::unit: morpholog_core::Unit

@@ -376,7 +376,9 @@ mod tests {
                 EvalValue::Bool(_) => PredicateArgKind::Bool,
                 EvalValue::Collection(_) => PredicateArgKind::Collection,
                 EvalValue::Quantity { unit, .. } => PredicateArgKind::Quantity(unit.clone()),
-                EvalValue::CalendarSpan(_) => unreachable!("never stored"),
+                EvalValue::CalendarSpan(_) | EvalValue::Fraction(_) => {
+                    unreachable!("never stored")
+                }
             };
             let json = serde_json::to_value(&value).unwrap();
             let tag = json["type"].as_str();

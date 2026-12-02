@@ -16,6 +16,7 @@ mod digest;
 mod error_over_false;
 mod eval;
 mod eval_arms;
+mod exact_sum;
 mod explain;
 mod impact;
 mod numbering;

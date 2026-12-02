@@ -22,6 +22,8 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from fractions import Fraction
+from math import gcd
 from typing import TypeVar
 
 # The schema pattern for decimal text, mirrored from the binary's
@@ -49,6 +51,16 @@ class Quantity:
 
     amount: Decimal
     unit: str
+
+
+@dataclass(frozen=True)
+class Exact:
+    """A number no decimal holds, as a refusal or a trace reports it: the
+    exact ratio, and the unit when it is a quantity. A rule can compute
+    and compare one; no claim, intent or argument carries one."""
+
+    value: Fraction
+    unit: str | None = None
 
 
 _NANOS_PER_SECOND = 1_000_000_000
@@ -363,6 +375,36 @@ def decode_tagged(tagged: object) -> object:
             return [decode_tagged(item) for item in value]
         case _:
             raise CodecError(f"unknown value tag {tag!r}")
+
+
+_NUMERATOR_PATTERN = re.compile(r"^-?[1-9]\d*$", re.ASCII)
+_DENOMINATOR_PATTERN = re.compile(r"^([2-9]|[1-9]\d+)$", re.ASCII)
+
+
+def decode_reported(tagged: object) -> object:
+    """A value a refusal or a trace reports: a tagged value, or an exact
+    fraction, reduced, its denominator at least 2."""
+    if not isinstance(tagged, dict) or tagged.get("type") != "fraction":
+        return decode_tagged(tagged)
+    if set(tagged) != {"type", "value"}:
+        raise CodecError(f"not a tagged value: {tagged!r}")
+    value = tagged["value"]
+    if (
+        not isinstance(value, dict)
+        or not {"numerator", "denominator"} <= set(value) <= {"numerator", "denominator", "unit"}
+        or not isinstance(value.get("unit", ""), str)
+    ):
+        raise CodecError(f"malformed fraction payload: {value!r}")
+    num, den = value["numerator"], value["denominator"]
+    if not (
+        isinstance(num, str)
+        and isinstance(den, str)
+        and _NUMERATOR_PATTERN.fullmatch(num)
+        and _DENOMINATOR_PATTERN.fullmatch(den)
+        and gcd(int(num), int(den)) == 1
+    ):
+        raise CodecError(f"not a reduced fraction: {value!r}")
+    return Exact(Fraction(int(num), int(den)), value.get("unit"))
 
 
 # The generated read and payload models read their fields through these,

@@ -173,9 +173,14 @@ async fn every_path_answers_a_misfit_with_the_same_coded_error() {
     assert_eq!(code, 1, "{out}");
     let error = json_line(&out, 0);
     assert_eq!(error["kind"], "arith_out_of_range", "{error}");
+    // The product no decimal holds is refused where it would be kept,
+    // naming the claim.
     assert!(
-        error["error"].as_str().unwrap().contains(" * 1.23456 "),
-        "the operator as written: {error}"
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("cannot be admitted into claim `Line`"),
+        "the claim named: {error}"
     );
 }
 

@@ -7,6 +7,7 @@ import json
 import unittest
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from fractions import Fraction
 
 from _support import GOLDEN_DIR, TEMPLATES_DIR, golden
 
@@ -122,6 +123,26 @@ class RunOutcomes(unittest.TestCase):
         self.assertIsNone(plain.compared)
         row = envelopes.RejectionRow.from_json(golden("rejection_row_gate_with_compared.json"))
         self.assertEqual(row.compared.left, Decimal("152000"))
+
+    def test_a_refusal_reports_a_number_no_decimal_holds_exactly(self):
+        outcome = envelopes.parse_run_outcome(golden("rejected_gate_with_fraction.json"))
+        third = values.Exact(Fraction(20, 3))
+        self.assertEqual(outcome.compared.left, third)
+        self.assertEqual(outcome.compared.right, Decimal("10"))
+        self.assertEqual(outcome.witness[0].value, third)
+        printed = json.loads(envelopes.to_json(outcome))
+        self.assertEqual(printed["compared"]["left"], {"value": "20/3", "unit": None})
+        for bad in (
+            {"numerator": "40", "denominator": "6"},
+            {"numerator": "20", "denominator": "1"},
+            {"numerator": "0", "denominator": "3"},
+            {"numerator": "20", "denominator": "-3"},
+            {"numerator": "20", "denominator": "3", "scale": "2"},
+        ):
+            payload = golden("rejected_gate_with_fraction.json")
+            payload["compared"]["left"]["value"] = bad
+            with self.assertRaises(envelopes.EnvelopeError, msg=bad):
+                envelopes.parse_run_outcome(payload)
 
     def test_a_refused_or_carries_each_branchs_values_in_order(self):
         outcome = envelopes.parse_run_outcome(golden("rejected_gate_with_compared_branches.json"))

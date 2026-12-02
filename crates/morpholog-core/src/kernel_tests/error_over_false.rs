@@ -1,16 +1,16 @@
 //! Implication and forall answer false only after every binding has
 //! evaluated: an evaluation error at any binding is the result, so the
 //! verdict never depends on which binding the state presents first. A
-//! cap that one bucket breaks while another bucket's total leaves the
-//! decimal range must report the range error under both claim orders.
+//! cap that one bucket breaks while another bucket's total divides by
+//! zero must report that error under both claim orders.
 
 use crate::derive::eval_invariant;
 use crate::ir_builder::{
-    claim, forall, implies, invariant, le, predicate, program, sum, term, transformation, var,
+    claim, dec, div, forall, implies, invariant, le, predicate, program, sum, term, transformation,
+    var,
 };
 use crate::kernel_tests::support::{claim_instance, dec_str, subj};
-use crate::{EvalError, EvalValue, Program, Prop, State};
-use rust_decimal::Decimal;
+use crate::{EvalError, Program, Prop, State};
 
 fn capped(body: Prop) -> Program {
     program("error_over_false")
@@ -29,23 +29,26 @@ fn capped(body: Prop) -> Program {
 
 fn total_within_cap() -> Prop {
     le(
-        sum(term(var("v")), claim("Item", vec![var("b"), var("v")])),
+        sum(
+            div(term(dec("1")), term(var("v"))),
+            claim("Item", vec![var("b"), var("v")]),
+        ),
         term(var("cap")),
     )
 }
 
-/// One bucket over its cap, another whose total no decimal can hold.
+/// One bucket over its cap, another whose total divides by zero.
 fn mixed_claims() -> Vec<crate::ClaimInstance> {
     vec![
-        claim_instance("Cap", &[subj("broken"), dec_str("10")]),
+        claim_instance("Cap", &[subj("broken"), dec_str("0.01")]),
         claim_instance("Item", &[subj("broken"), dec_str("20")]),
-        claim_instance("Cap", &[subj("huge"), dec_str("0")]),
-        claim_instance("Item", &[subj("huge"), EvalValue::Decimal(Decimal::MAX)]),
-        claim_instance("Item", &[subj("huge"), dec_str("1")]),
+        claim_instance("Cap", &[subj("zero"), dec_str("0")]),
+        claim_instance("Item", &[subj("zero"), dec_str("0")]),
+        claim_instance("Item", &[subj("zero"), dec_str("1")]),
     ]
 }
 
-fn assert_range_error_under_both_orders(program: &Program) {
+fn assert_error_under_both_orders(program: &Program) {
     let inv = &program.invariants[0];
     let forward = mixed_claims();
     let mut backward = mixed_claims();
@@ -53,13 +56,10 @@ fn assert_range_error_under_both_orders(program: &Program) {
     for (label, claims) in [("forward", forward), ("backward", backward)] {
         let state = State::from_claims(claims);
         let verdict = eval_invariant(inv, &state, None, &[]);
-        assert!(
-            matches!(verdict, Err(EvalError::ArithOutOfRange(_))),
-            "{label} order: the range error must dominate the violation, got {verdict:?}"
-        );
         assert_eq!(
-            verdict.unwrap_err().to_string(),
-            EvalError::sum_out_of_decimal_range().to_string()
+            verdict,
+            Err(EvalError::DivisionByZero),
+            "{label} order: the error must dominate the violation"
         );
     }
 }
@@ -71,7 +71,7 @@ fn an_implication_reports_the_error_whichever_binding_comes_first() {
         total_within_cap(),
     ));
     p.validate().expect("valid");
-    assert_range_error_under_both_orders(&p);
+    assert_error_under_both_orders(&p);
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn a_forall_reports_the_error_whichever_binding_comes_first() {
         total_within_cap(),
     ));
     p.validate().expect("valid");
-    assert_range_error_under_both_orders(&p);
+    assert_error_under_both_orders(&p);
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn a_violation_alone_is_still_a_violation() {
         total_within_cap(),
     ));
     let state = State::from_claims(vec![
-        claim_instance("Cap", &[subj("broken"), dec_str("10")]),
+        claim_instance("Cap", &[subj("broken"), dec_str("0.01")]),
         claim_instance("Item", &[subj("broken"), dec_str("20")]),
     ]);
     assert_eq!(

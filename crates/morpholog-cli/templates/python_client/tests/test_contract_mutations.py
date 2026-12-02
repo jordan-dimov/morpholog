@@ -51,6 +51,7 @@ CASES = {
     "rejected_with_witness.json": ("rejected", E.parse_run_outcome),
     "rejected_gate_with_witness.json": ("rejected", E.parse_run_outcome),
     "rejected_gate_with_compared.json": ("rejected", E.parse_run_outcome),
+    "rejected_gate_with_fraction.json": ("rejected", E.parse_run_outcome),
     "rejected_gate_with_compared_branches.json": ("rejected", E.parse_run_outcome),
     "rejected_gate_with_related_parameters.json": ("rejected", E.parse_run_outcome),
     "traced_committed.json": ("traced_envelope", E.TracedEnvelope.from_json),

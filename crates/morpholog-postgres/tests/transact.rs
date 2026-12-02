@@ -448,7 +448,7 @@ predicate Enabled(flag: Subject)
 predicate Terms(x: Subject, q: Decimal)
 
 invariant scaled_is_positive:
-    Enabled(_) and Terms(_, q) implies q * 10 > 0
+    Enabled(_) and Terms(_, q) implies round(q, q - 79228162514264337593543950335 - 1) > 0
 
 transformation hold(x1, q1, x2, q2):
     admit Terms(x1, q1)
@@ -476,11 +476,12 @@ async fn kernel_error(
     };
     match err {
         Err(PgError::Kernel(e)) => e,
-        other => panic!("a product overflows: {other:?}"),
+        other => panic!("a quantum is not positive: {other:?}"),
     }
 }
 
-/// Two products overflow and the kernel names the first it meets, in
+/// Two roundings meet a quantum that is not positive, each a different
+/// one, and the kernel names the first it meets, in
 /// statement order and, across a batch, in act order. The compiled
 /// checks meet the transaction's rows in that order only if each act
 /// hands them its own admissions and every earlier act's. Each case runs

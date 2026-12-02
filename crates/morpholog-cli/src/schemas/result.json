@@ -94,13 +94,37 @@
         { "type": "array", "items": { "$ref": "#/$defs/bare_value" } }
       ]
     },
+    "reported_value": {
+      "description": "A value a refusal or a trace reports: a tagged value, or a number no decimal holds, which a rule can compute and compare but nothing keeps. A fraction is reduced, its denominator at least 2, with the unit of a quantity.",
+      "oneOf": [
+        { "$ref": "#/$defs/tagged_value" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "fraction" },
+            "value": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["numerator", "denominator"],
+              "properties": {
+                "numerator": { "type": "string", "pattern": "^-?[1-9]\\d*$" },
+                "denominator": { "type": "string", "pattern": "^([2-9]|[1-9]\\d+)$" },
+                "unit": { "type": "string" }
+              }
+            }
+          }
+        }
+      ]
+    },
     "witness_binding": {
       "type": "object",
       "additionalProperties": false,
       "required": ["var", "value"],
       "properties": {
         "var": { "type": "string" },
-        "value": { "$ref": "#/$defs/tagged_value" }
+        "value": { "$ref": "#/$defs/reported_value" }
       }
     },
     "claim_instance": {
@@ -249,8 +273,8 @@
       "required": ["op", "left", "right"],
       "properties": {
         "op": { "type": "string" },
-        "left": { "$ref": "#/$defs/tagged_value" },
-        "right": { "$ref": "#/$defs/tagged_value" }
+        "left": { "$ref": "#/$defs/reported_value" },
+        "right": { "$ref": "#/$defs/reported_value" }
       }
     },
     "compared_branches": {
@@ -852,7 +876,7 @@
         "value_of_multiple_matches", "unbound_actor", "unbound_decision_time",
         "pre_state_unavailable", "subject_source_exhausted", "division_by_zero",
         "round_quantum_not_positive", "period_span_not_positive", "period_index_not_whole",
-        "round_out_of_range", "arith_out_of_range", "empty_extremum",
+        "arith_out_of_range", "empty_extremum",
         "unknown_definition", "claim_kind_mismatch", "argument_kind_mismatch",
         "intent_kind_mismatch"
       ]

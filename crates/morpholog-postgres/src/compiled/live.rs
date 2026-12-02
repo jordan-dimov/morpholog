@@ -308,7 +308,10 @@ fn decimal_value(
         return extremum_value(*op, value, body, env, ctx, laterals);
     }
     let start = ctx.pending.len();
-    let operand = value_sql(expr, env, ctx)?;
+    let outside = std::mem::replace(&mut ctx.materialise, true);
+    let operand = value_sql(expr, env, ctx);
+    ctx.materialise = outside;
+    let operand = operand?;
     let Some((amount, _unit)) = operand.dd else {
         return Err(CompileReason::ComparisonShape {
             detail: "a derived value that is not a decimal amount",

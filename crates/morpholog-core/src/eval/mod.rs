@@ -95,15 +95,8 @@ pub enum EvalError {
     /// computed one.
     #[error("period_start_of needs a whole-number index; got {0}")]
     PeriodIndexNotWhole(String),
-    /// A `round(x, quantum)` whose exact answer is not representable: the
-    /// nearest multiple lies outside the decimal range, or the operands'
-    /// scales are too large for an exact remainder. The kernel answers
-    /// exactly or refuses by name; it never approximates or panics.
-    #[error("round out of decimal range: no representable multiple of {quantum} near {value}")]
-    RoundOutOfRange { value: String, quantum: String },
     /// An arithmetic result outside the exact decimal (or time) range.
-    /// Same contract as [`EvalError::RoundOutOfRange`]: exact or refused,
-    /// never approximated, never a panic.
+    /// Exact or refused, never approximated, never a panic.
     ///
     /// Like every `EvalError`, this is a kernel error (`PgError::Kernel`
     /// at the adapter, the error envelope at the CLI), not a business
@@ -177,7 +170,6 @@ impl EvalError {
         "round_quantum_not_positive",
         "period_span_not_positive",
         "period_index_not_whole",
-        "round_out_of_range",
         "arith_out_of_range",
         "empty_extremum",
         "unknown_definition",
@@ -202,7 +194,6 @@ impl EvalError {
             EvalError::RoundQuantumNotPositive(_) => "round_quantum_not_positive",
             EvalError::PeriodSpanNotPositive { .. } => "period_span_not_positive",
             EvalError::PeriodIndexNotWhole(_) => "period_index_not_whole",
-            EvalError::RoundOutOfRange { .. } => "round_out_of_range",
             EvalError::ArithOutOfRange(_) => "arith_out_of_range",
             EvalError::EmptyExtremum { .. } => "empty_extremum",
             EvalError::UnknownDefinition(_) => "unknown_definition",
@@ -210,13 +201,6 @@ impl EvalError {
             EvalError::ArgumentKindMismatch { .. } => "argument_kind_mismatch",
             EvalError::IntentKindMismatch { .. } => "intent_kind_mismatch",
         }
-    }
-
-    /// A sum of decimals whose exact total is not a representable
-    /// decimal. Shared so the interpreter and the compiled checks report
-    /// the same error.
-    pub fn sum_out_of_decimal_range() -> Self {
-        EvalError::ArithOutOfRange("sum of decimals exceeds the exact decimal range".to_string())
     }
 
     /// A sum met a value it cannot add: `first` when it was the sum's
@@ -473,6 +457,12 @@ fn ordered_comparison(
 ) -> Result<Vec<Bindings>, EvalError> {
     let l = eval_value(left, ctx)?;
     let r = eval_value(right, ctx)?;
+    if let Some(ordering) = exact_ordering(&l, &r) {
+        return Ok(verdict(
+            ctx.bindings,
+            apply_cmp(op, ordering?, std::cmp::Ordering::Equal),
+        ));
+    }
     if let Some(e) = ordered_compare_error(domain, &l, &r) {
         return Err(e);
     }
@@ -754,6 +744,9 @@ fn runtime_kind_label(v: &EvalValue) -> String {
         EvalValue::Duration(_) => "duration".to_string(),
         EvalValue::CalendarSpan(_) => "calendar span".to_string(),
         EvalValue::Quantity { unit, .. } => format!("Decimal[{unit}]"),
+        EvalValue::Fraction(n) => n
+            .unit()
+            .map_or_else(|| "decimal".to_string(), |unit| format!("Decimal[{unit}]")),
         EvalValue::Collection(_) => "collection".to_string(),
     }
 }
@@ -1104,7 +1097,8 @@ fn match_args<'a>(
             }
             Term::Literal(Value::Subject(s)) => match v {
                 EvalValue::Subject(id) if id == s => {}
-                EvalValue::Decimal(_)
+                EvalValue::Fraction(_)
+                | EvalValue::Decimal(_)
                 | EvalValue::Subject(_)
                 | EvalValue::Bool(_)
                 | EvalValue::Collection(_)
@@ -1311,10 +1305,10 @@ fn eval_value_computed(e: &ValueExpr, ctx: &EvalContext<'_>) -> Result<EvalValue
         ValueExpr::Arith { op, left, right } => {
             let l = eval_value(left, ctx)?;
             let r = eval_value(right, ctx)?;
+            if is_number(&l) && is_number(&r) {
+                return numeric_arith(*op, &l, &r);
+            }
             match (l, r) {
-                (EvalValue::Decimal(a), EvalValue::Decimal(b)) => {
-                    Ok(EvalValue::Decimal(checked_decimal_op(*op, a, b)?))
-                }
                 // Time arithmetic: an instant plus or minus a span is an
                 // instant; two instants subtract to a span; spans add,
                 // subtract, and divide. Everything else is a type error.
@@ -1383,74 +1377,23 @@ fn eval_value_computed(e: &ValueExpr, ctx: &EvalContext<'_>) -> Result<EvalValue
                             EvalError::ArithOutOfRange(format!("duration {op} duration"))
                         })
                     }
-                    // The ratio of two spans is a plain decimal (132h/24h
-                    // = 5.5). Terminating ratios are exact; a repeating
-                    // one carries Decimal's 28 digits, and any rounding
-                    // is the rule's job.
+                    // The ratio of two spans is a plain number (132h/24h
+                    // = 5.5), exact: a repeating one must be rounded to
+                    // be kept.
                     ArithOp::Div => {
                         let divisor = duration_nanos_decimal(b);
                         if divisor == Decimal::ZERO {
                             return Err(EvalError::DivisionByZero);
                         }
-                        Ok(EvalValue::Decimal(checked_decimal_op(
+                        numeric_arith(
                             ArithOp::Div,
-                            duration_nanos_decimal(a),
-                            divisor,
-                        )?))
+                            &EvalValue::Decimal(duration_nanos_decimal(a)),
+                            &EvalValue::Decimal(divisor),
+                        )
                     }
                     ArithOp::Mul | ArithOp::Mod => Err(EvalError::TypeMismatch(format!(
                         "{op} is not defined for durations"
                     ))),
-                },
-                // Units: amounts combine only under the same unit; a bare
-                // decimal scales a quantity; two same-unit quantities
-                // divide to a bare decimal. No arithmetic makes a new
-                // unit.
-                (
-                    EvalValue::Quantity { amount: a, unit: u },
-                    EvalValue::Quantity { amount: b, unit: v },
-                ) => {
-                    if u != v {
-                        return Err(EvalError::TypeMismatch(format!(
-                            "no arithmetic rule for Decimal[{u}] {op} Decimal[{v}]: \
-                             quantity arithmetic requires the same unit"
-                        )));
-                    }
-                    match op {
-                        ArithOp::Add | ArithOp::Sub => Ok(EvalValue::Quantity {
-                            amount: checked_decimal_op(*op, a, b)?,
-                            unit: u,
-                        }),
-                        ArithOp::Div => Ok(EvalValue::Decimal(checked_decimal_op(*op, a, b)?)),
-                        ArithOp::Mul | ArithOp::Mod => Err(EvalError::TypeMismatch(format!(
-                            "{op} is not defined for Decimal[{u}] and Decimal[{u}]: \
-                             two amounts of one unit multiply into no meaningful unit"
-                        ))),
-                    }
-                }
-                (EvalValue::Quantity { amount: a, unit }, EvalValue::Decimal(b)) => match op {
-                    ArithOp::Mul | ArithOp::Div => Ok(EvalValue::Quantity {
-                        amount: checked_decimal_op(*op, a, b)?,
-                        unit,
-                    }),
-                    ArithOp::Add | ArithOp::Sub | ArithOp::Mod => {
-                        Err(EvalError::TypeMismatch(format!(
-                            "{op} is not defined for Decimal[{unit}] and a bare decimal \
-                         (only Mul/Div: a bare decimal scales a quantity)"
-                        )))
-                    }
-                },
-                (EvalValue::Decimal(a), EvalValue::Quantity { amount: b, unit }) => match op {
-                    ArithOp::Mul => Ok(EvalValue::Quantity {
-                        amount: checked_decimal_op(*op, a, b)?,
-                        unit,
-                    }),
-                    ArithOp::Add | ArithOp::Sub | ArithOp::Div | ArithOp::Mod => {
-                        Err(EvalError::TypeMismatch(format!(
-                            "{op} is not defined for a bare decimal and Decimal[{unit}] \
-                         (only Mul: a bare decimal scales a quantity)"
-                        )))
-                    }
                 },
                 (l, r) => Err(EvalError::TypeMismatch(format!(
                     "no arithmetic rule for {} {op} {}",
@@ -1496,52 +1439,74 @@ fn eval_value_computed(e: &ValueExpr, ctx: &EvalContext<'_>) -> Result<EvalValue
             // error. An empty sum is `seed`, the typed zero of the
             // declared kind (`0 t`, `PT0S`).
             //
-            // The accumulators are wider than the values, so only the
-            // final total can overflow. Otherwise [MAX, 1, -MAX] could
-            // pass in one match order and fail in another.
+            // Numbers add exactly, over the common denominator of their
+            // terms (`ExactSum`), so the total and whether it is past the
+            // budget depend on the set of matches, not their order.
             enum SumTotal {
                 Empty,
-                Decimal(BigSum),
                 Duration(i128),
-                Quantity(BigSum, crate::ir::Unit),
+                Number(crate::numeric::ExactSum, Option<crate::ir::Unit>),
             }
             let matches = find_matches(body, ctx)?;
             let mut total = SumTotal::Empty;
             for m in matches {
                 let next = eval_value(value, &ctx.with_bindings(&m))?;
-                total = match (total, next) {
-                    (SumTotal::Empty, EvalValue::Decimal(d)) => SumTotal::Decimal(BigSum::new(d)),
-                    (SumTotal::Empty, EvalValue::Duration(d)) => SumTotal::Duration(d.as_nanos()),
-                    (SumTotal::Empty, EvalValue::Quantity { amount, unit }) => {
-                        SumTotal::Quantity(BigSum::new(amount), unit)
-                    }
-                    (SumTotal::Decimal(mut t), EvalValue::Decimal(d)) => {
-                        t.add(d);
-                        SumTotal::Decimal(t)
+                match (&mut total, &next) {
+                    (SumTotal::Empty, EvalValue::Duration(d)) => {
+                        total = SumTotal::Duration(d.as_nanos());
                     }
                     (SumTotal::Duration(t), EvalValue::Duration(d)) => {
                         // Cannot overflow: each value is within
                         // +-9.3e27ns, so passing i128 needs more claims
                         // than memory can hold.
-                        SumTotal::Duration(t + d.as_nanos())
+                        *t += d.as_nanos();
                     }
-                    (SumTotal::Quantity(mut t, u), EvalValue::Quantity { amount, unit }) => {
+                    (SumTotal::Empty, _) => {
+                        let mut acc = crate::numeric::ExactSum::default();
+                        let unit = match &next {
+                            EvalValue::Decimal(d) => {
+                                acc.add_decimal(*d);
+                                None
+                            }
+                            EvalValue::Quantity { amount, unit } => {
+                                acc.add_decimal(*amount);
+                                Some(unit.clone())
+                            }
+                            EvalValue::Fraction(n) => {
+                                acc.add(n.value());
+                                n.unit().cloned()
+                            }
+                            other @ (EvalValue::Subject(_)
+                            | EvalValue::Bool(_)
+                            | EvalValue::Collection(_)
+                            | EvalValue::Date(_)
+                            | EvalValue::Timestamp(_)
+                            | EvalValue::Duration(_)
+                            | EvalValue::CalendarSpan(_)) => {
+                                return Err(EvalError::sum_cannot_take(true, other));
+                            }
+                        };
+                        total = SumTotal::Number(acc, unit);
+                    }
+                    (SumTotal::Number(acc, None), EvalValue::Decimal(d)) => acc.add_decimal(*d),
+                    (SumTotal::Number(acc, Some(u)), EvalValue::Quantity { amount, unit }) => {
                         if u != unit {
                             return Err(EvalError::TypeMismatch(format!(
                                 "Sum cannot mix Decimal[{u}] and Decimal[{unit}] values"
                             )));
                         }
-                        t.add(amount);
-                        SumTotal::Quantity(t, u)
+                        acc.add_decimal(*amount);
                     }
-                    (
-                        SumTotal::Decimal(_) | SumTotal::Duration(_) | SumTotal::Quantity(..),
-                        other,
-                    ) => return Err(EvalError::sum_cannot_take(false, &other)),
-                    (SumTotal::Empty, other) => {
-                        return Err(EvalError::sum_cannot_take(true, &other));
+                    (SumTotal::Number(acc, u), EvalValue::Fraction(n)) => {
+                        if u.as_ref() != n.unit() {
+                            return Err(EvalError::TypeMismatch(
+                                "Sum cannot mix values of different units".to_string(),
+                            ));
+                        }
+                        acc.add(n.value());
                     }
-                };
+                    (_, other) => return Err(EvalError::sum_cannot_take(false, other)),
+                }
             }
             Ok(match total {
                 SumTotal::Empty => match seed {
@@ -1552,23 +1517,16 @@ fn eval_value_computed(e: &ValueExpr, ctx: &EvalContext<'_>) -> Result<EvalValue
                         unit: unit.clone(),
                     },
                 },
-                SumTotal::Decimal(t) => EvalValue::Decimal(
-                    t.into_decimal()
-                        .ok_or_else(EvalError::sum_out_of_decimal_range)?,
-                ),
+                SumTotal::Number(acc, unit) => match (acc.into_decimal(), unit) {
+                    (Ok(d), None) => EvalValue::Decimal(d),
+                    (Ok(amount), Some(unit)) => EvalValue::Quantity { amount, unit },
+                    (Err(acc), unit) => EvalValue::exact(acc.finish().map_err(exact_error)?, unit),
+                },
                 SumTotal::Duration(t) => {
                     EvalValue::Duration(nanos_to_duration(t).ok_or_else(|| {
                         EvalError::ArithOutOfRange("sum of durations out of range".to_string())
                     })?)
                 }
-                SumTotal::Quantity(t, unit) => EvalValue::Quantity {
-                    amount: t.into_decimal().ok_or_else(|| {
-                        EvalError::ArithOutOfRange(format!(
-                            "sum of Decimal[{unit}] values exceeds the exact decimal range"
-                        ))
-                    })?,
-                    unit,
-                },
             })
         }
         ValueExpr::ValueOf {
@@ -1656,6 +1614,16 @@ pub(crate) fn eval_builtin(builtin: Builtin, args: &[EvalValue]) -> Result<EvalV
                 unit: unit.clone(),
             }),
             EvalValue::Duration(d) => Ok(EvalValue::Duration(d.abs())),
+            EvalValue::Fraction(n) => {
+                let (value, unit) = (n.value(), n.unit());
+                let zero = crate::numeric::Fraction::from_decimal(Decimal::ZERO);
+                let magnitude = if value.cmp_exact(&zero).is_lt() {
+                    zero.sub(value).map_err(exact_error)?
+                } else {
+                    value.clone()
+                };
+                Ok(EvalValue::exact(magnitude, unit.cloned()))
+            }
             other @ (EvalValue::Subject(_)
             | EvalValue::Bool(_)
             | EvalValue::Collection(_)
@@ -1667,17 +1635,34 @@ pub(crate) fn eval_builtin(builtin: Builtin, args: &[EvalValue]) -> Result<EvalV
             ))),
         },
         Builtin::Round => match (&args[0], &args[1]) {
-            (EvalValue::Decimal(v), EvalValue::Decimal(q)) => {
-                if *q <= Decimal::ZERO {
-                    return Err(EvalError::RoundQuantumNotPositive(q.to_string()));
-                }
-                round_decimal(*v, *q).map(EvalValue::Decimal)
+            (EvalValue::Decimal(v), EvalValue::Decimal(q))
+                if *q > Decimal::ZERO
+                    && let Some(fast) = round_fast(*v, *q, v.scale().max(q.scale())) =>
+            {
+                Ok(EvalValue::Decimal(fast))
             }
-            (v, q) => Err(EvalError::TypeMismatch(format!(
-                "round is defined on decimals (value and quantum), not {} and {}",
-                runtime_kind_label(v),
-                runtime_kind_label(q)
-            ))),
+            (EvalValue::Decimal(_), EvalValue::Decimal(q)) if *q <= Decimal::ZERO => {
+                Err(EvalError::RoundQuantumNotPositive(q.to_string()))
+            }
+            // The nearest multiple of the quantum, exactly: a decimal or
+            // not, as any other result. A quantity rounds by a quantum of
+            // its own unit.
+            (v, q) => match (v.as_exact(), q.as_exact()) {
+                (Some((value, unit)), Some((quantum, quantum_unit))) if unit == quantum_unit => {
+                    let zero = crate::numeric::Fraction::from_decimal(Decimal::ZERO);
+                    if quantum.cmp_exact(&zero).is_le() {
+                        return Err(EvalError::RoundQuantumNotPositive(render_eval_value(q)));
+                    }
+                    let rounded = value.round_to(&quantum).map_err(exact_error)?;
+                    Ok(EvalValue::exact(rounded, unit.cloned()))
+                }
+                _ => Err(EvalError::TypeMismatch(format!(
+                    "round is defined on a decimal or a quantity, with a quantum of the \
+                     same kind and unit, not {} and {}",
+                    runtime_kind_label(v),
+                    runtime_kind_label(q)
+                ))),
+            },
         },
         Builtin::PeriodIndex => {
             let EvalValue::Date(anchor) = &args[0] else {
@@ -1755,50 +1740,6 @@ pub(crate) fn eval_builtin(builtin: Builtin, args: &[EvalValue]) -> Result<EvalV
     }
 }
 
-/// Exact running total of decimals: a big-integer count of units at the
-/// largest scale seen. Adding never overflows, so only the final total
-/// decides whether the sum fits, whatever the order.
-#[derive(Clone)]
-struct BigSum {
-    units: num_bigint::BigInt,
-    scale: u32,
-}
-
-impl BigSum {
-    fn new(d: Decimal) -> Self {
-        Self {
-            units: num_bigint::BigInt::from(d.mantissa()),
-            scale: d.scale(),
-        }
-    }
-
-    fn add(&mut self, d: Decimal) {
-        let scale = d.scale();
-        if scale > self.scale {
-            self.units *= num_bigint::BigInt::from(10u32).pow(scale - self.scale);
-            self.scale = scale;
-        }
-        let mut mantissa = num_bigint::BigInt::from(d.mantissa());
-        if self.scale > scale {
-            mantissa *= num_bigint::BigInt::from(10u32).pow(self.scale - scale);
-        }
-        self.units += mantissa;
-    }
-
-    /// Back to an exact decimal. Trailing zeros are stripped first, so a
-    /// total fails only if its normalised form does not fit.
-    fn into_decimal(mut self) -> Option<Decimal> {
-        let ten = num_bigint::BigInt::from(10);
-        let zero = num_bigint::BigInt::from(0);
-        while self.scale > 0 && (&self.units % &ten) == zero {
-            self.units /= &ten;
-            self.scale -= 1;
-        }
-        let mantissa: i128 = self.units.try_into().ok()?;
-        Decimal::try_from_i128_with_scale(mantissa, self.scale).ok()
-    }
-}
-
 /// An exact i128 nanosecond total back to a span; `None` when it does
 /// not fit a signed duration. Floor division can put a total at the
 /// negative extreme one second below `i64::MIN`; carrying the remainder
@@ -1821,6 +1762,14 @@ fn nanos_to_duration(total: i128) -> Option<jiff::SignedDuration> {
 /// [`ValueExpr::Extremum`].
 fn extremum_of(builtin: Builtin, a: &EvalValue, b: &EvalValue) -> Result<EvalValue, EvalError> {
     let take_min = builtin == Builtin::Min;
+    // A fraction against a number of the same unit: the exact order picks.
+    if let Some(ordering) = exact_ordering(a, b) {
+        let a_first = match ordering? {
+            std::cmp::Ordering::Greater => !take_min,
+            std::cmp::Ordering::Less | std::cmp::Ordering::Equal => take_min,
+        };
+        return Ok(if a_first { a.clone() } else { b.clone() });
+    }
     match (a, b) {
         (EvalValue::Decimal(x), EvalValue::Decimal(y)) => Ok(EvalValue::Decimal(if take_min {
             *x.min(y)
@@ -1866,69 +1815,134 @@ fn extremum_of(builtin: Builtin, a: &EvalValue, b: &EvalValue) -> Result<EvalVal
     }
 }
 
-/// All raw decimal arithmetic goes through here. `+`, `-` and `*` are
-/// exact or refused: the result is the mathematical one when a decimal
-/// can hold it, and an error otherwise, never a rounded figure. `/`
-/// rounds by its own rule (28 digits, half to even), since most
-/// quotients have no exact decimal. `%` is exact: rust_decimal's own
-/// remainder can be wrong for a wide divisor at a much larger scale, so
-/// it is kept only where it equals the exact one. The plain rust_decimal
-/// operators panic on overflow, so every call is checked; a zero divisor
-/// gets its own error.
-fn checked_decimal_op(op: ArithOp, a: Decimal, b: Decimal) -> Result<Decimal, EvalError> {
-    let out_of_range =
-        || EvalError::ArithOutOfRange(format!("{a} {op} {b} exceeds the exact decimal range"));
-    let result = match op {
-        ArithOp::Add | ArithOp::Sub | ArithOp::Mul => {
-            if let Some(r) = exact_fast(op, a, b) {
-                return Ok(r);
-            }
-            let exact = Exact::op(op, a, b);
-            let fitted = match op {
-                ArithOp::Add => a.checked_add(b),
-                ArithOp::Sub => a.checked_sub(b),
-                ArithOp::Mul | ArithOp::Div | ArithOp::Mod => a.checked_mul(b),
-            };
-            // rust_decimal's own result where it is the exact one, so a
-            // value that fits keeps the digits it has today.
-            match fitted {
-                Some(r) if exact.equals(r) => Some(r),
-                _ => exact.fit(),
-            }
-        }
-        ArithOp::Div => {
-            if b == Decimal::ZERO {
-                return Err(EvalError::DivisionByZero);
-            }
-            a.checked_div(b)
-        }
-        ArithOp::Mod => {
-            if b == Decimal::ZERO {
-                return Err(EvalError::DivisionByZero);
-            }
-            // rust_decimal's own result where it is the exact one, so a
-            // remainder keeps the digits it has today.
-            match (a.checked_rem(b), exact_rem(a, b)) {
-                (Some(r), Some(exact)) if r == exact => Some(r),
-                (_, exact) => exact,
-            }
-        }
-    };
-    result.ok_or_else(out_of_range)
+/// An exact path's refusal, as the kernel reports it.
+fn exact_error(e: crate::numeric::ExactError) -> EvalError {
+    match e {
+        crate::numeric::ExactError::DivisionByZero => EvalError::DivisionByZero,
+        crate::numeric::ExactError::OverBudget => EvalError::ArithOutOfRange(format!(
+            "an exact value past {} bits",
+            crate::numeric::BUDGET_BITS
+        )),
+        crate::numeric::ExactError::SumOverBudget => EvalError::ArithOutOfRange(format!(
+            "a sum whose terms' common denominator passes {} bits",
+            crate::numeric::BUDGET_BITS
+        )),
+    }
 }
 
-/// `a % b` computed exactly, `b` not zero: both counted in units at the
-/// larger scale, the integer remainder taken, with the dividend's sign.
-/// It always fits a decimal at that scale: its magnitude is below both
-/// counts', and the operand already at that scale counts in its own
-/// mantissa.
-fn exact_rem(a: Decimal, b: Decimal) -> Option<Decimal> {
-    let scale = a.scale().max(b.scale());
-    let units = match (units_at(a, scale), units_at(b, scale)) {
-        (Some(x), Some(y)) => x % y,
-        _ => i128::try_from(Exact::at_scale(a, scale) % Exact::at_scale(b, scale)).ok()?,
+fn is_number(v: &EvalValue) -> bool {
+    matches!(
+        v,
+        EvalValue::Decimal(_) | EvalValue::Quantity { .. } | EvalValue::Fraction(_)
+    )
+}
+
+/// The order of two numbers where either is a fraction, under one unit.
+/// `None` where neither is: the decimal comparisons decide those.
+fn exact_ordering(a: &EvalValue, b: &EvalValue) -> Option<Result<std::cmp::Ordering, EvalError>> {
+    if !matches!(a, EvalValue::Fraction(_)) && !matches!(b, EvalValue::Fraction(_)) {
+        return None;
+    }
+    let ((x, u), (y, v)) = (a.as_exact()?, b.as_exact()?);
+    Some(if u == v {
+        Ok(x.cmp_exact(&y))
+    } else {
+        Err(EvalError::TypeMismatch(format!(
+            "cannot compare {} with {}: comparison requires the same unit",
+            runtime_kind_label(a),
+            runtime_kind_label(b)
+        )))
+    })
+}
+
+/// Arithmetic on numbers: decimals, quantities and fractions, by one rule.
+/// Units combine as before; the value is exact, a decimal wherever one
+/// holds it, and refused only past the exact budget.
+fn numeric_arith(op: ArithOp, l: &EvalValue, r: &EvalValue) -> Result<EvalValue, EvalError> {
+    let unit_of = |v: &EvalValue| match v {
+        EvalValue::Quantity { unit, .. } => Some(unit.clone()),
+        EvalValue::Fraction(n) => n.unit().cloned(),
+        EvalValue::Decimal(_)
+        | EvalValue::Subject(_)
+        | EvalValue::Bool(_)
+        | EvalValue::Collection(_)
+        | EvalValue::Date(_)
+        | EvalValue::Timestamp(_)
+        | EvalValue::Duration(_)
+        | EvalValue::CalendarSpan(_) => None,
     };
-    Decimal::try_from_i128_with_scale(units, scale).ok()
+    let (ul, ur) = (unit_of(l), unit_of(r));
+    let unit = match (&ul, &ur, op) {
+        (None, None, _) => None,
+        (Some(u), Some(v), _) if u != v => {
+            return Err(EvalError::TypeMismatch(format!(
+                "no arithmetic rule for Decimal[{u}] {op} Decimal[{v}]: \
+                 quantity arithmetic requires the same unit"
+            )));
+        }
+        (Some(u), Some(_), ArithOp::Add | ArithOp::Sub) => Some(u.clone()),
+        (Some(_), Some(_), ArithOp::Div) => None,
+        (Some(u), None, ArithOp::Mul | ArithOp::Div) | (None, Some(u), ArithOp::Mul) => {
+            Some(u.clone())
+        }
+        _ => {
+            return Err(EvalError::TypeMismatch(format!(
+                "no arithmetic rule for {} {op} {}",
+                runtime_kind_label(l),
+                runtime_kind_label(r)
+            )));
+        }
+    };
+    // The decimal fast path: today's digits wherever the exact result is
+    // a decimal as it stands.
+    let amount = |v: &EvalValue| match v {
+        EvalValue::Decimal(d) | EvalValue::Quantity { amount: d, .. } => Some(*d),
+        EvalValue::Subject(_)
+        | EvalValue::Bool(_)
+        | EvalValue::Collection(_)
+        | EvalValue::Date(_)
+        | EvalValue::Timestamp(_)
+        | EvalValue::Duration(_)
+        | EvalValue::CalendarSpan(_)
+        | EvalValue::Fraction(_) => None,
+    };
+    if let (Some(a), Some(b)) = (amount(l), amount(r)) {
+        let fast = match op {
+            ArithOp::Div => {
+                if b == Decimal::ZERO {
+                    return Err(EvalError::DivisionByZero);
+                }
+                a.checked_div(b).filter(|q| {
+                    crate::numeric::Fraction::from_decimal(*q)
+                        .mul(&crate::numeric::Fraction::from_decimal(b))
+                        .is_ok_and(|p| p == crate::numeric::Fraction::from_decimal(a))
+                })
+            }
+            ArithOp::Add | ArithOp::Sub | ArithOp::Mul | ArithOp::Mod => decimal_fast(op, a, b),
+        };
+        if let Some(d) = fast {
+            return Ok(match unit {
+                Some(unit) => EvalValue::Quantity { amount: d, unit },
+                None => EvalValue::Decimal(d),
+            });
+        }
+    }
+    let (Some((x, _)), Some((y, _))) = (l.as_exact(), r.as_exact()) else {
+        return Err(EvalError::TypeMismatch(format!(
+            "no arithmetic rule for {} {op} {}",
+            runtime_kind_label(l),
+            runtime_kind_label(r)
+        )));
+    };
+    let exact = match op {
+        ArithOp::Add => x.add(&y),
+        ArithOp::Sub => x.sub(&y),
+        ArithOp::Mul => x.mul(&y),
+        ArithOp::Div => x.div(&y),
+        ArithOp::Mod => x.rem(&y),
+    }
+    .map_err(exact_error)?;
+    Ok(EvalValue::exact(exact, unit))
 }
 
 const MANTISSA_LIMIT: i128 = 1 << 96;
@@ -1945,90 +1959,69 @@ fn units_at(d: Decimal, scale: u32) -> Option<i128> {
         .checked_mul(10i128.checked_pow(scale - d.scale())?)
 }
 
-/// The common case without a big integer: the exact result computed in
-/// an i128. `Some` only where that result is a decimal as it stands;
-/// rust_decimal's result is then that value, and is kept for its digits.
-fn exact_fast(op: ArithOp, a: Decimal, b: Decimal) -> Option<Decimal> {
-    let (m, scale, fitted) = match op {
-        ArithOp::Add | ArithOp::Sub => {
+/// `a op b` for `+`, `-`, `*` and `%` where a decimal holds the exact
+/// result as it stands, with the digits ordinary decimal arithmetic gives:
+/// rust_decimal's own result wherever it is the exact value (its
+/// remainders are sometimes wrong, and past 28 places it rounds, so it is
+/// checked). `None` leaves it to the exact path, which also names a zero
+/// divisor.
+fn decimal_fast(op: ArithOp, a: Decimal, b: Decimal) -> Option<Decimal> {
+    let ordinary = match op {
+        ArithOp::Add => a.checked_add(b),
+        ArithOp::Sub => a.checked_sub(b),
+        ArithOp::Mul => a.checked_mul(b),
+        ArithOp::Mod => a.checked_rem(b),
+        ArithOp::Div => return None,
+    };
+    if let Some(exact) = exact_in_i128(op, a, b) {
+        return Some(ordinary.filter(|r| *r == exact).unwrap_or(exact));
+    }
+    // Past an i128 at the operands' scale, rust_decimal may still hold
+    // the exact value at a smaller one.
+    let r = ordinary?;
+    let (x, y) = (
+        crate::numeric::Fraction::from_decimal(a),
+        crate::numeric::Fraction::from_decimal(b),
+    );
+    let want = match op {
+        ArithOp::Add => x.add(&y),
+        ArithOp::Sub => x.sub(&y),
+        ArithOp::Mul => x.mul(&y),
+        ArithOp::Mod | ArithOp::Div => x.rem(&y),
+    }
+    .ok()?;
+    (crate::numeric::Fraction::from_decimal(r) == want).then_some(r)
+}
+
+/// The exact result at the operands' scale, where an i128 holds every
+/// step and a decimal holds the result.
+fn exact_in_i128(op: ArithOp, a: Decimal, b: Decimal) -> Option<Decimal> {
+    let (m, scale) = match op {
+        ArithOp::Add | ArithOp::Sub | ArithOp::Mod => {
             let scale = a.scale().max(b.scale());
             let (x, y) = (units_at(a, scale)?, units_at(b, scale)?);
-            if op == ArithOp::Add {
-                (x.checked_add(y)?, scale, a.checked_add(b))
-            } else {
-                (x.checked_sub(y)?, scale, a.checked_sub(b))
-            }
+            let m = match op {
+                ArithOp::Add => x.checked_add(y)?,
+                ArithOp::Sub => x.checked_sub(y)?,
+                ArithOp::Mod | ArithOp::Mul | ArithOp::Div => x.checked_rem(y)?,
+            };
+            (m, scale)
         }
         ArithOp::Mul => (
             a.mantissa().checked_mul(b.mantissa())?,
             a.scale() + b.scale(),
-            a.checked_mul(b),
         ),
-        ArithOp::Div | ArithOp::Mod => return None,
+        ArithOp::Div => return None,
     };
-    if scale <= 28 && fits_mantissa(m) {
-        fitted.or_else(|| Decimal::try_from_i128_with_scale(m, scale).ok())
-    } else {
-        None
+    if scale > 28 || !fits_mantissa(m) {
+        return None;
     }
+    Decimal::try_from_i128_with_scale(m, scale).ok()
 }
 
-/// An exact decimal: a big-integer count of units at a scale. The
-/// mathematical result of an operation, before asking whether a decimal
-/// can hold it.
-struct Exact {
-    units: num_bigint::BigInt,
-    scale: u32,
-}
-
-impl Exact {
-    fn at_scale(d: Decimal, scale: u32) -> num_bigint::BigInt {
-        num_bigint::BigInt::from(d.mantissa())
-            * num_bigint::BigInt::from(10u32).pow(scale - d.scale())
-    }
-
-    fn op(op: ArithOp, a: Decimal, b: Decimal) -> Self {
-        match op {
-            ArithOp::Add | ArithOp::Sub => {
-                let scale = a.scale().max(b.scale());
-                let (x, y) = (Self::at_scale(a, scale), Self::at_scale(b, scale));
-                let units = if op == ArithOp::Add { x + y } else { x - y };
-                Self { units, scale }
-            }
-            ArithOp::Mul | ArithOp::Div | ArithOp::Mod => Self {
-                units: num_bigint::BigInt::from(a.mantissa())
-                    * num_bigint::BigInt::from(b.mantissa()),
-                scale: a.scale() + b.scale(),
-            },
-        }
-    }
-
-    fn equals(&self, d: Decimal) -> bool {
-        let scale = self.scale.max(d.scale());
-        let ten = num_bigint::BigInt::from(10u32);
-        &self.units * ten.pow(scale - self.scale) == Self::at_scale(d, scale)
-    }
-
-    /// The decimal holding this value, if one does: trailing zeros are
-    /// dropped first, so only the significant digits must fit.
-    fn fit(mut self) -> Option<Decimal> {
-        let ten = num_bigint::BigInt::from(10);
-        let zero = num_bigint::BigInt::from(0);
-        while self.scale > 0 && (&self.units % &ten) == zero {
-            self.units /= &ten;
-            self.scale -= 1;
-        }
-        if self.scale > 28 {
-            return None;
-        }
-        let mantissa: i128 = self.units.try_into().ok()?;
-        Decimal::try_from_i128_with_scale(mantissa, self.scale).ok()
-    }
-}
-
-/// [`round_decimal`] in an i128, for the common case: `Some` only where
-/// every step fits and the selected multiple is a decimal as it stands.
-/// Anything else is left to the exact path, which decides.
+/// `round` in an i128, for the common case: `Some` only where every step
+/// fits and the selected multiple is a decimal as it stands. Anything
+/// else is left to the exact path.
 fn round_fast(v: Decimal, q: Decimal, scale: u32) -> Option<Decimal> {
     let (units_v, units_q) = (units_at(v, scale)?, units_at(q, scale)?);
     let rem = units_v % units_q;
@@ -2054,42 +2047,6 @@ fn round_fast(v: Decimal, q: Decimal, scale: u32) -> Option<Decimal> {
     } else {
         None
     }
-}
-
-/// The multiple of `quantum` nearest to `v`, halves away from zero,
-/// computed exactly. Fails only when that multiple itself is not a
-/// decimal: an unchosen candidate or the doubled remainder the choice
-/// compares may lie outside the range without harm.
-fn round_decimal(v: Decimal, q: Decimal) -> Result<Decimal, EvalError> {
-    let out_of_range = || EvalError::RoundOutOfRange {
-        value: v.to_string(),
-        quantum: q.to_string(),
-    };
-    let scale = v.scale().max(q.scale());
-    if let Some(fast) = round_fast(v, q, scale) {
-        return Ok(fast);
-    }
-    let (big_v, big_q) = (Exact::at_scale(v, scale), Exact::at_scale(q, scale));
-    let rem = &big_v % &big_q;
-    if rem == num_bigint::BigInt::from(0) {
-        return Ok(v.normalize());
-    }
-    let toward_zero = &big_v - &rem;
-    let away = if v.is_sign_negative() {
-        &toward_zero - &big_q
-    } else {
-        &toward_zero + &big_q
-    };
-    let doubled = rem.magnitude() * 2u32;
-    let units = if doubled >= *big_q.magnitude() {
-        away
-    } else {
-        toward_zero
-    };
-    Exact { units, scale }
-        .fit()
-        .map(|d| d.normalize())
-        .ok_or_else(out_of_range)
 }
 
 pub(crate) fn resolve_term(
@@ -2509,6 +2466,10 @@ pub(crate) fn render_eval_value(v: &EvalValue) -> String {
         EvalValue::Duration(d) => d.to_string(),
         EvalValue::CalendarSpan(s) => s.to_string(),
         EvalValue::Quantity { amount, unit } => format!("{amount} {unit}"),
+        EvalValue::Fraction(n) => match n.unit() {
+            None => n.value().to_string(),
+            Some(unit) => format!("{} {unit}", n.value()),
+        },
         EvalValue::Collection(items) => {
             let inner: Vec<String> = items.iter().map(render_eval_value).collect();
             format!("[{}]", inner.join(", "))
@@ -2527,7 +2488,8 @@ fn ensure_ordered(value: &EvalValue, op: crate::ir::ExtremumOp) -> Result<(), Ev
         | EvalValue::Date(_)
         | EvalValue::Timestamp(_)
         | EvalValue::Duration(_)
-        | EvalValue::Quantity { .. } => Ok(()),
+        | EvalValue::Quantity { .. }
+        | EvalValue::Fraction(_) => Ok(()),
         other @ (EvalValue::Subject(_)
         | EvalValue::Bool(_)
         | EvalValue::Collection(_)
@@ -2546,6 +2508,13 @@ fn compare_ordered(
     op: crate::ir::ExtremumOp,
 ) -> Result<bool, EvalError> {
     use std::cmp::Ordering;
+    if let Some(ordering) = exact_ordering(current, candidate) {
+        let ordering = ordering?;
+        return Ok(match op {
+            crate::ir::ExtremumOp::Max => ordering == Ordering::Less,
+            crate::ir::ExtremumOp::Min => ordering == Ordering::Greater,
+        });
+    }
     let ordering = match (current, candidate) {
         (EvalValue::Decimal(a), EvalValue::Decimal(b)) => a.cmp(b),
         (EvalValue::Date(a), EvalValue::Date(b)) => a.cmp(b),

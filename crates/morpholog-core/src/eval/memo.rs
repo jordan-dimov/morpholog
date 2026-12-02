@@ -240,7 +240,8 @@ fn exact(value: &EvalValue) -> Exact {
         | EvalValue::Date(_)
         | EvalValue::Timestamp(_)
         | EvalValue::Duration(_)
-        | EvalValue::CalendarSpan(_)) => Exact::Other(other.clone()),
+        | EvalValue::CalendarSpan(_)
+        | EvalValue::Fraction(_)) => Exact::Other(other.clone()),
     }
 }
 

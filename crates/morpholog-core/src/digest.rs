@@ -32,6 +32,12 @@ pub fn value_key_v1(value: &EvalValue) -> Result<Json, String> {
                     .collect::<Result<Vec<_>, _>>()?,
             ),
         ]),
+        EvalValue::Fraction(n) => {
+            return Err(format!(
+                "{} is not a decimal, so it has no stored form: round it first",
+                n.value()
+            ));
+        }
         other @ (EvalValue::Subject(_)
         | EvalValue::Bool(_)
         | EvalValue::Date(_)

@@ -1998,6 +1998,19 @@ impl CheckCtx<'_> {
                 }
                 InferredKind::UnknownOrAny => InferredKind::UnknownOrAny,
             },
+            Builtin::Round
+                if matches!(
+                    self.infer_value(&args[0], scope),
+                    InferredKind::Known(PredicateArgKind::Quantity(_))
+                ) =>
+            {
+                // A quantity rounds by a quantum of its own unit.
+                let InferredKind::Known(kind) = self.infer_value(&args[0], scope) else {
+                    unreachable!("the guard matched a known quantity")
+                };
+                self.check_operand_kind(&args[1], kind.clone(), "round", scope);
+                InferredKind::Known(kind)
+            }
             Builtin::Round => {
                 // Refines a bare variable to Decimal, accepts Any, and
                 // reports other kinds as OperandKindMismatch.

@@ -31,7 +31,7 @@ use crate::fold::{Node, walk_prop};
 use crate::ir::{CompareOp, OrderedDomain, Prop, Subject, SumSeed, Term, Value, ValueExpr, Var};
 use crate::state::{Bindings, EvalValue};
 
-use super::{BigSum, EvalContext, EvalError, eval_value, find_matches};
+use super::{EvalContext, EvalError, eval_value, find_matches};
 
 /// A recognised `sum(target | source and order)`.
 pub(super) struct Shape {
@@ -73,7 +73,7 @@ pub(super) enum Group {
         /// the rows the sum counts for a probe are a prefix.
         keys: Vec<[Decimal; 2]>,
         /// `totals[i]` sums the first `i + 1` rows.
-        totals: Vec<BigSum>,
+        totals: Vec<crate::numeric::ExactSum>,
     },
     /// A row the fast path cannot vouch for: a key or target that is not
     /// a decimal, or a source that raised. The direct path answers.
@@ -561,16 +561,10 @@ impl Shape {
             keyed.push((keys, t));
         }
         keyed.sort_by_key(|row| row.0);
-        let mut totals: Vec<BigSum> = Vec::with_capacity(keyed.len());
+        let mut totals: Vec<crate::numeric::ExactSum> = Vec::with_capacity(keyed.len());
         for (_, t) in &keyed {
-            let next = match totals.last() {
-                Some(prev) => {
-                    let mut next = prev.clone();
-                    next.add(*t);
-                    next
-                }
-                None => BigSum::new(*t),
-            };
+            let mut next = totals.last().cloned().unwrap_or_default();
+            next.add_decimal(*t);
             totals.push(next);
         }
         Group::Sorted {
@@ -592,9 +586,9 @@ impl Shape {
             0 => Ok(EvalValue::Decimal(Decimal::ZERO)),
             n => totals[n - 1]
                 .clone()
-                .into_decimal()
-                .map(EvalValue::Decimal)
-                .ok_or_else(EvalError::sum_out_of_decimal_range),
+                .finish()
+                .map(|f| EvalValue::exact(f, None))
+                .map_err(super::exact_error),
         })
     }
 
