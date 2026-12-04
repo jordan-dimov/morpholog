@@ -333,6 +333,10 @@ WHERE d.closed AND r.rolname = d.root_login
 AND d.root_login_oid IS DISTINCT FROM r.oid;
 ```
 
+A `createdb -T` copy on the same cluster keeps its root, because roles
+belong to the whole cluster. A managed provider that recreates roles does
+not keep them, so check after it has.
+
 Only the root needs this. Grants to other logins are claims about actors,
 and a login is matched by name when it proposes. Once new acts are
 recorded and checkpointed, `audit verify` lists each login seen under both

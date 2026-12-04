@@ -241,6 +241,6 @@ done
 printf '\n%d test lanes, %d failed; summed lane time %ss\n' "$total" "$failed" \
     "$(awk -v ns="$summed" 'BEGIN { printf "%.1f", ns / 1e9 }')"
 echo "slowest:"
-cat "$work"/verdict.* | sort -t$'\t' -k2 -rn | head -6 \
-    | awk -F'\t' '{ printf "  %6.1fs  %s %s\n", $2 / 1e9, $3, $4 }'
+cat "$work"/verdict.* | sort -t$'\t' -k2 -rn \
+    | awk -F'\t' 'NR <= 6 { printf "  %6.1fs  %s %s\n", $2 / 1e9, $3, $4 }'
 [ "$failed" -eq 0 ]

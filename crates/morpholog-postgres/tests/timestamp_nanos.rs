@@ -108,9 +108,11 @@ async fn another_tag_is_null_and_a_malformed_timestamp_is_an_error() {
         json!({"type": "timestamp", "value": "2026-02-30T00:00:00Z"}),
         json!({"type": "timestamp", "value": "2025-02-29T00:00:00Z"}),
         json!({"type": "timestamp", "value": "2026-13-01T00:00:00Z"}),
+        json!({"type": "timestamp", "value": "2026-01-01T24:00:00Z"}),
         json!({"type": "timestamp", "value": "2026-01-01T25:00:00Z"}),
         json!({"type": "timestamp", "value": "2026-01-01T00:60:00Z"}),
         json!({"type": "timestamp", "value": "2026-01-01T00:00:60Z"}),
+        json!({"type": "timestamp", "value": "2016-12-31T23:59:60Z"}),
         json!({"type": "timestamp", "value": "002026-01-01T00:00:00Z"}),
         json!({"type": "timestamp", "value": "-0001-01-01T00:00:00Z"}),
         json!({"type": "timestamp", "value": "-010000-01-01T00:00:00Z"}),
@@ -123,5 +125,49 @@ async fn another_tag_is_null_and_a_malformed_timestamp_is_an_error() {
             err.to_string().contains("not a stored timestamp"),
             "{bad}: {err}"
         );
+    }
+}
+
+/// Each month's last day is an instant and the day after it is not, whatever the
+/// session's date settings.
+#[tokio::test]
+async fn a_month_ends_where_the_calendar_ends_it() {
+    let mut conn = test_pool().await.acquire().await.unwrap().detach();
+    sqlx::raw_sql("SET datestyle = 'German'; SET timezone = 'Pacific/Auckland'")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    for year in [-9999, -400, -100, -1, 0, 1900, 2000, 2023, 2024, 9998] {
+        for month in 1..=12 {
+            let last = jiff::civil::date(year, month, 1).last_of_month();
+            let t = last
+                .at(23, 59, 59, 999_999_999)
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .unwrap()
+                .timestamp();
+            let stored = tagged(t);
+            let got: Decimal = sqlx::query_scalar("SELECT morpholog.timestamp_nanos($1)")
+                .bind(&stored)
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+            assert_eq!(
+                got,
+                Decimal::from_i128_with_scale(t.as_nanosecond(), 0),
+                "{t}"
+            );
+
+            let day = last.day();
+            let next = stored["value"]
+                .as_str()
+                .unwrap()
+                .replace(&format!("-{day:02}T"), &format!("-{:02}T", day + 1));
+            let err = sqlx::query_scalar::<_, Decimal>("SELECT morpholog.timestamp_nanos($1)")
+                .bind(json!({"type": "timestamp", "value": next}))
+                .fetch_one(&mut conn)
+                .await
+                .expect_err(&next);
+            assert!(err.to_string().contains("not a stored timestamp"), "{err}");
+        }
     }
 }

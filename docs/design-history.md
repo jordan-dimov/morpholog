@@ -1729,3 +1729,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #669. A build that tolerates one known finding could only match on its wording, which changes.
 
 **Landed:** every finding has a `code`, written by hand and never derived from a Rust name, and a `subject` when it concerns a declaration. A committed list holds the spellings. The parser has one code, and the schema leaves `code` open so a new one breaks no reader.
+
+### The SQL timestamp coordinate uses PostgreSQL's calendar
+
+**Forced by:** #967. A live view that picks a rate in force compared instants 70,000 times for 1,000 orders, and each call worked the date out by hand.
+
+**Landed:** the calendar repeats every 400 years, so a date 10,000 years later is one PostgreSQL's own calendar holds. The hand-written arithmetic is gone, and a call costs a fifth of what it did. Migration 035 replaces the function in place, so existing views use it as they are. Every day in the range answers as before.

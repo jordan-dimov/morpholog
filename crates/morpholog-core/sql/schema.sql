@@ -91,58 +91,36 @@ CREATE FUNCTION claim_digest(args jsonb) RETURNS bytea
 -- coordinate the compiled checks order instants by. The stored text is
 -- jiff's (four-digit years, or signed six-digit ones outside 0000-9999;
 -- a fraction only when non-zero, trailing zeros trimmed), which neither
--- sorts as text nor survives `timestamptz` (microseconds, 4713 BC floor),
--- so the civil fields are converted by hand, in numeric. Takes the whole
+-- sorts as text nor survives `timestamptz` (microseconds, 4713 BC floor).
+-- The calendar repeats every 400 years, so 10,000 years later every year
+-- the codec writes is one PostgreSQL's own calendar holds. Takes the whole
 -- tagged value: another tag is NULL, so the check reports the kernel's
 -- kind error; a timestamp whose text is not the codec's is an error.
 CREATE FUNCTION timestamp_nanos(v jsonb) RETURNS numeric
     LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
 DECLARE
-    m text[];
-    y numeric;
-    mo numeric;
-    d numeric;
-    era numeric;
-    yoe numeric;
-    doy numeric;
-    doe numeric;
-    days numeric;
+    s text := v ->> 'value';
+    c text;
+    month_start date;
+    day date;
 BEGIN
     IF v ->> 'type' IS DISTINCT FROM 'timestamp' THEN
         RETURN NULL;
     END IF;
-    m := regexp_match(v ->> 'value', '^(-?[0-9]{4,6})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?Z$');
-    IF m IS NULL THEN
-        RAISE EXCEPTION 'not a stored timestamp: %', v ->> 'value';
+    IF (s ~ '^([0-9]{4}|-00(?!0000)[0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$') IS NOT TRUE THEN
+        RAISE EXCEPTION 'not a stored timestamp: %', s;
     END IF;
-    y := m[1]::numeric;
-    mo := m[2]::numeric;
-    d := m[3]::numeric;
-    -- The codec writes only instants jiff holds: years -9999 to 9999,
-    -- four digits inside 0000-9999 and signed six outside, real calendar
-    -- days, and a clock below 24:00:00.
-    IF y < -9999 OR y > 9999
-       OR m[1] !~ '^([0-9]{4}|-[0-9]{6})$' OR (m[1] ~ '^-' AND y = 0)
-       OR mo < 1 OR mo > 12 OR d < 1
-       OR d > (CASE mo
-                 WHEN 2 THEN (CASE WHEN y % 4 = 0 AND (y % 100 <> 0 OR y % 400 = 0) THEN 29 ELSE 28 END)
-                 WHEN 4 THEN 30 WHEN 6 THEN 30 WHEN 9 THEN 30 WHEN 11 THEN 30
-                 ELSE 31 END)
-       OR m[4]::numeric > 23 OR m[5]::numeric > 59 OR m[6]::numeric > 59
-    THEN
-        RAISE EXCEPTION 'not a stored timestamp: %', v ->> 'value';
+    -- From the month on: `MM-DDTHH:MM:SS`, the fraction and `Z`.
+    c := substr(s, CASE WHEN s LIKE '-%' THEN 9 ELSE 6 END);
+    month_start := make_date(left(s, length(s) - length(c) - 1)::int + 10000, left(c, 2)::int, 1);
+    day := month_start + substr(c, 4, 2)::int - 1;
+    IF day >= month_start + interval '1 month' THEN
+        RAISE EXCEPTION 'not a stored timestamp: %', s;
     END IF;
-    IF mo <= 2 THEN
-        y := y - 1;
-    END IF;
-    era := floor(y / 400);
-    yoe := y - era * 400;
-    doy := floor((153 * (mo + CASE WHEN mo > 2 THEN -3 ELSE 9 END) + 2) / 5) + d - 1;
-    doe := yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy;
-    days := era * 146097 + doe - 719468;
-    RETURN (days * 86400 + m[4]::numeric * 3600 + m[5]::numeric * 60 + m[6]::numeric) * 1000000000
-        + rpad(coalesce(m[7], ''), 9, '0')::numeric;
+    RETURN ((day - make_date(11970, 1, 1))::bigint * 86400 + substr(c, 7, 2)::int * 3600
+            + substr(c, 10, 2)::int * 60 + substr(c, 13, 2)::int)::numeric * 1000000000
+        + rpad(rtrim(substr(c, 16), 'Z'), 9, '0')::int;
 END
 $$;
 
@@ -1345,4 +1323,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (31, 'deployment_identity'),
     (32, 'rejection_compared_branches'),
     (33, 'index_positions'),
-    (34, 'exact_fractions');
+    (34, 'exact_fractions'),
+    (35, 'timestamp_nanos_calendar');
