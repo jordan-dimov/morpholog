@@ -83,6 +83,11 @@ pub(crate) const MIGRATIONS: &[(i32, &str, &str)] = &[
         "exact_fractions",
         include_str!("../sql/migrations/034_exact_fractions.sql"),
     ),
+    (
+        35,
+        "timestamp_nanos_calendar",
+        include_str!("../sql/migrations/035_timestamp_nanos_calendar.sql"),
+    ),
 ];
 
 /// Whether `migrate` stops before the one transaction that pauses writers.

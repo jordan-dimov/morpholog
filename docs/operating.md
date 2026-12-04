@@ -185,6 +185,28 @@ the end fell from about 4.8 seconds to at most 0.34.
 - It reads at READ COMMITTED and writes only its own tables, so it adds no
   serialization conflicts to proposals running beside it.
 
+## Finding a slow rule
+
+Each compiled rule's SQL starts with a comment naming the rule, and
+PostgreSQL's log keeps it. So log the statements that take long:
+
+```sql
+ALTER DATABASE mydb SET log_min_duration_statement = '50ms';
+```
+
+```text
+duration: 62.114 ms  execute sqlx_s_8: /* morpholog compiled invariant cash_not_negative v1 stage2 */
+```
+
+New connections follow the setting. Keep the limit high and reset it when
+done (`ALTER DATABASE mydb RESET log_min_duration_statement`): logging
+every statement slows a busy server, and the log then holds values from
+your claims.
+
+`pg_stat_statements` cannot answer this. It drops the comment, and two
+rules of the same shape share one entry. A rule checked by the kernel has
+no SQL of its own; `morpholog check -v` says which those are.
+
 ## Serving callers you do not trust
 
 The caller holds a socket; the service holds the logins and the
