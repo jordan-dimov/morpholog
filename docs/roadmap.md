@@ -61,6 +61,23 @@ The prior art and influences behind the directions below live in [`prior-art.md`
 
 - **The remaining lint occupants.** The lint tier exists (hints on stderr, `--strict` promotes). Still to add: unused predicate / intent declarations, `sum(x | body)` where `x` doesn't appear in `body`, unused transformation parameters, fuzzy "did you mean `MayApprove`?" suggestions on an `Undeclared` reference.
 
+- **One act that takes a list of rows** (#586). An invoice is one business event, but its header and its lines arrive as separate acts, held together by a second transformation that seals it. `for` can take a row apart instead:
+
+  ```text
+  transformation issue_invoice(invoice, customer, total, lines):
+      admit Invoice(invoice, customer, total)
+      for (line, product, quantity, price) in lines:
+          admit Line(line, invoice, product, quantity, price)
+  ```
+
+  Four questions, each answered on its own:
+  - *Representation:* a list can already hold lists of mixed values, with a stored form and an order. Nothing new is stored, and the canonical encoding does not change.
+  - *Static typing:* `check` works out a kind for each place in the row, as it does for a list's elements, and refuses a row of the wrong length before the act runs.
+  - *Destructuring:* only in `for`. No tuple values elsewhere in the language, until a business example forces one.
+  - *Execution:* unchanged. A refusal is whole, gates see the record as the act began, and the rules judge the result.
+
+  The measure of success is the application code it removes: for the invoice, three transformations become one and 22 acts for 20 lines become one. Speed is not the reason. First to settle: how a row travels in JSON. Its fields should have names, since two swapped numbers in a list would pass unnoticed, but the names belong to the transformation's interface: renaming a variable inside the loop must not change what callers send. Where they are declared is open. Then one large act is to be measured against separate proposals, `transact`, and a plain PostgreSQL bulk insert with equivalent validation, with planning, execution, round trips and audit cost apart. A rule that relates many of an act's rows to each other is #965.
+
 - **Remaining legibility surfaces.** The explanation-engine doctrine stands - deterministic template rendering over the IR and trace, never natural-language generation - and its shipped tiers (`explain`, `inspect guarantees`, `inspect controls`, source-located diagnostics) are recorded in [`design-history.md`](design-history.md). Still to build: `inspect transformation --graph` (the body as a pre/post dependency DAG); subject-flow profiles (clusters where the same `Subject`-kind position recurs). All derive statically from the parsed programme; none adds IR primitives. Full multi-step path-finding is bounded model checking, deferred; predicate-kind annotations were considered and deferred - the classification is largely inferable from structure.
 
 ## Performance, when forced
