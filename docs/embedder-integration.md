@@ -1249,7 +1249,7 @@ Two shapes make it worse:
 
 Two things do not help. The exchange's record conflicted just as much with indexes rebuilt without B-tree deduplication, and its checks did not reach the predicate-lock limits above.
 
-So today: retry on `serialization_failure` as above, and keep each proposal's transaction short. A retry is always safe, but it may not succeed in time: under load, an exchange has had orders still conflicting when their retries ran out. Nothing was recorded for such an order, so report it as failed and let the caller submit it again. Expect independent cases sharing one database to run slower than the same cases kept apart. Separate databases avoid the conflicts, but give up one record, so Morpholog does not recommend them. The adapter's tests pin what holds: overlapping proposals on independent cases either commit or fail as a `serialization_failure`, and a retry commits.
+So today: retry on `serialization_failure` as above, and keep each proposal's transaction short. Retrying a known serialization failure is safe, but it may not succeed in time: under load, an exchange has had orders still conflicting when their retries ran out. Nothing was recorded for such an order, so report it as failed and let the caller submit it again. Expect independent cases sharing one database to run slower than the same cases kept apart. Separate databases avoid the conflicts, but give up one record, so Morpholog does not recommend them. The adapter's tests pin what holds: overlapping proposals on independent cases either commit or fail as a `serialization_failure`. In those tests a retry then commits; that is a test result, not a promise that a retry always will.
 
 ### A walk in a recorded order
 
