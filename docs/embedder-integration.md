@@ -1224,7 +1224,7 @@ Those rows are the ledger posting, whose only gate reads an empty predicate. The
 | whole predicate (no indexes provisioned) | 8.5 | 60 |
 | keyed by the item, indexes provisioned | 0.08 | 5,500 |
 
-A keyed read remembers only the index range it searched, so disjoint items stop conflicting. Without its index a keyed read scans the predicate and computes a key per row, which is slower than the old whole read (about 45 against 60 commits a second here) and locks the same relation, so run `provision indexes` for every programme, interpreted or compiled. On the interpreted route the invariants' predicates are still read whole, so a programme whose invariants mention the predicate a gate writes keeps the first row's retries until that is narrowed.
+A keyed read remembers the index pages it searched, not the whole predicate, so proposals on different items conflict far less. They can still conflict when their entries share a page: see [Independent cases on one database](#independent-cases-on-one-database). Without its index a keyed read scans the predicate and computes a key per row, which is slower than the old whole read (about 45 against 60 commits a second here) and locks the same relation, so run `provision indexes` for every programme, interpreted or compiled. On the interpreted route the invariants' predicates are still read whole, so a programme whose invariants mention the predicate a gate writes keeps the first row's retries until that is narrowed.
 
 Keyed reads can still add up to a lock on the whole table. Under SERIALIZABLE, every read leaves predicate locks behind. They block nothing: PostgreSQL uses them to notice when two transactions depend on each other. Once one transaction holds more than `max_pred_locks_per_relation` of them under one table, PostgreSQL replaces them with a single lock on the whole table. After that, conflicts between unrelated proposals become more likely. The limit defaults to half of `max_pred_locks_per_transaction`, which is 32. Every claim lives in `morpholog.claims`, so a proposal that reads a few dozen rows of a large record can reach the limit even when every read is keyed.
 
@@ -1249,7 +1249,7 @@ Two shapes make it worse:
 
 Two things do not help. The exchange's record conflicted just as much with indexes rebuilt without B-tree deduplication, and its checks did not reach the predicate-lock limits above.
 
-So today: retry on `serialization_failure` as above, and keep each proposal's transaction short. Expect independent cases sharing one database to run slower than the same cases kept apart. Separate databases avoid the conflicts, but give up one record, so Morpholog does not recommend them. The adapter's tests pin what holds: overlapping proposals on independent cases either commit or fail as a `serialization_failure`, and a retry commits.
+So today: retry on `serialization_failure` as above, and keep each proposal's transaction short. A retry is always safe, but it may not succeed in time: under load, an exchange has had orders still conflicting when their retries ran out. Nothing was recorded for such an order, so report it as failed and let the caller submit it again. Expect independent cases sharing one database to run slower than the same cases kept apart. Separate databases avoid the conflicts, but give up one record, so Morpholog does not recommend them. The adapter's tests pin what holds: overlapping proposals on independent cases either commit or fail as a `serialization_failure`, and a retry commits.
 
 ### A walk in a recorded order
 

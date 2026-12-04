@@ -27,11 +27,13 @@ pub enum DeclKind {
 
 /// Byte-offset spans for one parsed programme, keyed the way findings
 /// refer back to source: by declaration kind and name, plus the
-/// position of each top-level statement within a transformation body.
+/// position of each top-level statement within a transformation body
+/// and of each discipline clause on a predicate.
 #[derive(Debug, Default)]
 pub struct SourceMap {
     decls: HashMap<DeclKind, HashMap<String, Span>>,
     statements: HashMap<String, Vec<Span>>,
+    clauses: HashMap<String, Vec<Span>>,
 }
 
 impl SourceMap {
@@ -48,6 +50,10 @@ impl SourceMap {
 
     pub(crate) fn insert_statements(&mut self, transformation: &str, spans: Vec<Span>) {
         self.statements.insert(transformation.to_string(), spans);
+    }
+
+    pub(crate) fn insert_clauses(&mut self, predicate: &str, spans: Vec<Span>) {
+        self.clauses.insert(predicate.to_string(), spans);
     }
 
     /// The span of a declaration, if this programme declared it in
@@ -157,12 +163,16 @@ impl SourceMap {
             | ValidationError::DisciplineOnDerived { predicate }
             | ValidationError::DisciplineUnknownField { predicate, .. }
             | ValidationError::DisciplineVacuousKeys { predicate }
-            | ValidationError::DisciplineDuplicateClause { predicate }
             | ValidationError::DisciplinePointerCannotBeAppendOnly { predicate }
             | ValidationError::DisciplineSupersededWithoutPointer { predicate }
             | ValidationError::DisciplineNotLowered { predicate, .. } => {
                 self.decl_span(DeclKind::Predicate, predicate)
             }
+            ValidationError::DisciplineDuplicateClause { predicate, clause } => self
+                .clauses
+                .get(predicate)
+                .and_then(|spans| spans.get(*clause).cloned())
+                .or_else(|| self.decl_span(DeclKind::Predicate, predicate)),
             ValidationError::DisciplineLineageUnfit { pointer, .. } => {
                 self.decl_span(DeclKind::Predicate, pointer)
             }

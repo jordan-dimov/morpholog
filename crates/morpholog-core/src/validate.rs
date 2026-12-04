@@ -718,9 +718,10 @@ pub enum ValidationError {
         "a uniqueness discipline on `{predicate}` needs at least one key field and at least one field for the keys to determine; keying every field adds nothing, because claims are a set and two identical claims are already one claim, so duplicates cannot exist without it; to refuse an act that would admit a claim already held, gate the act with `require not {predicate}(...)`"
     )]
     DisciplineVacuousKeys { predicate: String },
-    /// The same discipline clause declared twice on one predicate.
+    /// The same discipline clause declared twice on one predicate. `clause`
+    /// is the repeat's position in the declaration's `disciplines`.
     #[error("predicate `{predicate}` declares the same discipline clause twice")]
-    DisciplineDuplicateClause { predicate: String },
+    DisciplineDuplicateClause { predicate: String, clause: usize },
     /// `append only` and `current pointer by` on the same predicate: a
     /// current pointer must be retractable to move, which is the exact
     /// opposite commitment.
@@ -1291,6 +1292,7 @@ fn collect_discipline_errors(p: &Program) -> Vec<ValidationError> {
             if canonical_clauses[..i].contains(d) {
                 errors.push(ValidationError::DisciplineDuplicateClause {
                     predicate: decl.name.to_string(),
+                    clause: i,
                 });
             }
         }

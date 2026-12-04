@@ -77,14 +77,14 @@ pub fn parse_program_with_sources(source: &str) -> Result<(Program, SourceMap), 
     report_duplicates(
         &mut diagnostics,
         "predicate",
-        raw.predicates.iter().map(|(d, s)| (d.name.as_str(), s)),
+        raw.predicates.iter().map(|(d, s, _)| (d.name.as_str(), s)),
     );
     report_duplicates(
         &mut diagnostics,
         "intent",
         raw.intents.iter().map(|(d, s)| (d.name.as_str(), s)),
     );
-    for (decl, span) in &raw.predicates {
+    for (decl, span, _) in &raw.predicates {
         report_duplicate_fields(
             &mut diagnostics,
             "predicate",
@@ -180,8 +180,9 @@ pub fn parse_program_with_sources(source: &str) -> Result<(Program, SourceMap), 
     }
 
     let mut map = SourceMap::new();
-    for (d, s) in &raw.predicates {
+    for (d, s, clause_spans) in &raw.predicates {
         map.insert_decl(DeclKind::Predicate, d.name.as_str(), s.clone());
+        map.insert_clauses(d.name.as_str(), clause_spans.clone());
     }
     for (d, s) in &raw.intents {
         map.insert_decl(DeclKind::Intent, d.name.as_str(), s.clone());
@@ -202,7 +203,7 @@ pub fn parse_program_with_sources(source: &str) -> Result<(Program, SourceMap), 
 
     let mut program = Program {
         name: raw.name,
-        predicates: raw.predicates.into_iter().map(|(d, _)| d).collect(),
+        predicates: raw.predicates.into_iter().map(|(d, _, _)| d).collect(),
         intents: raw.intents.into_iter().map(|(d, _)| d).collect(),
         definitions: raw.definitions.into_iter().map(|(d, _)| d).collect(),
         invariants: raw.invariants.into_iter().map(|(i, _)| i).collect(),
@@ -306,11 +307,12 @@ fn report_duplicate_fields<'a>(
 }
 
 /// Parsed declarations with their spans, for duplicate checks and the [`SourceMap`].
-/// Transformations also carry one span per top-level statement.
+/// Transformations also carry one span per top-level statement, predicates one per discipline
+/// clause.
 #[derive(Debug)]
 struct RawProgram {
     name: String,
-    predicates: Vec<(PredicateDecl, Span)>,
+    predicates: Vec<(PredicateDecl, Span, Vec<Span>)>,
     intents: Vec<(IntentDecl, Span)>,
     definitions: Vec<(Definition, Span)>,
     invariants: Vec<(Invariant, Span)>,
@@ -325,7 +327,7 @@ struct RawProgram {
 /// One top-level declaration. Declarations may come in any order; they are sorted by kind
 /// afterwards, keeping source order within each kind.
 enum TopLevelDecl {
-    Predicate(PredicateDecl, Span),
+    Predicate(PredicateDecl, Span, Vec<Span>),
     Intent(IntentDecl, Span),
     Definition(Definition, Span, Vec<(String, Span)>),
     Invariant(Invariant, Span, Vec<(String, Span)>),
@@ -444,9 +446,13 @@ where
             }),
     ));
     let discipline_seq = discipline_clause
+        .map_with(|discipline, e| {
+            let span: SimpleSpan = e.span();
+            (discipline, span.start()..span.end())
+        })
         .repeated()
         .at_least(1)
-        .collect::<Vec<Discipline>>();
+        .collect::<Vec<(Discipline, Span)>>();
     let disciplines = super::indented_or_inline(discipline_seq)
         .or_not()
         .map(Option::unwrap_or_default);
@@ -462,6 +468,7 @@ where
         .then(disciplines)
         .map_with(|((name, args), disciplines), e| {
             let span: SimpleSpan = e.span();
+            let (disciplines, clause_spans) = disciplines.into_iter().unzip();
             TopLevelDecl::Predicate(
                 PredicateDecl {
                     name: name.into(),
@@ -469,6 +476,7 @@ where
                     disciplines,
                 },
                 span.start()..span.end(),
+                clause_spans,
             )
         });
 
@@ -760,7 +768,7 @@ where
             let mut body_let_names = Vec::new();
             for d in decls {
                 match d {
-                    TopLevelDecl::Predicate(p, s) => predicates.push((p, s)),
+                    TopLevelDecl::Predicate(p, s, clauses) => predicates.push((p, s, clauses)),
                     TopLevelDecl::Intent(i, s) => intents.push((i, s)),
                     TopLevelDecl::Definition(d, s, lets) => {
                         body_let_names.extend(lets);
