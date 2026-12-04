@@ -1,15 +1,21 @@
 {
   "diagnostics": [
     {
+      "code": "undeclared",
       "column": 1,
       "end": 61,
       "file": "model/20_stock.morph",
       "line": 3,
       "message": "undeclared predicate `Ghost` referenced in invariant `cap`",
       "severity": "error",
-      "start": 26
+      "start": 26,
+      "subject": {
+        "kind": "invariant",
+        "name": "cap"
+      }
     },
     {
+      "code": "against_itself",
       "message": "--against model/shop.parts is the file being checked; a programme cannot collide with itself",
       "severity": "error"
     }

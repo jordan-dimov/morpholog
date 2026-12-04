@@ -1126,6 +1126,9 @@ pub morpholog_core::Lint::WildcardedCallUnderSum
 pub morpholog_core::Lint::WildcardedCallUnderSum::definition: alloc::string::String
 pub morpholog_core::Lint::WildcardedCallUnderSum::owner: alloc::string::String
 pub morpholog_core::Lint::WildcardedCallUnderSum::parameters: alloc::vec::Vec<alloc::string::String>
+impl morpholog_core::Lint
+pub const morpholog_core::Lint::CODES: &'static [&'static str]
+pub fn morpholog_core::Lint::code(&self) -> &'static str
 impl core::clone::Clone for morpholog_core::Lint
 pub fn morpholog_core::Lint::clone(&self) -> morpholog_core::Lint
 impl core::cmp::Eq for morpholog_core::Lint
@@ -1978,6 +1981,9 @@ pub morpholog_core::ValidationError::VariableKindConflict::previous: morpholog_c
 pub morpholog_core::ValidationError::VariableKindConflict::variable: alloc::string::String
 pub morpholog_core::ValidationError::WildcardAsValue
 pub morpholog_core::ValidationError::WildcardAsValue::context: morpholog_core::ValidationContext
+impl morpholog_core::ValidationError
+pub const morpholog_core::ValidationError::CODES: &'static [&'static str]
+pub fn morpholog_core::ValidationError::code(&self) -> &'static str
 impl core::clone::Clone for morpholog_core::ValidationError
 pub fn morpholog_core::ValidationError::clone(&self) -> morpholog_core::ValidationError
 impl core::cmp::Eq for morpholog_core::ValidationError

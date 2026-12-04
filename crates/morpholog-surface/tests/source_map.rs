@@ -139,8 +139,9 @@ invariant refers_to_nothing:
     let (program, map) = parse_program_with_sources(source).expect("parses; validation fails");
     let errors = program.validate().expect_err("Ghost is undeclared");
     let span = map
-        .span_for_error(&errors[0])
-        .expect("the invariant is in source");
+        .place_error(&errors[0])
+        .expect("the invariant is in source")
+        .span;
     assert!(
         source[span.clone()].starts_with("invariant refers_to_nothing"),
         "span points at: {:?}",
@@ -170,7 +171,10 @@ transformation touch(account_id):
         unbound.to_string().contains("statement 2"),
         "the rendered error names the statement: {unbound}"
     );
-    let span = map.span_for_error(unbound).expect("statement is in source");
+    let span = map
+        .place_error(unbound)
+        .expect("statement is in source")
+        .span;
     assert!(
         source[span.clone()].starts_with("admit Account"),
         "span points at: {:?}",
@@ -185,14 +189,14 @@ fn declaration_naming_errors_resolve_by_name() {
         definition: "has_posting".to_string(),
         parameter: "ghost".to_string(),
     };
-    let span = map.span_for_error(&parameter_error).expect("mapped");
+    let span = map.place_error(&parameter_error).expect("mapped").span;
     assert!(text_at(span).starts_with("define has_posting"));
 
     let discipline_error = ValidationError::DisciplineUnknownField {
         predicate: "Posting".to_string(),
         field: "ghost".to_string(),
     };
-    let span = map.span_for_error(&discipline_error).expect("mapped");
+    let span = map.place_error(&discipline_error).expect("mapped").span;
     assert!(text_at(span).starts_with("predicate Posting"));
 }
 
@@ -211,7 +215,7 @@ fn findings_against_generated_invariants_resolve_to_none() {
             name: generated.name.to_string(),
         },
     };
-    assert_eq!(map.span_for_error(&error), None);
+    assert_eq!(map.place_error(&error), None);
 }
 
 #[test]
@@ -223,7 +227,7 @@ fn a_lint_resolves_to_its_invariant() {
         .iter()
         .find(|l| matches!(l, morpholog_core::Lint::GateVsInvariant { .. }))
         .unwrap_or_else(|| panic!("the trip shape is deliberate: {found:?}"));
-    let span = map.span_for_lint(finding).expect("authored invariant");
+    let span = map.place_lint(finding).expect("authored invariant").span;
     assert!(text_at(span).starts_with("invariant postings_need_label"));
 }
 
@@ -245,7 +249,11 @@ predicate Item(id: Subject, label: Subject)
         .expect_err("two clauses are repeated")
         .iter()
         .filter(|e| matches!(e, ValidationError::DisciplineDuplicateClause { .. }))
-        .map(|e| map.span_for_error(e).expect("the clause is in the source"))
+        .map(|e| {
+            map.place_error(e)
+                .expect("the clause is in the source")
+                .span
+        })
         .collect();
     let last = |clause: &str| {
         let start = source.rfind(clause).expect("in the source");

@@ -850,6 +850,11 @@ fn check_json_validation_error_carries_line_and_column() {
     assert!(!ok, "validation failure exits non-zero under --json too");
     let d = &payload["diagnostics"][0];
     assert_eq!(d["severity"], "error");
+    assert_eq!(d["code"], "undeclared");
+    assert_eq!(
+        d["subject"],
+        serde_json::json!({"kind": "invariant", "name": "test"})
+    );
     assert_eq!(d["line"], 3);
     assert_eq!(d["column"], 1);
     assert!(
@@ -877,7 +882,10 @@ fn check_json_lint_is_a_hint_and_strict_promotes_it() {
 
     let (payload, ok) = check_json(f.path(), true);
     assert!(!ok, "--strict fails on the same finding");
-    assert_eq!(payload["diagnostics"][0]["severity"], "error");
+    let strict = &payload["diagnostics"][0];
+    assert_eq!(strict["severity"], "error");
+    assert_eq!(strict["code"], d["code"], "--strict changes only severity");
+    assert_eq!(strict["subject"], d["subject"]);
 }
 
 #[test]
@@ -888,6 +896,25 @@ fn check_json_parse_error_is_reported_in_band() {
     let diags = payload["diagnostics"].as_array().unwrap();
     assert!(!diags.is_empty(), "parse errors appear in the JSON");
     assert_eq!(diags[0]["severity"], "error");
+    assert_eq!(diags[0]["code"], "syntax_error");
+    assert!(diags[0].get("subject").is_none(), "{payload}");
+}
+
+/// The rule is generated, so the finding names the predicate whose clause implies it.
+#[test]
+fn check_json_names_the_predicate_behind_a_generated_rule() {
+    let tmp = temp_morph(
+        "program demo\n\
+         predicate Foo(x: Subject)\n    unique by (ghost)\n",
+    );
+    let (payload, ok) = check_json(tmp.path(), false);
+    assert!(!ok);
+    let d = &payload["diagnostics"][0];
+    assert_eq!(d["code"], "discipline_unknown_field", "{payload}");
+    assert_eq!(
+        d["subject"],
+        serde_json::json!({"kind": "predicate", "name": "Foo"})
+    );
 }
 
 // A lint-clean programme is identical under --strict.

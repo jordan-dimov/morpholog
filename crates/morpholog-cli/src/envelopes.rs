@@ -59,12 +59,40 @@ pub struct CheckRefusal {
     pub message: String,
 }
 
-/// One finding in `check --json`. A finding with a source anchor
-/// carries the file it points into, and byte offsets and 1-based
-/// line/column within that file; a finding without one (a generated
-/// discipline invariant) carries only severity and message.
+macro_rules! check_codes {
+    ($($variant:ident => $code:literal,)+) => {
+        /// What `check` finds itself, beside the kernel's errors and hints.
+        #[derive(Debug, Clone, Copy)]
+        pub enum CheckCode { $($variant,)+ }
+
+        impl CheckCode {
+            pub const CODES: &'static [&'static str] = &[$($code),+];
+
+            /// The finding's public code, under the promise `morpholog_core` makes for its own.
+            pub fn code(self) -> &'static str {
+                match self { $(Self::$variant => $code,)+ }
+            }
+        }
+    };
+}
+
+check_codes! {
+    SyntaxError => "syntax_error",
+    ReservedPredicateMisdeclared => "reserved_predicate_misdeclared",
+    AgainstItself => "against_itself",
+    AgainstUnreadable => "against_unreadable",
+    AgainstDeclaresDifferently => "against_declares_differently",
+    StoredFieldCount => "stored_field_count",
+    StoredFieldKind => "stored_field_kind",
+    StoredPredicateUndeclared => "stored_predicate_undeclared",
+}
+
+/// One finding in `check --json`. A finding about a declaration names it
+/// as `subject`. A finding with a source anchor carries the file it points
+/// into, and byte offsets and 1-based line/column within that file.
 #[derive(Serialize)]
 pub struct CheckDiagnostic {
+    pub code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,17 +105,29 @@ pub struct CheckDiagnostic {
     pub severity: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<CheckSubject>,
+}
+
+/// The declaration a finding concerns.
+#[derive(Serialize)]
+pub struct CheckSubject {
+    pub kind: &'static str,
+    pub name: String,
 }
 
 impl CheckDiagnostic {
     pub fn new(
         severity: &'static str,
+        code: &'static str,
+        subject: Option<CheckSubject>,
         message: String,
         span: Option<morpholog_surface::Span>,
         source: &morpholog_surface::SourceText,
     ) -> Self {
         let Some(span) = span else {
             return Self {
+                code,
                 column: None,
                 end: None,
                 file: None,
@@ -95,11 +135,13 @@ impl CheckDiagnostic {
                 message,
                 severity,
                 start: None,
+                subject,
             };
         };
         let at = source.locate(span.start);
         let (file, local) = source.local_span(&span);
         Self {
+            code,
             column: Some(at.column),
             end: Some(local.end),
             file: Some(file.to_string()),
@@ -107,6 +149,7 @@ impl CheckDiagnostic {
             message,
             severity,
             start: Some(local.start),
+            subject,
         }
     }
 }

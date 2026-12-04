@@ -25,6 +25,29 @@ pub enum DeclKind {
     DerivedClaim,
 }
 
+impl DeclKind {
+    /// The kind's name in `check --json`.
+    pub fn name(self) -> &'static str {
+        match self {
+            DeclKind::Predicate => "predicate",
+            DeclKind::Intent => "intent",
+            DeclKind::Definition => "definition",
+            DeclKind::Invariant => "invariant",
+            DeclKind::Transformation => "transformation",
+            DeclKind::DerivedClaim => "derived",
+        }
+    }
+}
+
+/// Where a finding belongs: the declaration it concerns, and the span to show, which is the
+/// declaration or a part of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub kind: DeclKind,
+    pub name: String,
+    pub span: Span,
+}
+
 /// Byte-offset spans for one parsed programme, keyed the way findings
 /// refer back to source: by declaration kind and name, plus the
 /// position of each top-level statement within a transformation body
@@ -69,10 +92,28 @@ impl SourceMap {
         self.statements.get(transformation)?.get(index).cloned()
     }
 
-    /// Resolve a validation error to the source span it concerns, through its context or the
+    /// The place of a whole declaration, if this programme declared it in source.
+    pub fn place(&self, kind: DeclKind, name: &str) -> Option<Place> {
+        Some(Place {
+            kind,
+            name: name.to_string(),
+            span: self.decl_span(kind, name)?,
+        })
+    }
+
+    /// A declaration's place, narrowed to the part of it at `span` when there is one.
+    fn part(&self, kind: DeclKind, name: &str, span: Option<Span>) -> Option<Place> {
+        let whole = self.place(kind, name)?;
+        Some(Place {
+            span: span.unwrap_or_else(|| whole.span.clone()),
+            ..whole
+        })
+    }
+
+    /// Place a validation error, through its context or the
     /// declaration it names. `None` when it has no place in the source, such as a generated
     /// invariant or a name this programme never declared.
-    pub fn span_for_error(&self, error: &ValidationError) -> Option<Span> {
+    pub fn place_error(&self, error: &ValidationError) -> Option<Place> {
         match error {
             ValidationError::Undeclared { context, .. }
             | ValidationError::ArityMismatch { context, .. }
@@ -112,7 +153,7 @@ impl SourceMap {
             | ValidationError::CalendarSpanEscapesExpression { context, .. }
             | ValidationError::RetractsAppendOnly { context, .. }
             // Points at the top-level statement holding the duplicate; inside a `for`, the `for`.
-            | ValidationError::DuplicateRuleName { context, .. } => self.context_span(context),
+            | ValidationError::DuplicateRuleName { context, .. } => self.context_place(context),
             ValidationError::DuplicateDecl { vocabulary, name } => {
                 let kind = match vocabulary {
                     VocabularyKind::Predicate => DeclKind::Predicate,
@@ -120,32 +161,32 @@ impl SourceMap {
                     VocabularyKind::Definition => DeclKind::Definition,
                     VocabularyKind::Derived => DeclKind::DerivedClaim,
                 };
-                self.decl_span(kind, name)
+                self.place(kind, name)
             }
             // On the predicate, which is where `partial` is written.
             ValidationError::PartialContradictsTotality { predicate, .. } => {
-                self.decl_span(DeclKind::Predicate, predicate)
+                self.place(DeclKind::Predicate, predicate)
             }
             // On the invariant: the unknown predicate has no declaration to point at.
             ValidationError::UnknownTotalityTarget { invariant, .. } => {
-                self.decl_span(DeclKind::Invariant, invariant)
+                self.place(DeclKind::Invariant, invariant)
             }
             ValidationError::DefinitionNameCollision { name }
             | ValidationError::DefinitionNameIsBuiltin { name }
             | ValidationError::DefinitionKindUnknown { definition: name } => {
-                self.decl_span(DeclKind::Definition, name)
+                self.place(DeclKind::Definition, name)
             }
             ValidationError::DeclaredKindsMisaligned {
                 transformation: name,
                 ..
-            } => self.decl_span(DeclKind::Transformation, name),
+            } => self.place(DeclKind::Transformation, name),
             ValidationError::DefinitionCycle { names } => names
                 .iter()
-                .find_map(|n| self.decl_span(DeclKind::Definition, n)),
+                .find_map(|n| self.place(DeclKind::Definition, n)),
             ValidationError::ParameterNotReferenced { definition, .. }
             | ValidationError::RecursionNotBounded { definition, .. }
             | ValidationError::DuplicateParameter { definition, .. } => {
-                self.decl_span(DeclKind::Definition, definition)
+                self.place(DeclKind::Definition, definition)
             }
             ValidationError::DuplicateArgName {
                 vocabulary, name, ..
@@ -154,7 +195,7 @@ impl SourceMap {
                     VocabularyKind::Intent => DeclKind::Intent,
                     _ => DeclKind::Predicate,
                 };
-                self.decl_span(kind, name)
+                self.place(kind, name)
             }
             // On the predicate, where the author wrote the clause, not the generated invariant.
             ValidationError::MultipleEffectiveClauses { predicate }
@@ -166,34 +207,33 @@ impl SourceMap {
             | ValidationError::DisciplinePointerCannotBeAppendOnly { predicate }
             | ValidationError::DisciplineSupersededWithoutPointer { predicate }
             | ValidationError::DisciplineNotLowered { predicate, .. } => {
-                self.decl_span(DeclKind::Predicate, predicate)
+                self.place(DeclKind::Predicate, predicate)
             }
-            ValidationError::DisciplineDuplicateClause { predicate, clause } => self
-                .clauses
-                .get(predicate)
-                .and_then(|spans| spans.get(*clause).cloned())
-                .or_else(|| self.decl_span(DeclKind::Predicate, predicate)),
+            ValidationError::DisciplineDuplicateClause { predicate, clause } => {
+                let clause = self.clauses.get(predicate).and_then(|s| s.get(*clause));
+                self.part(DeclKind::Predicate, predicate, clause.cloned())
+            }
             ValidationError::DisciplineLineageUnfit { pointer, .. } => {
-                self.decl_span(DeclKind::Predicate, pointer)
+                self.place(DeclKind::Predicate, pointer)
             }
             // Generated items have no source; only hand-built IR alters one.
             ValidationError::GeneratedNotFaithful { .. } => None,
             // Only hand-built IR can declare a CalendarSpan argument; point at the declaration.
             ValidationError::CalendarSpanNotDeclarable { declaration, .. } => self
-                .decl_span(DeclKind::Predicate, declaration)
-                .or_else(|| self.decl_span(DeclKind::Intent, declaration)),
+                .place(DeclKind::Predicate, declaration)
+                .or_else(|| self.place(DeclKind::Intent, declaration)),
         }
     }
 
-    /// Resolve a lint to the source span it concerns.
-    pub fn span_for_lint(&self, lint: &Lint) -> Option<Span> {
+    /// Place a lint.
+    pub fn place_lint(&self, lint: &Lint) -> Option<Place> {
         match lint {
             Lint::GateVsInvariant { invariant, .. }
             | Lint::ChangeRechecksHistory { invariant, .. }
             | Lint::UnsuppliedAntecedent { invariant, .. }
             | Lint::GoverningSelectionWithoutTotality { invariant, .. }
             | Lint::CaseWiderThanClaim { invariant, .. } => {
-                self.decl_span(DeclKind::Invariant, invariant)
+                self.place(DeclKind::Invariant, invariant)
             }
             // On the declaration whose name the client would refuse.
             Lint::ClientName { owner, .. } => {
@@ -205,15 +245,15 @@ impl SourceMap {
                 } else {
                     DeclKind::Transformation
                 };
-                self.decl_span(kind, name)
+                self.place(kind, name)
             }
             // On the predicate: its effective-dating clause is the line the author can act on.
             Lint::EffectiveWithoutDeclaredTotality { predicate } => {
-                self.decl_span(DeclKind::Predicate, predicate)
+                self.place(DeclKind::Predicate, predicate)
             }
             // On this programme's transformation; the message names the other programme.
             Lint::SharedWriter { transformation, .. } => {
-                self.decl_span(DeclKind::Transformation, transformation)
+                self.place(DeclKind::Transformation, transformation)
             }
             // On the rule that holds the sum or the grid.
             Lint::WildcardedCallUnderSum { owner, .. }
@@ -229,37 +269,43 @@ impl SourceMap {
                 } else {
                     DeclKind::Definition
                 };
-                self.decl_span(kind, name)
+                self.place(kind, name)
             }
             // On the bind, which the pattern retract makes unnecessary.
             Lint::BindOnlyToRetract {
                 transformation,
                 bind,
                 ..
-            } => self
-                .statement_span(transformation, *bind)
-                .or_else(|| self.decl_span(DeclKind::Transformation, transformation)),
+            } => self.part(
+                DeclKind::Transformation,
+                transformation,
+                self.statement_span(transformation, *bind),
+            ),
             // On the statement that matches afresh, where the fix (or the rename) goes.
             Lint::RequireRematch {
                 transformation,
                 again,
                 ..
-            } => self
-                .statement_span(transformation, *again)
-                .or_else(|| self.decl_span(DeclKind::Transformation, transformation)),
+            } => self.part(
+                DeclKind::Transformation,
+                transformation,
+                self.statement_span(transformation, *again),
+            ),
         }
     }
 
-    fn context_span(&self, context: &ValidationContext) -> Option<Span> {
+    fn context_place(&self, context: &ValidationContext) -> Option<Place> {
         match context {
-            ValidationContext::Invariant { name } => self.decl_span(DeclKind::Invariant, name),
-            ValidationContext::Transformation { name, statement } => statement
-                .and_then(|index| self.statement_span(name, index))
-                .or_else(|| self.decl_span(DeclKind::Transformation, name)),
+            ValidationContext::Invariant { name } => self.place(DeclKind::Invariant, name),
+            ValidationContext::Transformation { name, statement } => self.part(
+                DeclKind::Transformation,
+                name,
+                statement.and_then(|index| self.statement_span(name, index)),
+            ),
             ValidationContext::DerivedClaim { predicate } => {
-                self.decl_span(DeclKind::DerivedClaim, predicate)
+                self.place(DeclKind::DerivedClaim, predicate)
             }
-            ValidationContext::Definition { name } => self.decl_span(DeclKind::Definition, name),
+            ValidationContext::Definition { name } => self.place(DeclKind::Definition, name),
         }
     }
 }

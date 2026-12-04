@@ -74,6 +74,24 @@ fn assert_golden(name: &str, value: &serde_json::Value) {
     );
 }
 
+/// A code keeps its spelling and its meaning. The list shows a spelling that changed or went;
+/// the meaning is for whoever reviews the change.
+#[test]
+fn diagnostic_codes_are_the_committed_list() {
+    use morpholog_cli::envelopes::CheckCode;
+    let mut codes = [
+        morpholog_core::ValidationError::CODES,
+        morpholog_core::Lint::CODES,
+        CheckCode::CODES,
+    ]
+    .concat();
+    codes.sort_unstable();
+    for pair in codes.windows(2) {
+        assert_ne!(pair[0], pair[1], "two categories share a code");
+    }
+    assert_golden("../diagnostic_codes.json", &to_value(&codes));
+}
+
 fn to_value<T: serde::Serialize>(v: &T) -> serde_json::Value {
     serde_json::to_value(v).unwrap()
 }
@@ -1953,8 +1971,8 @@ fn coverage_report_serializes_as_pinned() {
 #[test]
 fn report_envelopes_serialize_as_pinned() {
     use morpholog_cli::envelopes::{
-        CheckDiagnostic, CheckRefusal, CheckReport, CheckedInvariant, HashReport, InitReport,
-        LeastPrivilegeReport, NamedClaim,
+        CheckDiagnostic, CheckRefusal, CheckReport, CheckSubject, CheckedInvariant, HashReport,
+        InitReport, LeastPrivilegeReport, NamedClaim,
     };
 
     assert_golden(
@@ -2042,6 +2060,7 @@ fn report_envelopes_serialize_as_pinned() {
         "check_report.json",
         &to_value(&CheckReport {
             diagnostics: vec![CheckDiagnostic {
+                code: "undeclared",
                 column: Some(1),
                 end: Some(447),
                 file: Some("model.morph".to_string()),
@@ -2049,6 +2068,10 @@ fn report_envelopes_serialize_as_pinned() {
                 message: "undeclared predicate `Ghost` referenced in invariant `cap`".to_string(),
                 severity: "error",
                 start: Some(412),
+                subject: Some(CheckSubject {
+                    kind: "invariant",
+                    name: "cap".to_string(),
+                }),
             }],
             file: "model.morph".to_string(),
             identity: None,
@@ -2063,6 +2086,7 @@ fn report_envelopes_serialize_as_pinned() {
         &to_value(&CheckReport {
             diagnostics: vec![
                 CheckDiagnostic {
+                    code: "undeclared",
                     column: Some(1),
                     end: Some(61),
                     file: Some("model/20_stock.morph".to_string()),
@@ -2071,8 +2095,13 @@ fn report_envelopes_serialize_as_pinned() {
                         .to_string(),
                     severity: "error",
                     start: Some(26),
+                    subject: Some(CheckSubject {
+                        kind: "invariant",
+                        name: "cap".to_string(),
+                    }),
                 },
                 CheckDiagnostic {
+                    code: "against_itself",
                     column: None,
                     end: None,
                     file: None,
@@ -2082,6 +2111,7 @@ fn report_envelopes_serialize_as_pinned() {
                         .to_string(),
                     severity: "error",
                     start: None,
+                    subject: None,
                 },
             ],
             file: "model/shop.parts".to_string(),

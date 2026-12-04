@@ -239,6 +239,8 @@ The authoring gate's machine-readable shape, for an embedder (or its authoring A
   "diagnostics": [
     {
       "severity": "error",
+      "code": "undeclared",
+      "subject": { "kind": "invariant", "name": "cap" },
       "message": "undeclared predicate `Ghost` referenced in invariant `cap`",
       "file": "model.morph",
       "start": 412, "end": 447,
@@ -248,7 +250,11 @@ The authoring gate's machine-readable shape, for an embedder (or its authoring A
 }
 ```
 
-One entry per finding - parse errors, validation errors, and lints uniformly - with `severity` either `"error"` or `"hint"`. A finding with a source anchor names the `file` it points into, with `start`/`end` as byte offsets into that file and `line`/`column` 1-based; a finding with no source anchor (one against a generated discipline invariant, say) carries only `severity` and `message`. For a programme in parts, the top-level `file` is the manifest, `parts` lists its files in programme order, and each finding names its part. A clean programme emits an empty `diagnostics` array. Exit semantics match the plain form: `0` when nothing failed, `1` on any error, and `--strict` promotes hints to errors (in the JSON too). Without `--json`, the same findings render as ariadne caret blocks on stderr and stdout stays script-silent.
+One entry per finding - parse errors, validation errors, and lints uniformly - with `severity` either `"error"` or `"hint"`. A finding with a source anchor names the `file` it points into, with `start`/`end` as byte offsets into that file and `line`/`column` 1-based. A finding with no source anchor has none of these. For a programme in parts, the top-level `file` is the manifest, `parts` lists its files in programme order, and each finding names its part. A clean programme emits an empty `diagnostics` array. Exit semantics match the plain form: `0` when nothing failed, `1` on any error, and `--strict` promotes hints to errors (in the JSON too). Without `--json`, the same findings render as ariadne caret blocks on stderr and stdout stays script-silent.
+
+Match on `code`, never on the wording of `message`. A code keeps its spelling and its meaning across releases. New codes appear, so treat one you do not know by its `severity`. Everything refused while reading the source is `syntax_error`.
+
+`subject` is the declaration the finding concerns, left out when there is none. `code` and `subject` together name a category of finding within a declaration, not one occurrence. A check that tolerates `bind_only_to_retract` in `drop_row` also tolerates the next one written there, so count them if that matters.
 
 When parsing and validation leave a programme, the report also carries `invariants`: one entry per invariant in programme order, with the route this binary plans for it and the cases admission checks. `compiled` means SQL checks it inside the proposal's transaction; `interpreted` means the kernel does, and the entry carries the refusal that kept it out of SQL, a `kind` from a closed list and the `message` that `check -v` prints. `cases` is `bound` when the impact plan can bound every change the rule sees to the cases that change touches, and `whole` when some change checks the rule over the whole state, with `because` naming the one construct responsible as `check -v` prints it:
 
