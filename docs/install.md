@@ -26,6 +26,10 @@ Docker; containerising the database is your own choice.
 ## 1. PostgreSQL 18+
 
 Skip this section if `psql --version` already reports 18 or newer.
+PostgreSQL 19.0 works, but plans each statement more slowly as provisioned
+indexes grow (#964). For latency-sensitive deployments with many indexes,
+18 is the recommendation.
+
 Otherwise, the PGDG apt repository has current packages for every
 supported Ubuntu:
 
@@ -118,7 +122,7 @@ DATABASE_URL=postgres:///morpholog_scratch python3 examples/etrm_embedder/etrm_l
 
 ## Upgrading an existing database
 
-A verifier reads its own evidence-pack format, and the format before it when that one holds rows written before the log had one order: v0.0.17 to v0.0.21 write format 19 and still verify the format 17 packs v0.0.15 and v0.0.16 wrote. A pack in any older format is refused as `unsupported_pack`; export it again from the upgraded database. Keep the old packs, and a binary of the release that wrote them: anyone who holds a pack without the database cannot export it again, and only that release verifies it. This holds even when little changed. A prefix pack from v0.0.14 (format 13) and a v0.0.15 export of the same record differ only in their first line, and v0.0.15 still refuses the older one. The other way round, v0.0.14 reports a format 17 pack as `malformed_pack`, with a detail that says to upgrade. The generated client's pack models, such as `PrefixPackManifest`, read the current format only. That does not change the semantics version an older receipt was decided under: its integrity can verify while the current release reports `not_re_evaluated` for its answer (see [semantics versions](runtime-semantics.md#semantics-versions)).
+A verifier reads its own evidence-pack format, and the format before it when that one holds rows written before the log had one order: v0.0.17 to v0.0.22 write format 19 and still verify the format 17 packs v0.0.15 and v0.0.16 wrote. A pack in any older format is refused as `unsupported_pack`; export it again from the upgraded database. Keep the old packs, and a binary of the release that wrote them: anyone who holds a pack without the database cannot export it again, and only that release verifies it. This holds even when little changed. A prefix pack from v0.0.14 (format 13) and a v0.0.15 export of the same record differ only in their first line, and v0.0.15 still refuses the older one. The other way round, v0.0.14 reports a format 17 pack as `malformed_pack`, with a detail that says to upgrade. The generated client's pack models, such as `PrefixPackManifest`, read the current format only. That does not change the semantics version an older receipt was decided under: its integrity can verify while the current release reports `not_re_evaluated` for its answer (see [semantics versions](runtime-semantics.md#semantics-versions)).
 
 `morpholog init` provisions a schema; it never migrates one. That is
 deliberate - it means running `init` against a live database cannot alter
@@ -249,9 +253,9 @@ per version, side by side, and point each project at the one its generated
 client was built for:
 
 ```bash
-mkdir -p ~/.local/lib/morpholog/v0.0.21
-tar -xzf "morpholog-v0.0.21-$TARGET.tar.gz" --strip-components=1 -C ~/.local/lib/morpholog/v0.0.21
-export MORPHOLOG_BIN=~/.local/lib/morpholog/v0.0.21/morpholog   # per project
+mkdir -p ~/.local/lib/morpholog/v0.0.22
+tar -xzf "morpholog-v0.0.22-$TARGET.tar.gz" --strip-components=1 -C ~/.local/lib/morpholog/v0.0.22
+export MORPHOLOG_BIN=~/.local/lib/morpholog/v0.0.22/morpholog   # per project
 ```
 
 The generated Python client reads `MORPHOLOG_BIN` before `PATH`, and its
