@@ -138,12 +138,12 @@ pub(crate) fn colour() -> bool {
 /// the source map places it, the plain `error: ...` line when it has
 /// no source anchor (a generated discipline invariant, for one).
 pub(crate) fn render_validation_error(err: &ValidationError, parsed: &ParsedSource) {
-    match parsed.map.span_for_error(err) {
-        Some(span) => eprint!(
+    match parsed.map.place_error(err) {
+        Some(place) => eprint!(
             "{}",
             parsed
                 .source
-                .render(&Diagnostic::error(err.to_string(), span), colour())
+                .render(&Diagnostic::error(err.to_string(), place.span), colour())
         ),
         None => eprintln!("error: {err}"),
     }

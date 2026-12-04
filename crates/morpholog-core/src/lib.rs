@@ -51,6 +51,7 @@ pub mod numeric;
 pub mod analysis;
 pub mod calendar;
 mod check;
+mod codes;
 mod controls;
 mod cost;
 mod coverage;

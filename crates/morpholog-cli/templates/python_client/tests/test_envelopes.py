@@ -786,10 +786,20 @@ class CheckRoutes(unittest.TestCase):
         self.assertEqual(report.parts[-1], "model/20_stock.morph")
         placed, unplaced = report.diagnostics
         self.assertEqual((placed.file, placed.line), ("model/20_stock.morph", 3))
+        self.assertEqual((placed.code, placed.subject.name), ("undeclared", "cap"))
         self.assertIsNone(unplaced.file)
+        self.assertIsNone(unplaced.subject)
         one_file = envelopes.CheckReport.from_json(golden("check_report.json"))
         self.assertIsNone(one_file.parts)
         self.assertEqual(one_file.diagnostics[0].file, "model.morph")
+
+    def test_a_diagnostic_s_code_is_open_and_its_keys_are_not(self):
+        finding = {"severity": "hint", "code": "from_a_later_release", "message": "m"}
+        read = envelopes.Diagnostic.from_json(finding)
+        self.assertEqual(read.code, "from_a_later_release")
+        # Why a client built before a key existed refuses a report that has it.
+        with self.assertRaises(envelopes.EnvelopeError):
+            envelopes.Diagnostic.from_json({**finding, "a_later_key": 1})
 
     def test_no_invariants_is_an_empty_plan_and_compiled(self):
         report = envelopes.CheckReport.from_json(golden("check_report_no_invariants.json"))

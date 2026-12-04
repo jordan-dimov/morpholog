@@ -1952,13 +1952,39 @@ class CoverageReport:
         )
 
 
+_DECLARATION_KINDS = frozenset(
+    {"predicate", "intent", "definition", "invariant", "transformation", "derived"}
+)
+
+
+@dataclass(frozen=True)
+class DiagnosticSubject:
+    """The declaration a finding concerns."""
+
+    kind: str
+    name: str
+
+    @classmethod
+    def from_json(cls, payload: object) -> DiagnosticSubject:
+        data = _strict("diagnostic subject", payload, {"kind", "name"})
+        return cls(
+            kind=data.member("kind", _DECLARATION_KINDS),
+            name=data.text("name"),
+        )
+
+
 @dataclass(frozen=True)
 class Diagnostic:
-    """One finding. One with a source anchor names the file it points
-    into, with offsets, line and column within that file."""
+    """One finding. ``code`` names its category and keeps its meaning across
+    releases; new codes appear, so match the ones you know. ``code`` and
+    ``subject`` together name a category within a declaration, not one
+    occurrence of it. A finding with a source anchor names the file it
+    points into, with offsets, line and column within that file."""
 
     severity: str
+    code: str
     message: str
+    subject: DiagnosticSubject | None = None
     file: str | None = None
     start: int | None = None
     end: int | None = None
@@ -1970,12 +1996,14 @@ class Diagnostic:
         data = _strict(
             "diagnostic",
             payload,
-            {"severity", "message"},
-            {"file", "start", "end", "line", "column"},
+            {"severity", "code", "message"},
+            {"subject", "file", "start", "end", "line", "column"},
         )
         return cls(
             severity=data.member("severity", {"error", "hint"}),
+            code=data.text("code"),
             message=data.text("message"),
+            subject=data.optional_nested("subject", DiagnosticSubject.from_json),
             file=data.optional_text("file"),
             start=data.optional_integer("start"),
             end=data.optional_integer("end"),

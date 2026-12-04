@@ -1539,11 +1539,23 @@
         "diagnostics": {
           "type": "array",
           "items": {
-            "description": "One finding. A finding with a source anchor names the file it points into, and its byte offsets, 1-based line and column within that file; one without an anchor carries only severity and message.",
+            "description": "One finding. code names its category and is never renamed or given another meaning; new codes appear, so a reader must accept one it does not know. subject is the declaration it concerns, absent when there is none. A finding with a source anchor names the file it points into, and its byte offsets, 1-based line and column within that file.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["severity", "message"],
+            "required": ["severity", "code", "message"],
             "properties": {
+              "code": { "type": "string" },
+              "subject": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "name"],
+                "properties": {
+                  "kind": {
+                    "enum": ["predicate", "intent", "definition", "invariant", "transformation", "derived"]
+                  },
+                  "name": { "type": "string" }
+                }
+              },
               "severity": { "enum": ["error", "hint"] },
               "message": { "type": "string" },
               "file": { "type": "string" },

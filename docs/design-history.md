@@ -1723,3 +1723,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #956. A quotient rounded to 28 digits mid-expression made naming an intermediate change a decision (`(1 / 3) * 3` was not `1`), an intermediate past the decimal range erred though the result came back, and `round` had a range rule of its own. Each was a rule an author had to learn and work around, for figures the mathematics answers exactly.
 
 **Landed:** every number is exact. A value no decimal holds is a reduced fraction of big integers, held to 4096 bits, and a sum is held to the least common multiple of its terms' denominators, so the limit does not depend on the order of the terms. A value is kept only as a decimal: admitting, emitting, a derived value or `digest` refuses a fraction, naming `round`, rather than rounding it silently. An operation on two decimals keeps the digits ordinary decimal arithmetic gives wherever those are exact; a result through a fraction has the fewest. Admission's SQL keeps its decimal path and hands a binding whose step leaves the decimals to the kernel; live views compute exactly with fraction functions (migration 034), which also retires the rounding division, so an old view that divides fails naming the fix. `SEMANTICS_VERSION` is 9.
+
+### `check --json` findings carry a stable code
+
+**Forced by:** #669. A build that tolerates one known finding could only match on its wording, which changes.
+
+**Landed:** every finding has a `code`, written by hand and never derived from a Rust name, and a `subject` when it concerns a declaration. A committed list holds the spellings. The parser has one code, and the schema leaves `code` open so a new one breaks no reader.

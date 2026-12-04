@@ -5,7 +5,8 @@ use std::io::Write;
 use crate::CheckArgs;
 use crate::commands::{AlreadyReported, colour, print_json};
 use morpholog_cli::envelopes::{
-    CheckDiagnostic, CheckRefusal, CheckReport, CheckedCases, CheckedInvariant,
+    CheckCode, CheckDiagnostic, CheckRefusal, CheckReport, CheckSubject, CheckedCases,
+    CheckedInvariant,
 };
 use morpholog_core::Bounding;
 use morpholog_core::{
@@ -13,7 +14,7 @@ use morpholog_core::{
     predicates_written_by,
 };
 use morpholog_postgres::{CompileReason, InvariantPlan, PgProgram, StoredShape};
-use morpholog_surface::{DeclKind, Diagnostic, SourceMap, SourceText, Span};
+use morpholog_surface::{DeclKind, Diagnostic, Place, SourceMap, SourceText, Span};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -64,6 +65,11 @@ pub(crate) async fn run(args: CheckArgs) -> anyhow::Result<()> {
                 .map(|f| {
                     CheckDiagnostic::new(
                         f.severity,
+                        f.code,
+                        f.subject.as_ref().map(|(kind, name)| CheckSubject {
+                            kind: kind.name(),
+                            name: name.clone(),
+                        }),
                         f.message.clone(),
                         f.diagnostic.as_ref().map(|d| d.primary.clone()),
                         f.foreign.as_ref().unwrap_or(&collected.source),
@@ -107,6 +113,9 @@ pub(crate) async fn run(args: CheckArgs) -> anyhow::Result<()> {
 /// carries that programme's text, which places its carets and its `file`.
 struct Finding {
     severity: &'static str,
+    code: &'static str,
+    /// The declaration it concerns, when there is one.
+    subject: Option<(DeclKind, String)>,
     message: String,
     diagnostic: Option<Diagnostic>,
     /// The text the diagnostic points into, when that is not the
@@ -115,33 +124,48 @@ struct Finding {
 }
 
 impl Finding {
-    fn error(message: String, span: Option<Span>) -> Self {
-        Self {
-            severity: "error",
-            message: message.clone(),
-            diagnostic: span.map(|s| Diagnostic::error(message, s)),
-            foreign: None,
-        }
+    fn error(code: &'static str, message: String, place: Option<Place>) -> Self {
+        Self::new("error", Diagnostic::error, code, message, place)
     }
-    fn foreign_error(message: String, diagnostic: Option<Diagnostic>, source: &SourceText) -> Self {
-        Self {
-            severity: "error",
-            message,
-            foreign: diagnostic.as_ref().map(|_| source.clone()),
-            diagnostic,
-        }
-    }
-    fn lint(message: String, span: Option<Span>, strict: bool) -> Self {
-        let (severity, build): (&'static str, fn(String, Span) -> Diagnostic) = if strict {
-            ("error", Diagnostic::error)
+    fn lint(code: &'static str, message: String, place: Option<Place>, strict: bool) -> Self {
+        if strict {
+            Self::error(code, message, place)
         } else {
-            ("hint", Diagnostic::hint)
-        };
+            Self::new("hint", Diagnostic::hint, code, message, place)
+        }
+    }
+    fn new(
+        severity: &'static str,
+        build: fn(String, Span) -> Diagnostic,
+        code: &'static str,
+        message: String,
+        place: Option<Place>,
+    ) -> Self {
+        let (subject, span) = place.map(|p| ((p.kind, p.name), p.span)).unzip();
         Self {
             severity,
+            code,
+            subject,
             message: message.clone(),
             diagnostic: span.map(|s| build(message, s)),
             foreign: None,
+        }
+    }
+    fn syntax(message: String, diagnostic: Diagnostic) -> Self {
+        Self {
+            severity: "error",
+            code: CheckCode::SyntaxError.code(),
+            subject: None,
+            message,
+            diagnostic: Some(diagnostic),
+            foreign: None,
+        }
+    }
+    /// The finding, pointing into another programme's text.
+    fn within(self, source: &SourceText) -> Self {
+        Self {
+            foreign: self.diagnostic.is_some().then(|| source.clone()),
+            ..self
         }
     }
 }
@@ -175,13 +199,11 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
         Ok(parsed) => parsed,
         Err(diagnostics) => {
             out.failed = true;
-            out.findings
-                .extend(diagnostics.into_iter().map(|d| Finding {
-                    severity: "error",
-                    message: d.message.clone(),
-                    diagnostic: Some(d),
-                    foreign: None,
-                }));
+            out.findings.extend(
+                diagnostics
+                    .into_iter()
+                    .map(|d| Finding::syntax(d.message.clone(), d)),
+            );
             return Ok(out);
         }
     };
@@ -194,20 +216,25 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
             out.findings.extend(
                 errors
                     .iter()
-                    .map(|e| Finding::error(e.to_string(), map.span_for_error(e))),
+                    .map(|e| Finding::error(e.code(), e.to_string(), map.place_error(e))),
             );
             return Ok(out);
         }
     };
     for finding in &morpholog_postgres::validate_declarations(prepared.program()) {
         out.failed = true;
-        out.findings.push(Finding::error(finding.to_string(), None));
+        out.findings.push(Finding::error(
+            CheckCode::ReservedPredicateMisdeclared.code(),
+            finding.to_string(),
+            map.place(DeclKind::Predicate, &finding.predicate),
+        ));
     }
     for lint in &morpholog_core::lints(&prepared) {
         out.failed |= args.strict;
         out.findings.push(Finding::lint(
+            lint.code(),
             lint.to_string(),
-            map.span_for_lint(lint),
+            map.place_lint(lint),
             args.strict,
         ));
     }
@@ -215,7 +242,11 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
     for path in &args.against {
         if let Err(e) = refuse_self_comparison(&args.file, path) {
             out.failed = true;
-            out.findings.push(Finding::error(e.to_string(), None));
+            out.findings.push(Finding::error(
+                CheckCode::AgainstItself.code(),
+                e.to_string(),
+                None,
+            ));
             continue;
         }
         match load_against(path) {
@@ -227,8 +258,9 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
                 for lint in &morpholog_core::shared_writer_lints(prepared.program(), &other) {
                     out.failed |= args.strict;
                     out.findings.push(Finding::lint(
+                        lint.code(),
                         format!("against {}: {lint}", path.display()),
-                        map.span_for_lint(lint),
+                        map.place_lint(lint),
                         args.strict,
                     ));
                 }
@@ -255,6 +287,7 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
         for (predicate, claims) in undeclared(prepared.program(), &others, &shapes) {
             out.failed |= args.strict;
             out.findings.push(Finding::lint(
+                CheckCode::StoredPredicateUndeclared.code(),
                 format!(
                     "stored predicate `{predicate}` has {} but is not declared by any \
                      supplied programme",
@@ -288,6 +321,7 @@ fn declaration_conflicts(
                 return None;
             }
             Some(Finding::error(
+                CheckCode::AgainstDeclaresDifferently.code(),
                 format!(
                     "against {}: predicate `{}` is declared ({}) here and ({}) there; \
                      each programme would miss the claims the other admits",
@@ -296,7 +330,7 @@ fn declaration_conflicts(
                     fields(decl),
                     fields(theirs),
                 ),
-                map.decl_span(DeclKind::Predicate, decl.name.as_str()),
+                map.place(DeclKind::Predicate, decl.name.as_str()),
             ))
         })
         .collect()
@@ -342,22 +376,32 @@ fn misfits(program: &Program, shapes: &[StoredShape], map: &SourceMap) -> Vec<Fi
         .map(|((d, misfit), claims)| {
             let decl = &program.predicates[d];
             let name = &decl.name;
-            let message = match misfit {
-                Misfit::Arity(stored) => format!(
-                    "predicate `{name}` declares {} ({}), but {} {stored}; no pattern in \
-                     this programme can match them",
-                    plural(decl.args.len(), "field", "fields"),
-                    fields(decl),
-                    plural(claims, "stored claim has", "stored claims have"),
+            let (code, message) = match misfit {
+                Misfit::Arity(stored) => (
+                    CheckCode::StoredFieldCount,
+                    format!(
+                        "predicate `{name}` declares {} ({}), but {} {stored}; no pattern in \
+                         this programme can match them",
+                        plural(decl.args.len(), "field", "fields"),
+                        fields(decl),
+                        plural(claims, "stored claim has", "stored claims have"),
+                    ),
                 ),
-                Misfit::Kind(i, stored) => format!(
-                    "field `{}` of predicate `{name}` is declared {}, but {} {stored} there",
-                    decl.args[i].name,
-                    decl.args[i].kind,
-                    plural(claims, "stored claim holds", "stored claims hold"),
+                Misfit::Kind(i, stored) => (
+                    CheckCode::StoredFieldKind,
+                    format!(
+                        "field `{}` of predicate `{name}` is declared {}, but {} {stored} there",
+                        decl.args[i].name,
+                        decl.args[i].kind,
+                        plural(claims, "stored claim holds", "stored claims hold"),
+                    ),
                 ),
             };
-            Finding::error(message, map.decl_span(DeclKind::Predicate, name.as_str()))
+            Finding::error(
+                code.code(),
+                message,
+                map.place(DeclKind::Predicate, name.as_str()),
+            )
         })
         .collect()
 }
@@ -418,17 +462,18 @@ fn refuse_self_comparison(file: &Path, against: &Path) -> anyhow::Result<()> {
 /// lints). On failure, the findings name the path and carry its source.
 fn load_against(path: &Path) -> Result<Program, Vec<Finding>> {
     let against = path.display();
-    let source = crate::commands::read_source(path)
-        .map_err(|e| vec![Finding::error(format!("against {against}: {e:#}"), None)])?;
+    let source = crate::commands::read_source(path).map_err(|e| {
+        vec![Finding::error(
+            CheckCode::AgainstUnreadable.code(),
+            format!("against {against}: {e:#}"),
+            None,
+        )]
+    })?;
     let (program, map) = source.parse().map_err(|diagnostics| {
         diagnostics
             .into_iter()
             .map(|d| {
-                Finding::foreign_error(
-                    format!("against {against}: {}", d.message),
-                    Some(d),
-                    &source,
-                )
+                Finding::syntax(format!("against {against}: {}", d.message), d).within(&source)
             })
             .collect::<Vec<_>>()
     })?;
@@ -437,10 +482,7 @@ fn load_against(path: &Path) -> Result<Program, Vec<Finding>> {
             .iter()
             .map(|e| {
                 let message = format!("against {against}: {e}");
-                let diagnostic = map
-                    .span_for_error(e)
-                    .map(|span| Diagnostic::error(message.clone(), span));
-                Finding::foreign_error(message, diagnostic, &source)
+                Finding::error(e.code(), message, map.place_error(e)).within(&source)
             })
             .collect::<Vec<_>>()
     })?;
@@ -448,7 +490,14 @@ fn load_against(path: &Path) -> Result<Program, Vec<Finding>> {
     if !policy.is_empty() {
         return Err(policy
             .iter()
-            .map(|f| Finding::error(format!("against {against}: {f}"), None))
+            .map(|f| {
+                Finding::error(
+                    CheckCode::ReservedPredicateMisdeclared.code(),
+                    format!("against {against}: {f}"),
+                    map.place(DeclKind::Predicate, &f.predicate),
+                )
+                .within(&source)
+            })
             .collect());
     }
     Ok(prepared.program().clone())

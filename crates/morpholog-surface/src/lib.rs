@@ -25,5 +25,5 @@ mod source_text;
 
 pub use diagnostics::{Diagnostic, Severity, Span, line_col};
 pub use parser::{parse_expression, parse_program, parse_program_with_sources, parse_value_expr};
-pub use source_map::{DeclKind, SourceMap};
+pub use source_map::{DeclKind, Place, SourceMap};
 pub use source_text::{Location, SourceText};
