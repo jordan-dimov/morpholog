@@ -1850,6 +1850,7 @@ pub morpholog_core::ValidationError::DigestArgumentKind::context: morpholog_core
 pub morpholog_core::ValidationError::DigestArgumentKind::kind: morpholog_core::PredicateArgKind
 pub morpholog_core::ValidationError::DigestArgumentKind::position: usize
 pub morpholog_core::ValidationError::DisciplineDuplicateClause
+pub morpholog_core::ValidationError::DisciplineDuplicateClause::clause: usize
 pub morpholog_core::ValidationError::DisciplineDuplicateClause::predicate: alloc::string::String
 pub morpholog_core::ValidationError::DisciplineLineageUnfit
 pub morpholog_core::ValidationError::DisciplineLineageUnfit::lineage: alloc::string::String

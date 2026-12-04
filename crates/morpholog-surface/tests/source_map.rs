@@ -228,6 +228,33 @@ fn a_lint_resolves_to_its_invariant() {
 }
 
 #[test]
+fn each_duplicated_clause_is_placed_at_its_repeat() {
+    let source = r#"
+program twice
+
+predicate Item(id: Subject, label: Subject)
+    unique by (id, label)
+    append only
+    unique by (id)
+    append only
+    unique by (id)
+"#;
+    let (program, map) = parse_program_with_sources(source).expect("parses");
+    let placed: Vec<_> = program
+        .validate()
+        .expect_err("two clauses are repeated")
+        .iter()
+        .filter(|e| matches!(e, ValidationError::DisciplineDuplicateClause { .. }))
+        .map(|e| map.span_for_error(e).expect("the clause is in the source"))
+        .collect();
+    let last = |clause: &str| {
+        let start = source.rfind(clause).expect("in the source");
+        start..start + clause.len()
+    };
+    assert_eq!(placed, [last("append only"), last("unique by (id)")]);
+}
+
+#[test]
 fn line_col_is_one_based_lines_and_columns() {
     assert_eq!(line_col(SOURCE, 0), (1, 1));
     let intent_offset = SOURCE.find("intent NotifyAudit").unwrap();
