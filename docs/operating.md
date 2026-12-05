@@ -14,7 +14,10 @@ The binary moves, the programmes do not. The full account is
 1. Stop every process on the database: resident sessions, `serve`, outbox
    workers, the service. A process that keeps running writes under the old schema
    until it restarts.
-2. Back up: `pg_dump "$DATABASE_URL" > before-upgrade.sql`.
+2. Back up: `pg_dump "$DATABASE_URL" > before-upgrade.sql`. Then, with the
+   old binary, save a checkpoint for step 8:
+   `morpholog audit checkpoint --database-url "$DATABASE_URL" > before-upgrade.json`.
+   If your checkpoints are signed, sign this one too.
 3. Try the release on a copy, `createdb -T live trial`, then drop it
    before the live run ([why the copy warns about roles](install.md#upgrading-an-existing-database)).
    Optional for a large record, to time the migration. Required when the
@@ -46,8 +49,9 @@ The binary moves, the programmes do not. The full account is
    writer login still delivers, since the writer keeps `UPDATE` on the
    delivery columns. The executor is for when no process that can
    propose should hold the external credential.
-8. `morpholog audit verify --database-url "$DATABASE_URL"`. `passes`
-   true: the record still agrees with itself. `tree_size` counts every
+8. `morpholog audit verify --anchor-file before-upgrade.json --database-url "$DATABASE_URL"`.
+   `passes` true: the record still agrees with itself, and the upgrade
+   changed none of the history before it. `tree_size` counts every
    audit row, the migration's control rows included.
 9. When the release notes say the semantics version moved, check each
    programme you serve, unchanged, on the copy. Each check answers a
