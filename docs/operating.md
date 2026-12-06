@@ -17,13 +17,16 @@ The binary moves, the programmes do not. The full account is
 2. Back up: `pg_dump "$DATABASE_URL" > before-upgrade.sql`. Then, with the
    old binary, save a checkpoint for step 8:
    `morpholog audit checkpoint --database-url "$DATABASE_URL" > before-upgrade.json`.
-   If your checkpoints are signed, sign this one too.
-3. Try the release on a copy, `createdb -T live trial`, then drop it
-   before the live run ([why the copy warns about roles](install.md#upgrading-an-existing-database)).
+   If your checkpoints are signed, sign this one too. Keep the file away
+   from the database's host: anyone who can rewrite the database could
+   rewrite a copy kept next to it.
+3. Try the release on a copy first: `createdb -T live trial`, run steps
+   4 to 12 on it with the new binary, then drop it. Only then run those
+   steps on the live database
+   ([why the copy warns about roles](install.md#upgrading-an-existing-database)).
    Optional for a large record, to time the migration. Required when the
-   release notes say the semantics version moved: run steps 4 to 12 on the
-   copy with the new binary first, since what changed there changes on the
-   live database too.
+   release notes say the semantics version moved, since what changed on
+   the copy changes on the live database too.
 4. `morpholog migrate --check --database-url "$DATABASE_URL"`. Exit 1
    until the schema is current. A staged migration reports
    `activation_preflight`: the estimated preparation time and writer
@@ -52,7 +55,11 @@ The binary moves, the programmes do not. The full account is
 8. `morpholog audit verify --anchor-file before-upgrade.json --database-url "$DATABASE_URL"`.
    `passes` true: the record still agrees with itself, and the upgrade
    changed none of the history before it. `tree_size` counts every
-   audit row, the migration's control rows included.
+   audit row, the migration's control rows included. If you signed the
+   checkpoint, add `--require-signing-key <key.pub>`, the public key
+   `audit keygen` wrote, so the signature must be by the key you expect;
+   add `--require-signatures-from <tree_size>` if earlier checkpoints are
+   unsigned.
 9. When the release notes say the semantics version moved, check each
    programme you serve, unchanged, on the copy. Each check answers a
    different question, and none answers another's:
@@ -63,7 +70,7 @@ The binary moves, the programmes do not. The full account is
    | `morpholog rehearse a.morph --database-url "$DATABASE_URL"` | Every past proposal re-decided: a `would_error` row is one that errors under this binary when re-decided against the prefix before it ([what each row class means](embedder-integration.md#when-the-programme-changes-and-the-ledger-stays)). |
    | `morpholog inspect derived a.morph <Derived> --database-url "$DATABASE_URL"`, for every derived claim | Each derived claim still computes from today's state. A rehearsal re-decides proposals and never reads a derived claim, so it cannot show this. |
    | step 12, the views | Each live view still reads. |
-   | step 8, `audit verify` | The record still agrees with itself. |
+   | step 8, `audit verify` | The record still agrees with itself, and the history before the upgrade is unchanged. |
 
    A derived claim that errors errs whole: `inspect derived` returns no
    rows, only the error, because the kernel computes the claim as one
