@@ -8,6 +8,13 @@
 -- set-valued: identity is (predicate_name, arguments). The runtime
 -- serialises arguments as a JSONB array of positional values; decimals
 -- are serialised as JSON strings to avoid float-precision drift.
+--
+-- Functions prefer SQL-standard bodies (`RETURN expr`). They are bound
+-- when the function is created, so nothing is looked up when a query
+-- runs, and a caller needs no access to this schema. A string body is
+-- parsed again as its caller, and a PL/pgSQL body resolves the names it
+-- uses as its caller. Use PL/pgSQL where procedural execution gives a
+-- concrete benefit, and name the benefit beside the function.
 
 
 -- Apply in one transaction that stops at the first error:
@@ -83,9 +90,18 @@ INSERT INTO deployment_identity DEFAULT VALUES;
 -- is the database encoding, fixed for the database's life. The plain
 -- text-to-bytea cast cannot be used here - it parses backslash escapes
 -- and refuses the `\"` every quoted string produces.
+--
+-- PL/pgSQL, so the planner never tries to inline it. It cannot inline a
+-- body that calls a stable function, and PostgreSQL 19 retries for every
+-- index on every plan (bug #19936). The built-ins are qualified, so the
+-- caller's search_path cannot reach them.
 CREATE FUNCTION claim_digest(args jsonb) RETURNS bytea
-    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-    RETURN sha256(convert_to(args::text, 'UTF8'));
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+BEGIN
+    RETURN pg_catalog.sha256(pg_catalog.convert_to(args::text, 'UTF8'));
+END
+$$;
 
 -- Nanoseconds since the Unix epoch of a stored timestamp argument, the
 -- coordinate the compiled checks order instants by. The stored text is
@@ -366,9 +382,7 @@ COMMENT ON FUNCTION rat_norm_v1(numeric, numeric) IS 'morpholog rat norm v1';
 -- A decimal as a fraction: its units over a power of ten.
 CREATE FUNCTION rat_v1(x numeric) RETURNS numeric[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-AS $$
-    SELECT morpholog.rat_norm_v1(x * (10::numeric ^ scale(x)), 10::numeric ^ scale(x))
-$$;
+    RETURN morpholog.rat_norm_v1(x * (10::numeric ^ scale(x)), 10::numeric ^ scale(x));
 COMMENT ON FUNCTION rat_v1(numeric) IS 'morpholog rat v1';
 
 -- A live view's exact `numeric` held to the budget: the value, or NULL
@@ -377,56 +391,69 @@ COMMENT ON FUNCTION rat_v1(numeric) IS 'morpholog rat v1';
 -- within the budget, so the exact test runs only past that.
 CREATE FUNCTION dec_budget_v1(x numeric) RETURNS numeric
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-AS $$
-    SELECT CASE
+    RETURN CASE
         WHEN abs(x) < 1e600 AND scale(x) <= 600 THEN x
         WHEN morpholog.rat_v1(x) IS NOT NULL THEN x
-    END
-$$;
+    END;
 COMMENT ON FUNCTION dec_budget_v1(numeric) IS 'morpholog dec budget v1';
 
 CREATE FUNCTION rat_add_v1(a numeric[], b numeric[]) RETURNS numeric[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-AS $$
-    SELECT morpholog.rat_norm_v1(a[1] * b[2] + b[1] * a[2], a[2] * b[2])
-$$;
+    RETURN morpholog.rat_norm_v1(a[1] * b[2] + b[1] * a[2], a[2] * b[2]);
 COMMENT ON FUNCTION rat_add_v1(numeric[], numeric[]) IS 'morpholog rat add v1';
 
 CREATE FUNCTION rat_sub_v1(a numeric[], b numeric[]) RETURNS numeric[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-AS $$
-    SELECT morpholog.rat_norm_v1(a[1] * b[2] - b[1] * a[2], a[2] * b[2])
-$$;
+    RETURN morpholog.rat_norm_v1(a[1] * b[2] - b[1] * a[2], a[2] * b[2]);
 COMMENT ON FUNCTION rat_sub_v1(numeric[], numeric[]) IS 'morpholog rat sub v1';
 
 CREATE FUNCTION rat_mul_v1(a numeric[], b numeric[]) RETURNS numeric[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-AS $$
-    SELECT morpholog.rat_norm_v1(a[1] * b[1], a[2] * b[2])
-$$;
+    RETURN morpholog.rat_norm_v1(a[1] * b[1], a[2] * b[2]);
 COMMENT ON FUNCTION rat_mul_v1(numeric[], numeric[]) IS 'morpholog rat mul v1';
 
 -- NULL on a zero divisor, through rat_norm_v1's zero denominator.
 CREATE FUNCTION rat_div_v1(a numeric[], b numeric[]) RETURNS numeric[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-AS $$
-    SELECT morpholog.rat_norm_v1(a[1] * b[2], a[2] * b[1])
-$$;
+    RETURN morpholog.rat_norm_v1(a[1] * b[2], a[2] * b[1]);
 COMMENT ON FUNCTION rat_div_v1(numeric[], numeric[]) IS 'morpholog rat div v1';
 
 -- The remainder with the dividend's sign, a - b * trunc(a / b), as the
 -- kernel's `Fraction::rem`. `div` truncates toward zero.
+-- PL/pgSQL: a view calls a SQL body here, row by row, at a third more
+-- per read.
 CREATE FUNCTION rat_rem_v1(a numeric[], b numeric[]) RETURNS numeric[]
     LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
 DECLARE
-    q numeric;
+    budget constant numeric := 2::numeric ^ 4096;
+    n numeric;
+    d numeric;
+    g numeric;
 BEGIN
     IF b[1] = 0 THEN
         RETURN NULL;
     END IF;
-    q := div(a[1] * b[2], a[2] * b[1]);
-    RETURN morpholog.rat_norm_v1(a[1] * b[2] - q * b[1] * a[2], a[2] * b[2]);
+    n := a[1] * b[2] - div(a[1] * b[2], a[2] * b[1]) * b[1] * a[2];
+    d := a[2] * b[2];
+    -- rat_norm_v1, written out: a call by name would be resolved as the
+    -- view's reader.
+    IF d = 0 THEN
+        RETURN NULL;
+    END IF;
+    g := gcd(n, d);
+    IF g > 1 THEN
+        n := div(n, g);
+        d := div(d, g);
+    END IF;
+    IF d < 0 THEN
+        n := -n;
+        d := -d;
+    END IF;
+    IF abs(n) >= budget OR d >= budget THEN
+        RETURN NULL;
+    END IF;
+    RETURN ARRAY[trunc(n), trunc(d)];
 END
 $$;
 COMMENT ON FUNCTION rat_rem_v1(numeric[], numeric[]) IS 'morpholog rat rem v1';
@@ -450,39 +477,57 @@ COMMENT ON FUNCTION rat_abs_v1(numeric[]) IS 'morpholog rat abs v1';
 
 CREATE FUNCTION rat_min_v1(a numeric[], b numeric[]) RETURNS numeric[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-AS $$
-    SELECT CASE WHEN morpholog.rat_cmp_v1(a, b) <= 0 THEN a ELSE b END
-$$;
+    RETURN CASE WHEN morpholog.rat_cmp_v1(a, b) <= 0 THEN a ELSE b END;
 COMMENT ON FUNCTION rat_min_v1(numeric[], numeric[]) IS 'morpholog rat min v1';
 
 CREATE FUNCTION rat_max_v1(a numeric[], b numeric[]) RETURNS numeric[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-AS $$
-    SELECT CASE WHEN morpholog.rat_cmp_v1(a, b) >= 0 THEN a ELSE b END
-$$;
+    RETURN CASE WHEN morpholog.rat_cmp_v1(a, b) >= 0 THEN a ELSE b END;
 COMMENT ON FUNCTION rat_max_v1(numeric[], numeric[]) IS 'morpholog rat max v1';
 
 -- The multiple of q nearest to a, halves away from zero: the kernel's
 -- `round`. NULL for a quantum that is not positive and past the budget.
+-- PL/pgSQL: a view calls a SQL body here, row by row, at a third more
+-- per read.
 CREATE FUNCTION rat_round_v1(a numeric[], q numeric[]) RETURNS numeric[]
     LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
 DECLARE
+    budget constant numeric := 2::numeric ^ 4096;
     rn numeric := a[1] * q[2];
     rd numeric := a[2] * q[1];
     k numeric;
-    rest numeric;
-    result numeric[];
+    n numeric;
+    d numeric;
+    g numeric;
 BEGIN
     IF q[1] <= 0 THEN
         RETURN NULL;
     END IF;
     k := div(rn, rd);
-    rest := rn - k * rd;
-    IF 2 * abs(rest) >= rd THEN
+    IF 2 * abs(rn - k * rd) >= rd THEN
         k := k + sign(rn);
     END IF;
-    RETURN morpholog.rat_norm_v1(k * q[1], q[2]);
+    n := k * q[1];
+    d := q[2];
+    -- rat_norm_v1, written out: a call by name would be resolved as the
+    -- view's reader.
+    IF d = 0 THEN
+        RETURN NULL;
+    END IF;
+    g := gcd(n, d);
+    IF g > 1 THEN
+        n := div(n, g);
+        d := div(d, g);
+    END IF;
+    IF d < 0 THEN
+        n := -n;
+        d := -d;
+    END IF;
+    IF abs(n) >= budget OR d >= budget THEN
+        RETURN NULL;
+    END IF;
+    RETURN ARRAY[trunc(n), trunc(d)];
 END
 $$;
 COMMENT ON FUNCTION rat_round_v1(numeric[], numeric[]) IS 'morpholog rat round v1';
@@ -529,8 +574,7 @@ COMMENT ON FUNCTION rat_decimal_v1(numeric[]) IS 'morpholog rat decimal v1';
 -- decimal or a quantity where a decimal holds it, else a fraction.
 CREATE FUNCTION rat_tagged_v1(a numeric[], u text) RETURNS jsonb
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-AS $$
-    SELECT CASE
+    RETURN CASE
         WHEN a IS NULL THEN NULL::jsonb
         WHEN morpholog.rat_decimal_v1(a) IS NOT NULL AND u IS NULL THEN
             jsonb_build_object('type', 'decimal', 'value', trim_scale(morpholog.rat_decimal_v1(a))::text)
@@ -540,8 +584,7 @@ AS $$
             jsonb_build_object('type', 'fraction', 'value', jsonb_build_object('numerator', trim_scale(a[1])::text, 'denominator', trim_scale(a[2])::text))
         ELSE
             jsonb_build_object('type', 'fraction', 'value', jsonb_build_object('numerator', trim_scale(a[1])::text, 'denominator', trim_scale(a[2])::text, 'unit', u))
-    END
-$$;
+    END;
 COMMENT ON FUNCTION rat_tagged_v1(numeric[], text) IS 'morpholog rat tagged v1';
 
 -- An exact total, as the kernel's `ExactSum`: the state is a numerator
@@ -584,9 +627,7 @@ COMMENT ON FUNCTION rat_sum_step_v1(numeric[], numeric[]) IS 'morpholog rat sum 
 
 CREATE FUNCTION rat_sum_final_v1(state numeric[]) RETURNS numeric[]
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-AS $$
-    SELECT CASE WHEN state IS NULL THEN NULL ELSE morpholog.rat_norm_v1(state[1], state[2]) END
-$$;
+    RETURN CASE WHEN state IS NULL THEN NULL ELSE morpholog.rat_norm_v1(state[1], state[2]) END;
 COMMENT ON FUNCTION rat_sum_final_v1(numeric[]) IS 'morpholog rat sum final v1';
 
 CREATE AGGREGATE rat_sum_v1(numeric[]) (
@@ -607,33 +648,91 @@ COMMENT ON AGGREGATE rat_sum_v1(numeric[]) IS 'morpholog rat sum v1';
 -- payload whole. Versioned in its name because an expression index is
 -- built over its digest: a key with other semantics is a new function,
 -- so the index expression changes with it and provisioning rebuilds.
+--
+-- PL/pgSQL: a SQL body costs several times as much a call. A collection
+-- is walked with explicit stacks, not by recursion, so the body names no
+-- function of this schema and a view's reader needs no access to it. The
+-- walk visits elements in order, computing each scalar's key on the
+-- visit, so a malformed value raises what the recursive definition did.
 CREATE FUNCTION value_key_v1(v jsonb) RETURNS jsonb
     LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
 DECLARE
+    pending jsonb[];
+    np int;
+    sizes int[];
+    leaves jsonb[];
+    nv int;
+    keys jsonb[];
+    nk int;
+    children jsonb[];
+    node jsonb;
+    items jsonb;
     tag text;
-    elements jsonb;
+    n int;
 BEGIN
-    IF jsonb_typeof(v) <> 'object' THEN
+    IF jsonb_typeof(v) <> 'object' OR v ->> 'type' IS NULL THEN
         RETURN jsonb_build_array('raw', v);
     END IF;
     tag := v ->> 'type';
-    IF tag IS NULL THEN
-        RETURN jsonb_build_array('raw', v);
+    IF tag = 'decimal' THEN
+        RETURN jsonb_build_array(tag, trim_scale((v ->> 'value')::numeric)::text);
+    ELSIF tag = 'quantity' THEN
+        RETURN jsonb_build_array(tag, v -> 'value' ->> 'unit', trim_scale((v -> 'value' ->> 'amount')::numeric)::text);
+    ELSIF tag <> 'collection' THEN
+        RETURN jsonb_build_array(tag, v -> 'value');
     END IF;
-    CASE tag
-        WHEN 'decimal' THEN
-            RETURN jsonb_build_array(tag, trim_scale((v ->> 'value')::numeric)::text);
-        WHEN 'quantity' THEN
-            RETURN jsonb_build_array(tag, v -> 'value' ->> 'unit', trim_scale((v -> 'value' ->> 'amount')::numeric)::text);
-        WHEN 'collection' THEN
-            SELECT coalesce(jsonb_agg(morpholog.value_key_v1(element) ORDER BY ordinal), '[]'::jsonb)
-              INTO elements
-              FROM jsonb_array_elements(v -> 'value') WITH ORDINALITY AS items(element, ordinal);
-            RETURN jsonb_build_array(tag, elements);
+    pending := ARRAY[v];
+    np := 1;
+    sizes := '{}';
+    leaves := '{}';
+    nv := 0;
+    keys := '{}';
+    nk := 0;
+    WHILE np > 0 LOOP
+        node := pending[np];
+        np := np - 1;
+        nv := nv + 1;
+        tag := CASE WHEN jsonb_typeof(node) = 'object' THEN node ->> 'type' END;
+        IF tag = 'collection' THEN
+            items := node -> 'value';
+            IF jsonb_typeof(items) = 'object' THEN
+                RAISE EXCEPTION 'cannot extract elements from an object' USING ERRCODE = '22023';
+            ELSIF jsonb_typeof(items) <> 'array' THEN
+                RAISE EXCEPTION 'cannot extract elements from a scalar' USING ERRCODE = '22023';
+            END IF;
+            n := coalesce(jsonb_array_length(items), 0);
+            sizes[nv] := n;
+            FOR k IN REVERSE n - 1 .. 0 LOOP
+                np := np + 1;
+                pending[np] := items -> k;
+            END LOOP;
         ELSE
-            RETURN jsonb_build_array(tag, v -> 'value');
-    END CASE;
+            sizes[nv] := NULL;
+            leaves[nv] := CASE
+                WHEN tag IS NULL THEN jsonb_build_array('raw', node)
+                WHEN tag = 'decimal' THEN jsonb_build_array(tag, trim_scale((node ->> 'value')::numeric)::text)
+                WHEN tag = 'quantity' THEN jsonb_build_array(tag, node -> 'value' ->> 'unit', trim_scale((node -> 'value' ->> 'amount')::numeric)::text)
+                ELSE jsonb_build_array(tag, node -> 'value')
+            END;
+        END IF;
+    END LOOP;
+    FOR i IN REVERSE nv .. 1 LOOP
+        n := sizes[i];
+        nk := nk + 1;
+        IF n IS NULL THEN
+            keys[nk] := leaves[i];
+        ELSE
+            -- The elements' keys are the last n, the first element's on top.
+            children := '{}';
+            FOR j IN 1 .. n LOOP
+                children[j] := keys[nk - j];
+            END LOOP;
+            nk := nk - n;
+            keys[nk] := jsonb_build_array('collection', to_jsonb(children));
+        END IF;
+    END LOOP;
+    RETURN keys[1];
 END
 $$;
 
@@ -1324,4 +1423,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (32, 'rejection_compared_branches'),
     (33, 'index_positions'),
     (34, 'exact_fractions'),
-    (35, 'timestamp_nanos_calendar');
+    (35, 'timestamp_nanos_calendar'),
+    (36, 'function_bodies');

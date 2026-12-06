@@ -616,12 +616,30 @@ async fn a_view_that_divided_before_the_migration_fails_naming_the_fix() {
     .unwrap();
 
     // The database as migration 33 left it: the division of migration 026,
-    // and no record of 34. The fraction functions 34 creates may stay, as
-    // it accepts them where they are exactly its own.
+    // none of the fraction functions 34 creates, and no record of 34 or
+    // anything after it.
     morpholog_postgres::initialise_schema(&pool).await.unwrap();
     sqlx::raw_sql(
         "DROP FUNCTION morpholog.decimal_div_v1(numeric, numeric);
-         DELETE FROM morpholog.schema_migrations WHERE version = 34;",
+         DROP AGGREGATE morpholog.rat_sum_v1(numeric[]);
+         DROP FUNCTION morpholog.rat_sum_final_v1(numeric[]),
+             morpholog.rat_sum_step_v1(numeric[], numeric[]),
+             morpholog.rat_tagged_v1(numeric[], text),
+             morpholog.rat_decimal_v1(numeric[]),
+             morpholog.rat_round_v1(numeric[], numeric[]),
+             morpholog.rat_max_v1(numeric[], numeric[]),
+             morpholog.rat_min_v1(numeric[], numeric[]),
+             morpholog.rat_abs_v1(numeric[]),
+             morpholog.rat_cmp_v1(numeric[], numeric[]),
+             morpholog.rat_rem_v1(numeric[], numeric[]),
+             morpholog.rat_div_v1(numeric[], numeric[]),
+             morpholog.rat_mul_v1(numeric[], numeric[]),
+             morpholog.rat_sub_v1(numeric[], numeric[]),
+             morpholog.rat_add_v1(numeric[], numeric[]),
+             morpholog.dec_budget_v1(numeric),
+             morpholog.rat_v1(numeric),
+             morpholog.rat_norm_v1(numeric, numeric);
+         DELETE FROM morpholog.schema_migrations WHERE version >= 34;",
     )
     .execute(&pool)
     .await
@@ -662,7 +680,7 @@ async fn a_view_that_divided_before_the_migration_fails_naming_the_fix() {
     let report = report.expect("the database at 33 migrates");
     assert_eq!(
         report.applied.iter().map(|m| m.version).collect::<Vec<_>>(),
-        vec![34]
+        (34..=morpholog_postgres::head_version()).collect::<Vec<_>>()
     );
     let error = share.expect_err("the old quotient is not read").to_string();
     assert!(
@@ -801,4 +819,672 @@ async fn a_baseline_database_is_behind_until_migrated_and_then_keeps_a_gate_witn
             && rows[1].compared_branches.is_none(),
         "a row from before the columns decodes with them absent"
     );
+}
+
+/// A programme keyed by collections, declared and held by a field of
+/// any kind, for the expression indexes migration 036 must leave usable.
+const BASKETS: &str = "program baskets
+predicate Tagged(item: Subject, tags: Collection, qty: Decimal)
+predicate Noted(item: Subject, note: Any, qty: Decimal)
+transformation tag(item, tags, qty: Decimal):
+    admit Tagged(item, tags, qty)
+transformation note(item, note: Any, qty: Decimal):
+    admit Noted(item, note, qty)
+";
+
+async fn admit_basket(pool: &PgPool, act: &str, item: &str, key: morpholog_core::EvalValue) {
+    let p = morpholog_surface::parse_program(BASKETS).expect("baskets parses");
+    let args = vec![
+        morpholog_test_support::subj(item),
+        key,
+        morpholog_test_support::dec(1),
+    ];
+    let outcome = common::propose_pg_with_test_actor(
+        pool,
+        &common::pg_program(p.clone()),
+        p.transformation(act).unwrap(),
+        args,
+    )
+    .await
+    .unwrap();
+    common::expect_committed(outcome);
+}
+
+/// `{1.<zeros>, x}` and `{{2.5<zeros>}, {}}`: collections whose decimal
+/// is spelled with as many trailing zeros as asked, one key however many.
+fn basket(zeros: usize, nested: bool) -> morpholog_core::EvalValue {
+    use morpholog_core::EvalValue::Collection;
+    use morpholog_test_support::{dec_str, subj};
+    if nested {
+        Collection(vec![
+            Collection(vec![dec_str(&format!("2.5{}", "0".repeat(zeros)))]),
+            Collection(vec![]),
+        ])
+    } else {
+        Collection(vec![
+            dec_str(&format!("1.{}", "0".repeat(zeros + 1))),
+            subj("x"),
+        ])
+    }
+}
+
+/// The upgrade a v0.0.22 deployment makes to migration 036. Its claims,
+/// their stored digests, the primary key and programmes' expression
+/// indexes, over subjects and over collections, were all written with
+/// the old `claim_digest` and `value_key_v1`. Migrated:
+/// - every stored digest of the raw arguments is unchanged, and is what
+///   the new body computes;
+/// - apart from it, every value key an expression index is built on is
+///   unchanged, position by position;
+/// - the indexes find every claim, collections spelled differently as one
+///   key; a new claim is written and a duplicate refused;
+/// - nothing was rewritten or rebuilt, and the replaced functions are the
+///   same objects;
+/// - the audit record verifies against a checkpoint taken before.
+///
+/// The new digest cannot be redirected by the caller's `search_path`.
+#[tokio::test]
+async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
+    let Ok(base) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let name = format!("morpholog_function_bodies_{}", std::process::id());
+    let name = name.as_str();
+    let admin = morpholog_postgres::with_connection_defaults(&with_database(&base, "postgres"));
+    let admin_pool = sqlx::PgPool::connect(&admin).await.expect("maintenance db");
+    ddl(
+        &admin_pool,
+        format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+    )
+    .await
+    .unwrap();
+    ddl(&admin_pool, format!("CREATE DATABASE {name}"))
+        .await
+        .unwrap();
+    let pool = sqlx::PgPool::connect(&morpholog_postgres::with_connection_defaults(
+        &with_database(&base, name),
+    ))
+    .await
+    .unwrap();
+
+    // The database as v0.0.22 left it, with claims, an audit record and
+    // an expression index a programme provisioned.
+    morpholog_postgres::initialise_schema(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/functions_v0.0.22.sql"))
+        .execute(&pool)
+        .await
+        .expect("v0.0.22's functions");
+    sqlx::raw_sql("DELETE FROM morpholog.schema_migrations WHERE version >= 36")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for id in ["e1", "e2", "e3"] {
+        common::commit_entry(&pool, id).await;
+    }
+    for (item, zeros, nested) in [("t1", 0, false), ("t2", 1, false), ("t3", 0, true)] {
+        admit_basket(&pool, "tag", item, basket(zeros, nested)).await;
+        admit_basket(&pool, "note", item, basket(zeros, nested)).await;
+    }
+    admit_basket(&pool, "note", "n1", morpholog_test_support::dec_str("1.0")).await;
+    sqlx::raw_sql(
+        "CREATE INDEX journal_entry_by_entry ON morpholog.claims \
+         ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 0)))) \
+         WHERE predicate_name = 'JournalEntry';
+         CREATE INDEX tagged_by_tags ON morpholog.claims \
+         ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 1)))) \
+         WHERE predicate_name = 'Tagged';
+         CREATE INDEX noted_by_note ON morpholog.claims \
+         ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 1)))) \
+         WHERE predicate_name = 'Noted';",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let anchor = common::make_checkpoint(&pool).await;
+    let state = "SELECT predicate_name || ' ' || arguments::text || ' ' || encode(arguments_hash, 'hex') \
+                 FROM morpholog.claims ORDER BY 1";
+    let keys = "SELECT predicate_name || ' ' || arguments::text || ' ' || k || ' ' \
+                || encode(morpholog.claim_digest(morpholog.value_key_v1(arguments -> k)), 'hex') \
+                FROM morpholog.claims, generate_series(0, jsonb_array_length(arguments) - 1) k ORDER BY 1";
+    let storage = "SELECT c.relname::text || ' ' || c.relfilenode::text FROM pg_class c \
+                   WHERE c.oid = 'morpholog.claims'::regclass \
+                      OR c.oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = 'morpholog.claims'::regclass) \
+                   ORDER BY 1";
+    let functions = "SELECT proname::text || '(' || pg_get_function_identity_arguments(oid) || ') ' || oid::text || ' ' || proowner::text || ' ' \
+                     || coalesce(proacl::text, '') FROM pg_proc \
+                     WHERE pronamespace = 'morpholog'::regnamespace ORDER BY 1";
+    let read = async |sql: &str| -> Vec<String> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let (state_before, keys_before, storage_before, functions_before) = (
+        read(state).await,
+        read(keys).await,
+        read(storage).await,
+        read(functions).await,
+    );
+    let old_digest: String = sqlx::query_scalar(
+        "SELECT encode(morpholog.claim_digest('[{\"a\": \"\\u00e9\"}]'), 'hex')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let report = morpholog_postgres::apply_migrations(&pool)
+        .await
+        .expect("the database at 35 migrates");
+    assert_eq!(
+        report.applied.iter().map(|m| m.version).collect::<Vec<_>>(),
+        vec![36]
+    );
+    let language: String = sqlx::query_scalar(
+        "SELECT lanname::text FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang \
+         WHERE p.oid = 'morpholog.claim_digest(jsonb)'::regprocedure",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(language, "plpgsql", "the migration replaced the body");
+    let walks: bool = sqlx::query_scalar(
+        "SELECT prosrc NOT LIKE '%morpholog.%' FROM pg_proc \
+         WHERE oid = 'morpholog.value_key_v1(jsonb)'::regprocedure",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(walks, "the migration replaced the value key's body");
+
+    assert_eq!(read(state).await, state_before, "every claim and digest");
+    assert_eq!(read(keys).await, keys_before, "every indexed value key");
+    assert_eq!(
+        read(storage).await,
+        storage_before,
+        "no rewrite, no rebuild"
+    );
+    assert_eq!(
+        read(functions).await,
+        functions_before,
+        "same objects, owner, grants"
+    );
+    let stale: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM morpholog.claims WHERE arguments_hash <> morpholog.claim_digest(arguments)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stale, 0, "each stored digest is what the new body computes");
+    let new_digest: String = sqlx::query_scalar(
+        "SELECT encode(morpholog.claim_digest('[{\"a\": \"\\u00e9\"}]'), 'hex')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(new_digest, old_digest);
+
+    // Through the indexes alone, each claim is found by its own key.
+    let mut conn = pool.acquire().await.unwrap();
+    sqlx::raw_sql("SET enable_seqscan = off; SET enable_bitmapscan = off")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let rows: Vec<(String, serde_json::Value)> =
+        sqlx::query_as("SELECT predicate_name, arguments FROM morpholog.claims")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert!(rows.len() > 6, "the ledger admitted claims");
+    for (predicate, arguments) in &rows {
+        let found: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM morpholog.claims \
+             WHERE predicate_name = $1 AND arguments_hash = morpholog.claim_digest($2)",
+        )
+        .bind(predicate)
+        .bind(arguments)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(found, 1, "{predicate} {arguments}");
+    }
+    let by_entry = "SELECT count(*) FROM morpholog.claims WHERE predicate_name = 'JournalEntry' \
+                    AND morpholog.claim_digest(morpholog.value_key_v1(arguments -> 0)) \
+                      = morpholog.claim_digest(morpholog.value_key_v1('{\"type\":\"subject\",\"value\":\"e2\"}'))";
+    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {by_entry}")))
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("journal_entry_by_entry")),
+        "{plan:#?}"
+    );
+    let found: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(by_entry.to_string()))
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(found, 1);
+    let by_basket = async |conn: &mut sqlx::PgConnection,
+                           predicate: &str,
+                           index: &str,
+                           zeros: usize,
+                           nested: bool|
+           -> i64 {
+        let sought = serde_json::to_value(basket(zeros, nested)).unwrap();
+        let sql = format!(
+            "SELECT count(*) FROM morpholog.claims WHERE predicate_name = '{predicate}' \
+             AND morpholog.claim_digest(morpholog.value_key_v1(arguments -> 1)) \
+               = morpholog.claim_digest(morpholog.value_key_v1('{sought}'::jsonb))"
+        );
+        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {sql}")))
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        assert!(plan.iter().any(|line| line.contains(index)), "{plan:#?}");
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap()
+    };
+    for (predicate, index) in [("Tagged", "tagged_by_tags"), ("Noted", "noted_by_note")] {
+        assert_eq!(
+            by_basket(&mut conn, predicate, index, 2, false).await,
+            2,
+            "{predicate}"
+        );
+        assert_eq!(
+            by_basket(&mut conn, predicate, index, 3, true).await,
+            1,
+            "{predicate}"
+        );
+    }
+
+    // New writes, and a duplicate refused by the key.
+    admit_basket(&pool, "tag", "t4", basket(4, false)).await;
+    admit_basket(&pool, "note", "t4", basket(4, true)).await;
+    assert_eq!(
+        by_basket(&mut conn, "Tagged", "tagged_by_tags", 0, false).await,
+        3
+    );
+    assert_eq!(
+        by_basket(&mut conn, "Noted", "noted_by_note", 0, true).await,
+        2
+    );
+    drop(conn);
+    common::commit_entry(&pool, "e4").await;
+    let duplicate = sqlx::query(
+        "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in) \
+         SELECT predicate_name, arguments, asserted_in FROM morpholog.claims LIMIT 1",
+    )
+    .execute(&pool)
+    .await
+    .expect_err("a claim already admitted is the same key");
+    assert!(duplicate.to_string().contains("claims_pkey"), "{duplicate}");
+
+    let verified = morpholog_postgres::verify_audit_tree(&pool, Some(anchor))
+        .await
+        .expect("verifies");
+    assert!(
+        matches!(
+            verified,
+            morpholog_postgres::TreeVerification::Intact {
+                anchor: Some(_),
+                ..
+            }
+        ),
+        "{verified:?}"
+    );
+
+    // A caller's search_path cannot reach the built-ins the body calls.
+    sqlx::raw_sql(
+        "CREATE SCHEMA decoy;
+         CREATE FUNCTION decoy.sha256(bytea) RETURNS bytea LANGUAGE sql RETURN '\\x00'::bytea;
+         CREATE FUNCTION decoy.convert_to(text, name) RETURNS bytea LANGUAGE sql RETURN '\\x00'::bytea;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    sqlx::raw_sql("SET search_path = decoy, pg_catalog")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let under_decoy: String = sqlx::query_scalar(
+        "SELECT encode(morpholog.claim_digest('[{\"a\": \"\\u00e9\"}]'), 'hex')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    drop(conn);
+    pool.close().await;
+    ddl(
+        &admin_pool,
+        format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(under_decoy, old_digest);
+}
+
+/// Values to key with v0.0.22's `value_key_v1` and the current one: every
+/// kind, decimal spellings, quantity units, duplicates in order, empty,
+/// missing and nested collections, unknown tags, bare JSON, and malformed
+/// values, two faults in one value among them. Each is compared as its key
+/// or as its error's code and message, so the error a value raises first
+/// is part of the contract. Generated wide and deep collections follow.
+const VALUE_KEY_CORPUS: &str = r#"
+CREATE FUNCTION v0022.key_or_error(old bool, v jsonb) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE k jsonb;
+BEGIN
+    IF old THEN k := v0022.value_key_v1(v); ELSE k := morpholog.value_key_v1(v); END IF;
+    RETURN coalesce(k::text, 'SQL NULL');
+EXCEPTION WHEN others THEN
+    RETURN 'ERROR ' || SQLSTATE || ': ' || SQLERRM;
+END
+$$;
+CREATE TEMP TABLE corpus(v jsonb) ON COMMIT DROP;
+INSERT INTO corpus VALUES (NULL), ('null'), ('"bare"'), ('1'), ('[1, 2]'), ('{}'), ('{"x": 1}'), ('{"type": null}'),
+ ('{"type": "decimal", "value": "1.500"}'), ('{"type": "decimal", "value": "-0.000"}'), ('{"type": "decimal", "value": "1e3"}'),
+ ('{"type": "decimal", "value": "x"}'), ('{"type": "decimal"}'),
+ ('{"type": "quantity", "value": {"amount": "2.50", "unit": "MWh"}}'), ('{"type": "quantity", "value": {"amount": "2.5", "unit": "GWh"}}'),
+ ('{"type": "quantity", "value": {"amount": "bad", "unit": "MWh"}}'), ('{"type": "quantity"}'),
+ ('{"type": "subject", "value": "s"}'), ('{"type": "bool", "value": true}'), ('{"type": "date", "value": "2026-01-01"}'),
+ ('{"type": "future", "value": {"a": [1]}}'), ('{"type": "future", "value": {"type": "collection", "value": []}}'),
+ ('{"type": "collection"}'), ('{"type": "collection", "value": null}'), ('{"type": "collection", "value": []}'),
+ ('{"type": "collection", "value": {"a": 1}}'), ('{"type": "collection", "value": "s"}'), ('{"type": "collection", "value": 3}'),
+ ('{"type": "collection", "value": [1, null, "x", [1], {}, {"type": null}]}'),
+ ('{"type": "collection", "value": [{"type": "decimal", "value": "1.0"}, {"type": "decimal", "value": "1.00"}, {"type": "decimal", "value": "1.0"}]}'),
+ ('{"type": "collection", "value": [{"type": "collection", "value": []}, {"type": "collection"}, {"type": "collection", "value": [{"type": "collection", "value": [{"type": "decimal", "value": "0.10"}]}]}]}'),
+ ('{"type": "collection", "value": [{"type": "quantity", "value": {"amount": "1.0", "unit": "MWh"}}, {"type": "quantity", "value": {"amount": "1.0", "unit": "GWh"}}]}'),
+ ('{"type": "collection", "value": [{"type": "decimal", "value": "x"}, {"type": "collection", "value": 3}]}'),
+ ('{"type": "collection", "value": [{"type": "collection", "value": 3}, {"type": "decimal", "value": "x"}]}'),
+ ('{"type": "collection", "value": [{"type": "collection", "value": {"a": 1}}, {"type": "collection", "value": 3}]}'),
+ ('{"type": "collection", "value": [{"type": "collection", "value": 3}, {"type": "collection", "value": {"a": 1}}]}'),
+ ('{"type": "collection", "value": [{"type": "collection", "value": [{"type": "decimal", "value": "y"}]}, {"type": "decimal", "value": "x"}]}'),
+ ('{"type": "collection", "value": [{"type": "decimal", "value": "x"}, {"type": "collection", "value": [{"type": "collection", "value": "s"}]}]}');
+INSERT INTO corpus
+SELECT jsonb_build_object('type', 'collection', 'value', (
+           SELECT coalesce(jsonb_agg(CASE (n + k) % 5
+               WHEN 0 THEN jsonb_build_object('type', 'decimal', 'value', (k / 8.0)::text)
+               WHEN 1 THEN jsonb_build_object('type', 'subject', 'value', 's' || (k % 3))
+               WHEN 2 THEN jsonb_build_object('type', 'quantity', 'value', jsonb_build_object('amount', (k * 1.50)::text, 'unit', 'MWh'))
+               WHEN 3 THEN jsonb_build_object('type', 'collection', 'value', jsonb_build_array(jsonb_build_object('type', 'decimal', 'value', '2.00'), jsonb_build_object('type', 'subject', 'value', 'x')))
+               ELSE jsonb_build_object('type', 'collection', 'value', '[]'::jsonb) END ORDER BY k), '[]'::jsonb)
+             FROM generate_series(1, n) k))
+  FROM generate_series(0, 400) n;
+INSERT INTO corpus
+SELECT v FROM generate_series(1, 60) d, LATERAL (
+    WITH RECURSIVE nest(level, v) AS (
+        SELECT 0, jsonb_build_object('type', 'decimal', 'value', d || '.50')
+        UNION ALL
+        SELECT level + 1, jsonb_build_object('type', 'collection', 'value', jsonb_build_array(v, jsonb_build_object('type', 'subject', 'value', 'l' || level)))
+          FROM nest WHERE level < d
+    ) SELECT v FROM nest WHERE level = d
+) deepest;
+"#;
+
+/// Migration 036 changes how each replaced function's body is stored,
+/// never what it answers. v0.0.22's bodies, loaded beside the current
+/// ones, give the same answer for every pair of a grid of fractions,
+/// with zero divisors, quanta that are not positive, and decimals past
+/// the budget. The grid's schema is made inside a transaction that is
+/// rolled back, so the shared database keeps nothing of it.
+#[tokio::test]
+async fn the_replaced_functions_answer_as_v0_0_22_did() {
+    let pool = test_pool().await;
+    let mut tx = pool.begin().await.unwrap();
+    // Each old body calls the old ones it names, never their replacements.
+    let fixture = include_str!("fixtures/functions_v0.0.22.sql");
+    let mut old = fixture.to_string();
+    for name in fixture
+        .split("FUNCTION morpholog.")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('('))
+        .map(|(name, _)| name)
+    {
+        old = old.replace(&format!("morpholog.{name}("), &format!("v0022.{name}("));
+    }
+    assert!(
+        !old.contains("v0022.rat_norm_v1("),
+        "rat_norm_v1 is not replaced"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE SCHEMA v0022;\n{old}")))
+        .execute(&mut *tx)
+        .await
+        .expect("v0.0.22's functions load beside the current ones");
+    let disagreements: Vec<String> = sqlx::query_scalar(
+        "WITH r AS (
+             SELECT DISTINCT morpholog.rat_norm_v1(n, d) AS v
+               FROM generate_series(-9, 9) n, generate_series(1, 4) d
+         ),
+         p AS (SELECT a.v AS a, b.v AS b FROM r a, r b),
+         x AS (
+             SELECT x FROM unnest(ARRAY[0, 1.5, -2.25, 0.001, 1e599, -1e650, 1e-650, 123456789.987654321]::numeric[]) x
+         )
+         SELECT f || ' ' || a::text || ' ' || b::text FROM (
+             SELECT 'add' f, a, b, v0022.rat_add_v1(a, b) o, morpholog.rat_add_v1(a, b) n FROM p
+             UNION ALL SELECT 'sub', a, b, v0022.rat_sub_v1(a, b), morpholog.rat_sub_v1(a, b) FROM p
+             UNION ALL SELECT 'mul', a, b, v0022.rat_mul_v1(a, b), morpholog.rat_mul_v1(a, b) FROM p
+             UNION ALL SELECT 'div', a, b, v0022.rat_div_v1(a, b), morpholog.rat_div_v1(a, b) FROM p
+             UNION ALL SELECT 'rem', a, b, v0022.rat_rem_v1(a, b), morpholog.rat_rem_v1(a, b) FROM p
+             UNION ALL SELECT 'min', a, b, v0022.rat_min_v1(a, b), morpholog.rat_min_v1(a, b) FROM p
+             UNION ALL SELECT 'max', a, b, v0022.rat_max_v1(a, b), morpholog.rat_max_v1(a, b) FROM p
+             UNION ALL SELECT 'round', a, b, v0022.rat_round_v1(a, b), morpholog.rat_round_v1(a, b) FROM p
+             UNION ALL SELECT 'final', a, NULL, v0022.rat_sum_final_v1(a), morpholog.rat_sum_final_v1(a) FROM r AS s(a)
+             UNION ALL SELECT 'final', NULL, NULL, v0022.rat_sum_final_v1(NULL), morpholog.rat_sum_final_v1(NULL)
+             UNION ALL SELECT 'rat', ARRAY[x], NULL, v0022.rat_v1(x), morpholog.rat_v1(x) FROM x
+             UNION ALL SELECT 'budget', ARRAY[x], NULL, ARRAY[v0022.dec_budget_v1(x)], ARRAY[morpholog.dec_budget_v1(x)] FROM x
+         ) t WHERE o IS DISTINCT FROM n
+         UNION ALL
+         SELECT 'tagged ' || a::text || ' ' || coalesce(u, 'none') FROM r AS s(a), unnest(ARRAY[NULL, 'EUR']) u
+          WHERE v0022.rat_tagged_v1(a, u) IS DISTINCT FROM morpholog.rat_tagged_v1(a, u)
+         UNION ALL
+         SELECT 'digest ' || j::text FROM unnest(ARRAY['[]', '[1, \"\\u00e9\", {\"a\": null}]']::jsonb[]) j
+          WHERE v0022.claim_digest(j) IS DISTINCT FROM morpholog.claim_digest(j)",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::raw_sql(VALUE_KEY_CORPUS)
+        .execute(&mut *tx)
+        .await
+        .expect("the value-key corpus");
+    let key_disagreements: Vec<String> = sqlx::query_scalar(
+        "SELECT coalesce(v::text, 'NULL') || ': ' || v0022.key_or_error(true, v) || ' | ' || v0022.key_or_error(false, v)
+           FROM corpus WHERE v0022.key_or_error(true, v) IS DISTINCT FROM v0022.key_or_error(false, v)",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    let corpus: i64 = sqlx::query_scalar("SELECT count(*) FROM corpus")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(disagreements.is_empty(), "{disagreements:#?}");
+    assert_eq!(corpus, 499, "every value went in");
+    assert!(key_disagreements.is_empty(), "{key_disagreements:#?}");
+}
+
+/// The answers a live view's remainder, rounding and budget give, named:
+/// exact arithmetic, negative operands, halves away from zero, a zero
+/// divisor or quantum, NULL in and out, and each side of the 4096-bit
+/// budget. A fraction is `{numerator,denominator}`; NULL is the error.
+#[tokio::test]
+async fn the_view_arithmetic_answers_these_cases() {
+    let pool = test_pool().await;
+    let cases: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT c, v::text FROM (VALUES
+             ('1/3 + 1/6', morpholog.rat_add_v1('{1,3}', '{1,6}')),
+             ('1/3 - 1/2', morpholog.rat_sub_v1('{1,3}', '{1,2}')),
+             ('-2/3 * 3/4', morpholog.rat_mul_v1('{-2,3}', '{3,4}')),
+             ('1/3 / -2', morpholog.rat_div_v1('{1,3}', '{-2,1}')),
+             ('1 / 0', morpholog.rat_div_v1('{1,1}', '{0,1}')),
+             ('7 % 3', morpholog.rat_rem_v1('{7,1}', '{3,1}')),
+             ('-7 % 3', morpholog.rat_rem_v1('{-7,1}', '{3,1}')),
+             ('7 % -3', morpholog.rat_rem_v1('{7,1}', '{-3,1}')),
+             ('7/2 % 1/3', morpholog.rat_rem_v1('{7,2}', '{1,3}')),
+             ('7 % 0', morpholog.rat_rem_v1('{7,1}', '{0,1}')),
+             ('round(5/2, 1)', morpholog.rat_round_v1('{5,2}', '{1,1}')),
+             ('round(-5/2, 1)', morpholog.rat_round_v1('{-5,2}', '{1,1}')),
+             ('round(-7/4, 1/2)', morpholog.rat_round_v1('{-7,4}', '{1,2}')),
+             ('round(1/3, 1/100)', morpholog.rat_round_v1('{1,3}', '{1,100}')),
+             ('round(-1/3, 1/100)', morpholog.rat_round_v1('{-1,3}', '{1,100}')),
+             ('round(5/2, 0)', morpholog.rat_round_v1('{5,2}', '{0,1}')),
+             ('round(5/2, -1)', morpholog.rat_round_v1('{5,2}', '{-1,1}')),
+             ('round(NULL, 1)', morpholog.rat_round_v1(NULL, '{1,1}')),
+             ('NULL % 1', morpholog.rat_rem_v1(NULL, '{1,1}')),
+             ('1 % NULL', morpholog.rat_rem_v1('{1,1}', NULL)),
+             ('min(1/2, -1/2)', morpholog.rat_min_v1('{1,2}', '{-1,2}')),
+             ('max(1/2, -1/2)', morpholog.rat_max_v1('{1,2}', '{-1,2}')),
+             ('rat 1.250', morpholog.rat_v1(1.250)),
+             ('final NULL', morpholog.rat_sum_final_v1(NULL)),
+             ('final 2/4', morpholog.rat_sum_final_v1('{2,4}')),
+             ('2^4095 * 1 within', ARRAY[(morpholog.rat_mul_v1(ARRAY[2::numeric ^ 4095, 1], '{1,1}') IS NOT NULL)::int]::numeric[]),
+             ('2^4095 * 2 past', morpholog.rat_mul_v1(ARRAY[2::numeric ^ 4095, 1], '{2,1}')),
+             ('round(2^4096 - 3, 2) within', ARRAY[(morpholog.rat_round_v1(ARRAY[2::numeric ^ 4096 - 3, 1], '{2,1}') IS NOT NULL)::int]::numeric[]),
+             ('round(2^4096 - 1, 2) past', morpholog.rat_round_v1(ARRAY[2::numeric ^ 4096 - 1, 1], '{2,1}')),
+             ('budget 1e599', ARRAY[morpholog.dec_budget_v1(1e599) / 1e599]),
+             ('budget 2^4095 within', ARRAY[(morpholog.dec_budget_v1(trunc(2::numeric ^ 4095)) IS NOT NULL)::int]::numeric[]),
+             ('budget 2^4096 past', ARRAY[morpholog.dec_budget_v1(trunc(2::numeric ^ 4096))]),
+             ('budget NULL', ARRAY[morpholog.dec_budget_v1(NULL)])
+         ) AS t(c, v)",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let expected = [
+        ("1/3 + 1/6", Some("{1,2}")),
+        ("1/3 - 1/2", Some("{-1,6}")),
+        ("-2/3 * 3/4", Some("{-1,2}")),
+        ("1/3 / -2", Some("{-1,6}")),
+        ("1 / 0", None),
+        ("7 % 3", Some("{1,1}")),
+        ("-7 % 3", Some("{-1,1}")),
+        ("7 % -3", Some("{1,1}")),
+        ("7/2 % 1/3", Some("{1,6}")),
+        ("7 % 0", None),
+        ("round(5/2, 1)", Some("{3,1}")),
+        ("round(-5/2, 1)", Some("{-3,1}")),
+        ("round(-7/4, 1/2)", Some("{-2,1}")),
+        ("round(1/3, 1/100)", Some("{33,100}")),
+        ("round(-1/3, 1/100)", Some("{-33,100}")),
+        ("round(5/2, 0)", None),
+        ("round(5/2, -1)", None),
+        ("round(NULL, 1)", None),
+        ("NULL % 1", None),
+        ("1 % NULL", None),
+        ("min(1/2, -1/2)", Some("{-1,2}")),
+        ("max(1/2, -1/2)", Some("{1,2}")),
+        ("rat 1.250", Some("{5,4}")),
+        ("final NULL", None),
+        ("final 2/4", Some("{1,2}")),
+        ("2^4095 * 1 within", Some("{1}")),
+        ("2^4095 * 2 past", None),
+        ("round(2^4096 - 3, 2) within", Some("{1}")),
+        ("round(2^4096 - 1, 2) past", None),
+        ("budget 1e599", Some("{1.00000000000000000000}")),
+        ("budget 2^4095 within", Some("{1}")),
+        ("budget 2^4096 past", Some("{NULL}")),
+        ("budget NULL", Some("{NULL}")),
+    ];
+    let expected: Vec<(String, Option<String>)> = expected
+        .iter()
+        .map(|&(c, v)| (c.to_string(), v.map(str::to_string)))
+        .collect();
+    assert_eq!(cases, expected);
+}
+
+/// `rat_rem_v1` and `rat_round_v1` reduce their result with a copy of
+/// `rat_norm_v1`'s steps, so a reader needs no access to the schema. Each
+/// answers as a call to `rat_norm_v1` would, over a grid that reaches
+/// a fraction, an undefined operation and a result past the budget, so
+/// a change to the budget or the reduction cannot reach one copy alone.
+#[tokio::test]
+async fn remainder_and_rounding_reduce_as_rat_norm_does() {
+    let pool = test_pool().await;
+    let (pairs, rem_differs, round_differs, rem_past, round_past, rem_fraction, round_fraction): (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+    ) = sqlx::query_as(
+        "WITH r AS (
+             SELECT DISTINCT morpholog.rat_norm_v1(n, d) AS v
+             FROM generate_series(-12, 12) n, generate_series(1, 6) d
+             UNION SELECT ARRAY[2::numeric ^ 4096 - 1, 1]
+             UNION SELECT ARRAY[1 - 2::numeric ^ 4096, 1]
+             UNION SELECT ARRAY[2::numeric ^ 4095, 3]
+             UNION SELECT ARRAY[1, 2::numeric ^ 4096 - 1]
+         ), w AS (
+             SELECT morpholog.rat_rem_v1(a.v, b.v) AS rem,
+                    CASE WHEN b.v[1] = 0 THEN NULL ELSE morpholog.rat_norm_v1(
+                        a.v[1] * b.v[2] - div(a.v[1] * b.v[2], a.v[2] * b.v[1]) * b.v[1] * a.v[2],
+                        a.v[2] * b.v[2]) END AS rem_norm,
+                    morpholog.rat_round_v1(a.v, b.v) AS rnd,
+                    CASE WHEN b.v[1] <= 0 THEN NULL ELSE morpholog.rat_norm_v1(
+                        (div(a.v[1] * b.v[2], a.v[2] * b.v[1])
+                         + CASE WHEN 2 * abs(a.v[1] * b.v[2]
+                                    - div(a.v[1] * b.v[2], a.v[2] * b.v[1]) * (a.v[2] * b.v[1]))
+                                    >= a.v[2] * b.v[1]
+                                THEN sign(a.v[1] * b.v[2]) ELSE 0 END) * b.v[1],
+                        b.v[2]) END AS rnd_norm,
+                    b.v[1] <> 0 AS rem_defined,
+                    b.v[1] > 0 AS rnd_defined
+             FROM r a, r b
+         )
+         SELECT count(*),
+                count(*) FILTER (WHERE rem IS DISTINCT FROM rem_norm),
+                count(*) FILTER (WHERE rnd IS DISTINCT FROM rnd_norm),
+                count(*) FILTER (WHERE rem_defined AND rem IS NULL),
+                count(*) FILTER (WHERE rnd_defined AND rnd IS NULL),
+                count(*) FILTER (WHERE rem[2] <> 1),
+                count(*) FILTER (WHERE rnd[2] <> 1)
+         FROM w",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((rem_differs, round_differs), (0, 0), "over {pairs} pairs");
+    for (what, n) in [
+        ("a remainder past the budget", rem_past),
+        ("a rounding past the budget", round_past),
+        ("a remainder that is a fraction", rem_fraction),
+        ("a rounding that is a fraction", round_fraction),
+    ] {
+        assert!(n > 0, "the grid reaches {what}");
+    }
+}
+
+/// The functions whose body names this schema and is resolved as its
+/// caller, a string or PL/pgSQL body, each with why no view's reader
+/// reaches it. Such a body refuses a caller without access to the schema,
+/// so a new one is a decision, not a drift. The behavioural tests in
+/// `sql_views_pg` remain the authority on what a reader can read.
+#[tokio::test]
+async fn only_these_functions_name_the_schema_as_their_caller() {
+    let pool = test_pool().await;
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT proname::text FROM pg_proc
+          WHERE pronamespace = 'morpholog'::regnamespace
+            AND prosqlbody IS NULL AND prosrc LIKE '%morpholog.%'
+          ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let allowed = [
+        // The audit log's insert trigger: only a writer reaches it.
+        "audit_order_assign",
+        // Called only by views a binary before v0.0.17 generated, which
+        // v0.0.22 required regenerating.
+        "decimal_round_v1",
+        // Called only by compiled checks, which run as the writer: a live
+        // view's `round` is exact, `rat_round_v1`.
+        "decimal_round_v2",
+    ];
+    assert_eq!(found, allowed);
 }
