@@ -420,11 +420,42 @@ COMMENT ON FUNCTION rat_div_v1(numeric[], numeric[]) IS 'morpholog rat div v1';
 
 -- The remainder with the dividend's sign, a - b * trunc(a / b), as the
 -- kernel's `Fraction::rem`. `div` truncates toward zero.
+-- PL/pgSQL: a view calls a SQL body here, row by row, at a third more
+-- per read.
 CREATE FUNCTION rat_rem_v1(a numeric[], b numeric[]) RETURNS numeric[]
-    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-    RETURN CASE WHEN b[1] = 0 THEN NULL
-        ELSE morpholog.rat_norm_v1(a[1] * b[2] - div(a[1] * b[2], a[2] * b[1]) * b[1] * a[2], a[2] * b[2])
-    END;
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    budget constant numeric := 2::numeric ^ 4096;
+    n numeric;
+    d numeric;
+    g numeric;
+BEGIN
+    IF b[1] = 0 THEN
+        RETURN NULL;
+    END IF;
+    n := a[1] * b[2] - div(a[1] * b[2], a[2] * b[1]) * b[1] * a[2];
+    d := a[2] * b[2];
+    -- rat_norm_v1, written out: a call by name would be resolved as the
+    -- view's reader.
+    IF d = 0 THEN
+        RETURN NULL;
+    END IF;
+    g := gcd(n, d);
+    IF g > 1 THEN
+        n := div(n, g);
+        d := div(d, g);
+    END IF;
+    IF d < 0 THEN
+        n := -n;
+        d := -d;
+    END IF;
+    IF abs(n) >= budget OR d >= budget THEN
+        RETURN NULL;
+    END IF;
+    RETURN ARRAY[trunc(n), trunc(d)];
+END
+$$;
 COMMENT ON FUNCTION rat_rem_v1(numeric[], numeric[]) IS 'morpholog rat rem v1';
 
 -- -1, 0 or 1: the denominators are positive, so cross-multiplying orders.
@@ -456,15 +487,49 @@ COMMENT ON FUNCTION rat_max_v1(numeric[], numeric[]) IS 'morpholog rat max v1';
 
 -- The multiple of q nearest to a, halves away from zero: the kernel's
 -- `round`. NULL for a quantum that is not positive and past the budget.
+-- PL/pgSQL: a view calls a SQL body here, row by row, at a third more
+-- per read.
 CREATE FUNCTION rat_round_v1(a numeric[], q numeric[]) RETURNS numeric[]
-    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-    RETURN CASE WHEN q[1] <= 0 THEN NULL
-        ELSE morpholog.rat_norm_v1(
-            (div(a[1] * q[2], a[2] * q[1])
-             + CASE WHEN 2 * abs(a[1] * q[2] - div(a[1] * q[2], a[2] * q[1]) * (a[2] * q[1])) >= a[2] * q[1]
-                    THEN sign(a[1] * q[2]) ELSE 0 END) * q[1],
-            q[2])
-    END;
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    budget constant numeric := 2::numeric ^ 4096;
+    rn numeric := a[1] * q[2];
+    rd numeric := a[2] * q[1];
+    k numeric;
+    n numeric;
+    d numeric;
+    g numeric;
+BEGIN
+    IF q[1] <= 0 THEN
+        RETURN NULL;
+    END IF;
+    k := div(rn, rd);
+    IF 2 * abs(rn - k * rd) >= rd THEN
+        k := k + sign(rn);
+    END IF;
+    n := k * q[1];
+    d := q[2];
+    -- rat_norm_v1, written out: a call by name would be resolved as the
+    -- view's reader.
+    IF d = 0 THEN
+        RETURN NULL;
+    END IF;
+    g := gcd(n, d);
+    IF g > 1 THEN
+        n := div(n, g);
+        d := div(d, g);
+    END IF;
+    IF d < 0 THEN
+        n := -n;
+        d := -d;
+    END IF;
+    IF abs(n) >= budget OR d >= budget THEN
+        RETURN NULL;
+    END IF;
+    RETURN ARRAY[trunc(n), trunc(d)];
+END
+$$;
 COMMENT ON FUNCTION rat_round_v1(numeric[], numeric[]) IS 'morpholog rat round v1';
 
 -- The decimal holding exactly this value, else NULL: a denominator of

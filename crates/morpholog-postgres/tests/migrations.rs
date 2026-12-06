@@ -1395,6 +1395,70 @@ async fn the_view_arithmetic_answers_these_cases() {
     assert_eq!(cases, expected);
 }
 
+/// `rat_rem_v1` and `rat_round_v1` reduce their result with a copy of
+/// `rat_norm_v1`'s steps, so a reader needs no access to the schema. Each
+/// answers as a call to `rat_norm_v1` would, over a grid that reaches
+/// a fraction, an undefined operation and a result past the budget, so
+/// a change to the budget or the reduction cannot reach one copy alone.
+#[tokio::test]
+async fn remainder_and_rounding_reduce_as_rat_norm_does() {
+    let pool = test_pool().await;
+    let (pairs, rem_differs, round_differs, rem_past, round_past, rem_fraction, round_fraction): (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+    ) = sqlx::query_as(
+        "WITH r AS (
+             SELECT DISTINCT morpholog.rat_norm_v1(n, d) AS v
+             FROM generate_series(-12, 12) n, generate_series(1, 6) d
+             UNION SELECT ARRAY[2::numeric ^ 4096 - 1, 1]
+             UNION SELECT ARRAY[1 - 2::numeric ^ 4096, 1]
+             UNION SELECT ARRAY[2::numeric ^ 4095, 3]
+             UNION SELECT ARRAY[1, 2::numeric ^ 4096 - 1]
+         ), w AS (
+             SELECT morpholog.rat_rem_v1(a.v, b.v) AS rem,
+                    CASE WHEN b.v[1] = 0 THEN NULL ELSE morpholog.rat_norm_v1(
+                        a.v[1] * b.v[2] - div(a.v[1] * b.v[2], a.v[2] * b.v[1]) * b.v[1] * a.v[2],
+                        a.v[2] * b.v[2]) END AS rem_norm,
+                    morpholog.rat_round_v1(a.v, b.v) AS rnd,
+                    CASE WHEN b.v[1] <= 0 THEN NULL ELSE morpholog.rat_norm_v1(
+                        (div(a.v[1] * b.v[2], a.v[2] * b.v[1])
+                         + CASE WHEN 2 * abs(a.v[1] * b.v[2]
+                                    - div(a.v[1] * b.v[2], a.v[2] * b.v[1]) * (a.v[2] * b.v[1]))
+                                    >= a.v[2] * b.v[1]
+                                THEN sign(a.v[1] * b.v[2]) ELSE 0 END) * b.v[1],
+                        b.v[2]) END AS rnd_norm,
+                    b.v[1] <> 0 AS rem_defined,
+                    b.v[1] > 0 AS rnd_defined
+             FROM r a, r b
+         )
+         SELECT count(*),
+                count(*) FILTER (WHERE rem IS DISTINCT FROM rem_norm),
+                count(*) FILTER (WHERE rnd IS DISTINCT FROM rnd_norm),
+                count(*) FILTER (WHERE rem_defined AND rem IS NULL),
+                count(*) FILTER (WHERE rnd_defined AND rnd IS NULL),
+                count(*) FILTER (WHERE rem[2] <> 1),
+                count(*) FILTER (WHERE rnd[2] <> 1)
+         FROM w",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((rem_differs, round_differs), (0, 0), "over {pairs} pairs");
+    for (what, n) in [
+        ("a remainder past the budget", rem_past),
+        ("a rounding past the budget", round_past),
+        ("a remainder that is a fraction", rem_fraction),
+        ("a rounding that is a fraction", round_fraction),
+    ] {
+        assert!(n > 0, "the grid reaches {what}");
+    }
+}
+
 /// The functions whose body names this schema and is resolved as its
 /// caller, a string or PL/pgSQL body, each with why no view's reader
 /// reaches it. Such a body refuses a caller without access to the schema,

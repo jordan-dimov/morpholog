@@ -1,9 +1,11 @@
 -- Function bodies a reader's query and a plan no longer re-parse.
 --
--- The functions a live view calls that call this schema's own get
--- SQL-standard bodies, bound when created. A string body was parsed
--- again as the view's reader, and so was a PL/pgSQL body naming this
--- schema, so a reader granted only the views was refused (#974).
+-- A live view's functions no longer name this schema in a body resolved
+-- as the caller. A string body was parsed again as the view's reader,
+-- and so was a PL/pgSQL body naming this schema, so a reader granted
+-- only the views was refused (#974). Most get SQL-standard bodies, bound
+-- when created. rat_rem_v1 and rat_round_v1 are PL/pgSQL, faster in a
+-- view, and reduce their result without calling rat_norm_v1.
 -- value_key_v1 stays PL/pgSQL and walks a collection without calling
 -- itself by name. Every key is the one it gave before, so no
 -- expression index over it changes.
@@ -51,10 +53,39 @@ CREATE OR REPLACE FUNCTION morpholog.rat_div_v1(a numeric[], b numeric[]) RETURN
     RETURN morpholog.rat_norm_v1(a[1] * b[2], a[2] * b[1]);
 
 CREATE OR REPLACE FUNCTION morpholog.rat_rem_v1(a numeric[], b numeric[]) RETURNS numeric[]
-    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-    RETURN CASE WHEN b[1] = 0 THEN NULL
-        ELSE morpholog.rat_norm_v1(a[1] * b[2] - div(a[1] * b[2], a[2] * b[1]) * b[1] * a[2], a[2] * b[2])
-    END;
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    budget constant numeric := 2::numeric ^ 4096;
+    n numeric;
+    d numeric;
+    g numeric;
+BEGIN
+    IF b[1] = 0 THEN
+        RETURN NULL;
+    END IF;
+    n := a[1] * b[2] - div(a[1] * b[2], a[2] * b[1]) * b[1] * a[2];
+    d := a[2] * b[2];
+    -- rat_norm_v1, written out: a call by name would be resolved as the
+    -- view's reader.
+    IF d = 0 THEN
+        RETURN NULL;
+    END IF;
+    g := gcd(n, d);
+    IF g > 1 THEN
+        n := div(n, g);
+        d := div(d, g);
+    END IF;
+    IF d < 0 THEN
+        n := -n;
+        d := -d;
+    END IF;
+    IF abs(n) >= budget OR d >= budget THEN
+        RETURN NULL;
+    END IF;
+    RETURN ARRAY[trunc(n), trunc(d)];
+END
+$$;
 
 CREATE OR REPLACE FUNCTION morpholog.rat_min_v1(a numeric[], b numeric[]) RETURNS numeric[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
@@ -65,14 +96,46 @@ CREATE OR REPLACE FUNCTION morpholog.rat_max_v1(a numeric[], b numeric[]) RETURN
     RETURN CASE WHEN morpholog.rat_cmp_v1(a, b) >= 0 THEN a ELSE b END;
 
 CREATE OR REPLACE FUNCTION morpholog.rat_round_v1(a numeric[], q numeric[]) RETURNS numeric[]
-    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-    RETURN CASE WHEN q[1] <= 0 THEN NULL
-        ELSE morpholog.rat_norm_v1(
-            (div(a[1] * q[2], a[2] * q[1])
-             + CASE WHEN 2 * abs(a[1] * q[2] - div(a[1] * q[2], a[2] * q[1]) * (a[2] * q[1])) >= a[2] * q[1]
-                    THEN sign(a[1] * q[2]) ELSE 0 END) * q[1],
-            q[2])
-    END;
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    budget constant numeric := 2::numeric ^ 4096;
+    rn numeric := a[1] * q[2];
+    rd numeric := a[2] * q[1];
+    k numeric;
+    n numeric;
+    d numeric;
+    g numeric;
+BEGIN
+    IF q[1] <= 0 THEN
+        RETURN NULL;
+    END IF;
+    k := div(rn, rd);
+    IF 2 * abs(rn - k * rd) >= rd THEN
+        k := k + sign(rn);
+    END IF;
+    n := k * q[1];
+    d := q[2];
+    -- rat_norm_v1, written out: a call by name would be resolved as the
+    -- view's reader.
+    IF d = 0 THEN
+        RETURN NULL;
+    END IF;
+    g := gcd(n, d);
+    IF g > 1 THEN
+        n := div(n, g);
+        d := div(d, g);
+    END IF;
+    IF d < 0 THEN
+        n := -n;
+        d := -d;
+    END IF;
+    IF abs(n) >= budget OR d >= budget THEN
+        RETURN NULL;
+    END IF;
+    RETURN ARRAY[trunc(n), trunc(d)];
+END
+$$;
 
 CREATE OR REPLACE FUNCTION morpholog.rat_tagged_v1(a numeric[], u text) RETURNS jsonb
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
