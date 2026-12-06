@@ -746,3 +746,127 @@ async fn a_live_claim_that_cannot_compute_still_fails_the_refresh() {
     .unwrap();
     assert_eq!(error.as_deref(), Some("sum_range"));
 }
+
+const FIGURES_FIXTURE: &str = "program figures\n\
+    predicate Line(order: Subject, line: Subject, qty: Decimal, price: Decimal)\n\
+    transformation add(order, line, qty, price):\n    admit Line(order, line, qty, price)\n\
+    predicate OrderFigures(order: Subject, total: Decimal, net: Decimal, thirds: Decimal, \
+    tenths: Decimal, left: Decimal, share: Decimal)\n\
+    derived OrderFigures(order):\n    over Line(order: order, ..)\n    \
+        value total = sum(q * p | Line(order: order, qty: q, price: p, ..))\n    \
+        value net = sum(q | Line(order: order, qty: q, ..)) - sum(p | Line(order: order, price: p, ..))\n    \
+        value thirds = round(sum(q | Line(order: order, qty: q, ..)) / 3, 0.01)\n    \
+        value tenths = round(sum(q | Line(order: order, qty: q, ..)), 0.1)\n    \
+        value left = sum(q | Line(order: order, qty: q, ..)) % 7\n    \
+        value share = sum(q | Line(order: order, qty: q, ..)) / 3\n";
+
+/// What a reader holds who is granted only the view surface: USAGE on its
+/// schema and SELECT on its views, and nothing on Morpholog's own schema.
+/// Every column of a live view that adds, subtracts, multiplies, divides,
+/// rounds and takes a remainder reads for it exactly as for the owner,
+/// the row whose share no decimal holds included, while the claims table
+/// stays closed to it for reading and writing. Each read is on a fresh
+/// connection, where nothing the owner ran is cached.
+#[tokio::test]
+async fn a_reader_granted_only_the_views_reads_every_live_column() {
+    let pool = test_pool().await;
+    if !common::session_is_superuser(&pool).await {
+        eprintln!("skipped: acting as another role needs a superuser session");
+        return;
+    }
+    reset(&pool).await;
+    let p = parse_program(FIGURES_FIXTURE).expect("figures parses");
+    p.validate().expect("figures validates");
+    for (order, line, qty, price) in [
+        ("o1", "l1", "10", "2.5"),
+        ("o1", "l2", "4", "1.1"),
+        ("o2", "l3", "9", "3"),
+    ] {
+        let args = vec![
+            EvalValue::Subject(order.into()),
+            EvalValue::Subject(line.into()),
+            EvalValue::Decimal(qty.parse().unwrap()),
+            EvalValue::Decimal(price.parse().unwrap()),
+        ];
+        let outcome = common::propose_pg_with_test_actor(
+            &pool,
+            &common::pg_program(p.clone()),
+            p.transformation("add").unwrap(),
+            args,
+        )
+        .await
+        .expect("add proposes");
+        assert!(
+            matches!(
+                outcome,
+                morpholog_postgres::PgProposalOutcome::Committed { .. }
+            ),
+            "{outcome:?}"
+        );
+    }
+    apply(&pool, &render_with_live(&p, &["OrderFigures"]))
+        .await
+        .expect("script applies");
+
+    // Roles belong to the cluster, and the gate runs this suite in several
+    // databases at once, so each run makes a role of its own.
+    let reader = format!("views_reader_{}", std::process::id());
+    common::recreate_roles(
+        &pool,
+        &[&reader],
+        &[
+            &format!("CREATE ROLE {reader} NOLOGIN"),
+            &format!("GRANT USAGE ON SCHEMA morpholog_views TO {reader}"),
+            &format!("GRANT SELECT ON ALL TABLES IN SCHEMA morpholog_views TO {reader}"),
+        ],
+    )
+    .await;
+    let rows = "SELECT to_jsonb(v)::text FROM morpholog_views.order_figures v ORDER BY v.\"order\"";
+    let as_owner: Vec<String> = sqlx::query_scalar(rows).fetch_all(&pool).await.unwrap();
+    let reader_pool = common::gateway_pool(reader.clone()).await;
+    let as_reader = sqlx::query_scalar::<_, String>(rows)
+        .fetch_all(&reader_pool)
+        .await;
+    let claims_read = sqlx::query("SELECT count(*) FROM morpholog.claims")
+        .execute(&reader_pool)
+        .await;
+    let claims_write = sqlx::query("DELETE FROM morpholog.claims")
+        .execute(&reader_pool)
+        .await;
+    reader_pool.close().await;
+    common::drop_roles_if_present(&pool, &[&reader]).await;
+
+    let as_reader = as_reader.expect("the reader reads the live view");
+    assert_eq!(as_reader, as_owner);
+    let o1: serde_json::Value = serde_json::from_str(&as_owner[0]).unwrap();
+    let o2: serde_json::Value = serde_json::from_str(&as_owner[1]).unwrap();
+    assert_eq!(o1["_morpholog_error"], "value", "{o1}");
+    assert_eq!(
+        (
+            &o2["total"],
+            &o2["net"],
+            &o2["thirds"],
+            &o2["tenths"],
+            &o2["left"],
+            &o2["share"]
+        ),
+        (
+            &serde_json::json!(27),
+            &serde_json::json!(6),
+            &serde_json::json!(3),
+            &serde_json::json!(9),
+            &serde_json::json!(2),
+            &serde_json::json!(3)
+        ),
+        "{o2}"
+    );
+    for refused in [claims_read, claims_write] {
+        let error = refused
+            .expect_err("the claims table stays closed")
+            .to_string();
+        assert!(
+            error.contains("permission denied for schema morpholog"),
+            "{error}"
+        );
+    }
+}
