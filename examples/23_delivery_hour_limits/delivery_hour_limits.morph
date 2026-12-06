@@ -145,6 +145,13 @@ transformation publish_prices(calendar, local_date):
 -- unwind trades, it raises a breach to be managed, which is another
 -- act and another record.
 --
+-- Checking only the new trade's hours is enough here because capture
+-- only adds to the book. A limit check must cover every hour the act
+-- changes, including hours where it takes something away. An act that
+-- amends or cancels a trade also changes the hours the trade leaves:
+-- if that trade was offsetting another, the book there moves further
+-- out, so those hours need checking too.
+--
 -- The hour-by-hour check sums the book once for every hour of the
 -- window, so a month-long trade sums it 744 times. A book's position
 -- only changes where a trade starts or ends, which gives a cheaper
