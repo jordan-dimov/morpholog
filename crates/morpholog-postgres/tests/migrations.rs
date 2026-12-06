@@ -821,15 +821,68 @@ async fn a_baseline_database_is_behind_until_migrated_and_then_keeps_a_gate_witn
     );
 }
 
+/// A programme keyed by collections, declared and held by a field of
+/// any kind, for the expression indexes migration 036 must leave usable.
+const BASKETS: &str = "program baskets
+predicate Tagged(item: Subject, tags: Collection, qty: Decimal)
+predicate Noted(item: Subject, note: Any, qty: Decimal)
+transformation tag(item, tags, qty: Decimal):
+    admit Tagged(item, tags, qty)
+transformation note(item, note: Any, qty: Decimal):
+    admit Noted(item, note, qty)
+";
+
+async fn admit_basket(pool: &PgPool, act: &str, item: &str, key: morpholog_core::EvalValue) {
+    let p = morpholog_surface::parse_program(BASKETS).expect("baskets parses");
+    let args = vec![
+        morpholog_test_support::subj(item),
+        key,
+        morpholog_test_support::dec(1),
+    ];
+    let outcome = common::propose_pg_with_test_actor(
+        pool,
+        &common::pg_program(p.clone()),
+        p.transformation(act).unwrap(),
+        args,
+    )
+    .await
+    .unwrap();
+    common::expect_committed(outcome);
+}
+
+/// `{1.<zeros>, x}` and `{{2.5<zeros>}, {}}`: collections whose decimal
+/// is spelled with as many trailing zeros as asked, one key however many.
+fn basket(zeros: usize, nested: bool) -> morpholog_core::EvalValue {
+    use morpholog_core::EvalValue::Collection;
+    use morpholog_test_support::{dec_str, subj};
+    if nested {
+        Collection(vec![
+            Collection(vec![dec_str(&format!("2.5{}", "0".repeat(zeros)))]),
+            Collection(vec![]),
+        ])
+    } else {
+        Collection(vec![
+            dec_str(&format!("1.{}", "0".repeat(zeros + 1))),
+            subj("x"),
+        ])
+    }
+}
+
 /// The upgrade a v0.0.22 deployment makes to migration 036. Its claims,
-/// their stored digests, the primary key and a programme's expression
-/// index were all written with the old `claim_digest`. Migrated, every
-/// stored digest is the one the new body computes, the indexes find
-/// every claim, a new claim is written and a duplicate refused, nothing
-/// was rewritten or rebuilt, the replaced functions are the same
-/// objects, and the audit record verifies against a checkpoint taken
-/// before. The new body cannot be redirected by the caller's
-/// `search_path`.
+/// their stored digests, the primary key and programmes' expression
+/// indexes, over subjects and over collections, were all written with
+/// the old `claim_digest` and `value_key_v1`. Migrated:
+/// - every stored digest of the raw arguments is unchanged, and is what
+///   the new body computes;
+/// - apart from it, every value key an expression index is built on is
+///   unchanged, position by position;
+/// - the indexes find every claim, collections spelled differently as one
+///   key; a new claim is written and a duplicate refused;
+/// - nothing was rewritten or rebuilt, and the replaced functions are the
+///   same objects;
+/// - the audit record verifies against a checkpoint taken before.
+///
+/// The new digest cannot be redirected by the caller's `search_path`.
 #[tokio::test]
 async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
     let Ok(base) = std::env::var("DATABASE_URL") else {
@@ -868,10 +921,21 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
     for id in ["e1", "e2", "e3"] {
         common::commit_entry(&pool, id).await;
     }
+    for (item, zeros, nested) in [("t1", 0, false), ("t2", 1, false), ("t3", 0, true)] {
+        admit_basket(&pool, "tag", item, basket(zeros, nested)).await;
+        admit_basket(&pool, "note", item, basket(zeros, nested)).await;
+    }
+    admit_basket(&pool, "note", "n1", morpholog_test_support::dec_str("1.0")).await;
     sqlx::raw_sql(
         "CREATE INDEX journal_entry_by_entry ON morpholog.claims \
          ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 0)))) \
-         WHERE predicate_name = 'JournalEntry'",
+         WHERE predicate_name = 'JournalEntry';
+         CREATE INDEX tagged_by_tags ON morpholog.claims \
+         ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 1)))) \
+         WHERE predicate_name = 'Tagged';
+         CREATE INDEX noted_by_note ON morpholog.claims \
+         ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 1)))) \
+         WHERE predicate_name = 'Noted';",
     )
     .execute(&pool)
     .await
@@ -879,6 +943,9 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
     let anchor = common::make_checkpoint(&pool).await;
     let state = "SELECT predicate_name || ' ' || arguments::text || ' ' || encode(arguments_hash, 'hex') \
                  FROM morpholog.claims ORDER BY 1";
+    let keys = "SELECT predicate_name || ' ' || arguments::text || ' ' || k || ' ' \
+                || encode(morpholog.claim_digest(morpholog.value_key_v1(arguments -> k)), 'hex') \
+                FROM morpholog.claims, generate_series(0, jsonb_array_length(arguments) - 1) k ORDER BY 1";
     let storage = "SELECT c.relname::text || ' ' || c.relfilenode::text FROM pg_class c \
                    WHERE c.oid = 'morpholog.claims'::regclass \
                       OR c.oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = 'morpholog.claims'::regclass) \
@@ -892,8 +959,9 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
             .await
             .unwrap()
     };
-    let (state_before, storage_before, functions_before) = (
+    let (state_before, keys_before, storage_before, functions_before) = (
         read(state).await,
+        read(keys).await,
         read(storage).await,
         read(functions).await,
     );
@@ -919,8 +987,17 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
     .await
     .unwrap();
     assert_eq!(language, "plpgsql", "the migration replaced the body");
+    let walks: bool = sqlx::query_scalar(
+        "SELECT prosrc NOT LIKE '%morpholog.%' FROM pg_proc \
+         WHERE oid = 'morpholog.value_key_v1(jsonb)'::regprocedure",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(walks, "the migration replaced the value key's body");
 
     assert_eq!(read(state).await, state_before, "every claim and digest");
+    assert_eq!(read(keys).await, keys_before, "every indexed value key");
     assert_eq!(
         read(storage).await,
         storage_before,
@@ -987,9 +1064,53 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
         .await
         .unwrap();
     assert_eq!(found, 1);
-    drop(conn);
+    let by_basket = async |conn: &mut sqlx::PgConnection,
+                           predicate: &str,
+                           index: &str,
+                           zeros: usize,
+                           nested: bool|
+           -> i64 {
+        let sought = serde_json::to_value(basket(zeros, nested)).unwrap();
+        let sql = format!(
+            "SELECT count(*) FROM morpholog.claims WHERE predicate_name = '{predicate}' \
+             AND morpholog.claim_digest(morpholog.value_key_v1(arguments -> 1)) \
+               = morpholog.claim_digest(morpholog.value_key_v1('{sought}'::jsonb))"
+        );
+        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {sql}")))
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        assert!(plan.iter().any(|line| line.contains(index)), "{plan:#?}");
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap()
+    };
+    for (predicate, index) in [("Tagged", "tagged_by_tags"), ("Noted", "noted_by_note")] {
+        assert_eq!(
+            by_basket(&mut conn, predicate, index, 2, false).await,
+            2,
+            "{predicate}"
+        );
+        assert_eq!(
+            by_basket(&mut conn, predicate, index, 3, true).await,
+            1,
+            "{predicate}"
+        );
+    }
 
     // New writes, and a duplicate refused by the key.
+    admit_basket(&pool, "tag", "t4", basket(4, false)).await;
+    admit_basket(&pool, "note", "t4", basket(4, true)).await;
+    assert_eq!(
+        by_basket(&mut conn, "Tagged", "tagged_by_tags", 0, false).await,
+        3
+    );
+    assert_eq!(
+        by_basket(&mut conn, "Noted", "noted_by_note", 0, true).await,
+        2
+    );
+    drop(conn);
     common::commit_entry(&pool, "e4").await;
     let duplicate = sqlx::query(
         "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in) \
@@ -1045,6 +1166,63 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
     assert_eq!(under_decoy, old_digest);
 }
 
+/// Values to key with v0.0.22's `value_key_v1` and the current one: every
+/// kind, decimal spellings, quantity units, duplicates in order, empty,
+/// missing and nested collections, unknown tags, bare JSON, and malformed
+/// values, two faults in one value among them. Each is compared as its key
+/// or as its error's code and message, so the error a value raises first
+/// is part of the contract. Generated wide and deep collections follow.
+const VALUE_KEY_CORPUS: &str = r#"
+CREATE FUNCTION v0022.key_or_error(old bool, v jsonb) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE k jsonb;
+BEGIN
+    IF old THEN k := v0022.value_key_v1(v); ELSE k := morpholog.value_key_v1(v); END IF;
+    RETURN coalesce(k::text, 'SQL NULL');
+EXCEPTION WHEN others THEN
+    RETURN 'ERROR ' || SQLSTATE || ': ' || SQLERRM;
+END
+$$;
+CREATE TEMP TABLE corpus(v jsonb) ON COMMIT DROP;
+INSERT INTO corpus VALUES (NULL), ('null'), ('"bare"'), ('1'), ('[1, 2]'), ('{}'), ('{"x": 1}'), ('{"type": null}'),
+ ('{"type": "decimal", "value": "1.500"}'), ('{"type": "decimal", "value": "-0.000"}'), ('{"type": "decimal", "value": "1e3"}'),
+ ('{"type": "decimal", "value": "x"}'), ('{"type": "decimal"}'),
+ ('{"type": "quantity", "value": {"amount": "2.50", "unit": "MWh"}}'), ('{"type": "quantity", "value": {"amount": "2.5", "unit": "GWh"}}'),
+ ('{"type": "quantity", "value": {"amount": "bad", "unit": "MWh"}}'), ('{"type": "quantity"}'),
+ ('{"type": "subject", "value": "s"}'), ('{"type": "bool", "value": true}'), ('{"type": "date", "value": "2026-01-01"}'),
+ ('{"type": "future", "value": {"a": [1]}}'), ('{"type": "future", "value": {"type": "collection", "value": []}}'),
+ ('{"type": "collection"}'), ('{"type": "collection", "value": null}'), ('{"type": "collection", "value": []}'),
+ ('{"type": "collection", "value": {"a": 1}}'), ('{"type": "collection", "value": "s"}'), ('{"type": "collection", "value": 3}'),
+ ('{"type": "collection", "value": [1, null, "x", [1], {}, {"type": null}]}'),
+ ('{"type": "collection", "value": [{"type": "decimal", "value": "1.0"}, {"type": "decimal", "value": "1.00"}, {"type": "decimal", "value": "1.0"}]}'),
+ ('{"type": "collection", "value": [{"type": "collection", "value": []}, {"type": "collection"}, {"type": "collection", "value": [{"type": "collection", "value": [{"type": "decimal", "value": "0.10"}]}]}]}'),
+ ('{"type": "collection", "value": [{"type": "quantity", "value": {"amount": "1.0", "unit": "MWh"}}, {"type": "quantity", "value": {"amount": "1.0", "unit": "GWh"}}]}'),
+ ('{"type": "collection", "value": [{"type": "decimal", "value": "x"}, {"type": "collection", "value": 3}]}'),
+ ('{"type": "collection", "value": [{"type": "collection", "value": 3}, {"type": "decimal", "value": "x"}]}'),
+ ('{"type": "collection", "value": [{"type": "collection", "value": {"a": 1}}, {"type": "collection", "value": 3}]}'),
+ ('{"type": "collection", "value": [{"type": "collection", "value": 3}, {"type": "collection", "value": {"a": 1}}]}'),
+ ('{"type": "collection", "value": [{"type": "collection", "value": [{"type": "decimal", "value": "y"}]}, {"type": "decimal", "value": "x"}]}'),
+ ('{"type": "collection", "value": [{"type": "decimal", "value": "x"}, {"type": "collection", "value": [{"type": "collection", "value": "s"}]}]}');
+INSERT INTO corpus
+SELECT jsonb_build_object('type', 'collection', 'value', (
+           SELECT coalesce(jsonb_agg(CASE (n + k) % 5
+               WHEN 0 THEN jsonb_build_object('type', 'decimal', 'value', (k / 8.0)::text)
+               WHEN 1 THEN jsonb_build_object('type', 'subject', 'value', 's' || (k % 3))
+               WHEN 2 THEN jsonb_build_object('type', 'quantity', 'value', jsonb_build_object('amount', (k * 1.50)::text, 'unit', 'MWh'))
+               WHEN 3 THEN jsonb_build_object('type', 'collection', 'value', jsonb_build_array(jsonb_build_object('type', 'decimal', 'value', '2.00'), jsonb_build_object('type', 'subject', 'value', 'x')))
+               ELSE jsonb_build_object('type', 'collection', 'value', '[]'::jsonb) END ORDER BY k), '[]'::jsonb)
+             FROM generate_series(1, n) k))
+  FROM generate_series(0, 400) n;
+INSERT INTO corpus
+SELECT v FROM generate_series(1, 60) d, LATERAL (
+    WITH RECURSIVE nest(level, v) AS (
+        SELECT 0, jsonb_build_object('type', 'decimal', 'value', d || '.50')
+        UNION ALL
+        SELECT level + 1, jsonb_build_object('type', 'collection', 'value', jsonb_build_array(v, jsonb_build_object('type', 'subject', 'value', 'l' || level)))
+          FROM nest WHERE level < d
+    ) SELECT v FROM nest WHERE level = d
+) deepest;
+"#;
+
 /// Migration 036 changes how each replaced function's body is stored,
 /// never what it answers. v0.0.22's bodies, loaded beside the current
 /// ones, give the same answer for every pair of a grid of fractions,
@@ -1055,8 +1233,21 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
 async fn the_replaced_functions_answer_as_v0_0_22_did() {
     let pool = test_pool().await;
     let mut tx = pool.begin().await.unwrap();
-    let old = include_str!("fixtures/functions_v0.0.22.sql")
-        .replace("FUNCTION morpholog.", "FUNCTION v0022.");
+    // Each old body calls the old ones it names, never their replacements.
+    let fixture = include_str!("fixtures/functions_v0.0.22.sql");
+    let mut old = fixture.to_string();
+    for name in fixture
+        .split("FUNCTION morpholog.")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('('))
+        .map(|(name, _)| name)
+    {
+        old = old.replace(&format!("morpholog.{name}("), &format!("v0022.{name}("));
+    }
+    assert!(
+        !old.contains("v0022.rat_norm_v1("),
+        "rat_norm_v1 is not replaced"
+    );
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE SCHEMA v0022;\n{old}")))
         .execute(&mut *tx)
         .await
@@ -1094,8 +1285,25 @@ async fn the_replaced_functions_answer_as_v0_0_22_did() {
     .fetch_all(&mut *tx)
     .await
     .unwrap();
+    sqlx::raw_sql(VALUE_KEY_CORPUS)
+        .execute(&mut *tx)
+        .await
+        .expect("the value-key corpus");
+    let key_disagreements: Vec<String> = sqlx::query_scalar(
+        "SELECT coalesce(v::text, 'NULL') || ': ' || v0022.key_or_error(true, v) || ' | ' || v0022.key_or_error(false, v)
+           FROM corpus WHERE v0022.key_or_error(true, v) IS DISTINCT FROM v0022.key_or_error(false, v)",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    let corpus: i64 = sqlx::query_scalar("SELECT count(*) FROM corpus")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
     assert!(disagreements.is_empty(), "{disagreements:#?}");
+    assert_eq!(corpus, 499, "every value went in");
+    assert!(key_disagreements.is_empty(), "{key_disagreements:#?}");
 }
 
 /// The answers a live view's remainder, rounding and budget give, named:
@@ -1185,4 +1393,34 @@ async fn the_view_arithmetic_answers_these_cases() {
         .map(|&(c, v)| (c.to_string(), v.map(str::to_string)))
         .collect();
     assert_eq!(cases, expected);
+}
+
+/// The functions whose body names this schema and is resolved as its
+/// caller, a string or PL/pgSQL body, each with why no view's reader
+/// reaches it. Such a body refuses a caller without access to the schema,
+/// so a new one is a decision, not a drift. The behavioural tests in
+/// `sql_views_pg` remain the authority on what a reader can read.
+#[tokio::test]
+async fn only_these_functions_name_the_schema_as_their_caller() {
+    let pool = test_pool().await;
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT proname::text FROM pg_proc
+          WHERE pronamespace = 'morpholog'::regnamespace
+            AND prosqlbody IS NULL AND prosrc LIKE '%morpholog.%'
+          ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let allowed = [
+        // The audit log's insert trigger: only a writer reaches it.
+        "audit_order_assign",
+        // Called only by views a binary before v0.0.17 generated, which
+        // v0.0.22 required regenerating.
+        "decimal_round_v1",
+        // Called only by compiled checks, which run as the writer: a live
+        // view's `round` is exact, `rat_round_v1`.
+        "decimal_round_v2",
+    ];
+    assert_eq!(found, allowed);
 }

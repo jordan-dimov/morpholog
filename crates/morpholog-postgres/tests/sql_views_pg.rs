@@ -870,3 +870,103 @@ async fn a_reader_granted_only_the_views_reads_every_live_column() {
         );
     }
 }
+
+const BASKETS_FIXTURE: &str = "program baskets\n\
+    predicate Tagged(item: Subject, tags: Collection, qty: Decimal)\n\
+    predicate Noted(item: Subject, note: Any, qty: Decimal)\n\
+    transformation tag(item, tags, qty: Decimal):\n    admit Tagged(item, tags, qty)\n\
+    transformation note(item, note: Any, qty: Decimal):\n    admit Noted(item, note, qty)\n\
+    predicate TagTotal(tags: Collection, total: Decimal)\n\
+    derived TagTotal(tags):\n    over Tagged(tags: tags, ..)\n    \
+        value total = sum(q | Tagged(tags: tags, qty: q, ..))\n\
+    predicate NoteTotal(note: Any, total: Decimal)\n\
+    derived NoteTotal(note):\n    over Noted(note: note, ..)\n    \
+        value total = sum(q | Noted(note: note, qty: q, ..))\n";
+
+/// A reader granted only the views groups and joins on keys that are
+/// collections, declared or held by a field of any kind, as the owner
+/// does. Collections that differ only in how a decimal is spelled are one
+/// key, nested ones included, so each total sums across them. Each read
+/// is on a fresh connection, and the claims table stays closed.
+#[tokio::test]
+async fn a_reader_granted_only_the_views_groups_and_joins_on_collections() {
+    let pool = test_pool().await;
+    if !common::session_is_superuser(&pool).await {
+        eprintln!("skipped: acting as another role needs a superuser session");
+        return;
+    }
+    reset(&pool).await;
+    let p = parse_program(BASKETS_FIXTURE).expect("baskets parses");
+    p.validate().expect("baskets validates");
+    let d = |s: &str| EvalValue::Decimal(s.parse().unwrap());
+    let coll = |items: Vec<EvalValue>| EvalValue::Collection(items);
+    let pair = |n: &str| coll(vec![d(n), EvalValue::Subject("x".into())]);
+    let nested = |n: &str| coll(vec![coll(vec![d(n)]), coll(vec![])]);
+    let rows = [
+        ("tag", "i1", pair("1.0"), "3"),
+        ("tag", "i2", pair("1.00"), "4"),
+        ("tag", "i3", nested("2.5"), "5"),
+        ("tag", "i4", nested("2.50"), "6"),
+        ("tag", "i5", coll(vec![]), "7"),
+        ("note", "n1", pair("1.0"), "1"),
+        ("note", "n2", pair("1.000"), "2"),
+        ("note", "n3", d("1.0"), "10"),
+        ("note", "n4", d("1"), "20"),
+    ];
+    for (act, item, key, qty) in rows {
+        let args = vec![EvalValue::Subject(item.into()), key, d(qty)];
+        let outcome = common::propose_pg_with_test_actor(
+            &pool,
+            &common::pg_program(p.clone()),
+            p.transformation(act).unwrap(),
+            args,
+        )
+        .await
+        .expect("proposes");
+        assert!(
+            matches!(
+                outcome,
+                morpholog_postgres::PgProposalOutcome::Committed { .. }
+            ),
+            "{outcome:?}"
+        );
+    }
+    apply(&pool, &render_with_live(&p, &["TagTotal", "NoteTotal"]))
+        .await
+        .expect("script applies");
+
+    let reader = format!("baskets_reader_{}", std::process::id());
+    common::recreate_roles(
+        &pool,
+        &[&reader],
+        &[
+            &format!("CREATE ROLE {reader} NOLOGIN"),
+            &format!("GRANT USAGE ON SCHEMA morpholog_views TO {reader}"),
+            &format!("GRANT SELECT ON ALL TABLES IN SCHEMA morpholog_views TO {reader}"),
+        ],
+    )
+    .await;
+    let totals = "SELECT total::text FROM morpholog_views.tag_total \
+                  UNION ALL SELECT 'note ' || total::text FROM morpholog_views.note_total ORDER BY 1";
+    let as_owner: Vec<String> = sqlx::query_scalar(totals).fetch_all(&pool).await.unwrap();
+    let reader_pool = common::gateway_pool(reader.clone()).await;
+    let as_reader = sqlx::query_scalar::<_, String>(totals)
+        .fetch_all(&reader_pool)
+        .await;
+    let claims_read = sqlx::query("SELECT count(*) FROM morpholog.claims")
+        .execute(&reader_pool)
+        .await;
+    reader_pool.close().await;
+    common::drop_roles_if_present(&pool, &[&reader]).await;
+
+    let as_reader = as_reader.expect("the reader groups and joins on collections");
+    assert_eq!(as_reader, as_owner);
+    assert_eq!(as_owner, ["11", "7", "7", "note 3", "note 30"]);
+    let error = claims_read
+        .expect_err("the claims table stays closed")
+        .to_string();
+    assert!(
+        error.contains("permission denied for schema morpholog"),
+        "{error}"
+    );
+}

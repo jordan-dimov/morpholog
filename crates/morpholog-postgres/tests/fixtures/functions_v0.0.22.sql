@@ -114,3 +114,33 @@ CREATE OR REPLACE FUNCTION morpholog.rat_sum_final_v1(state numeric[]) RETURNS n
 AS $$
     SELECT CASE WHEN state IS NULL THEN NULL ELSE morpholog.rat_norm_v1(state[1], state[2]) END
 $$;
+
+CREATE OR REPLACE FUNCTION morpholog.value_key_v1(v jsonb) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    tag text;
+    elements jsonb;
+BEGIN
+    IF jsonb_typeof(v) <> 'object' THEN
+        RETURN jsonb_build_array('raw', v);
+    END IF;
+    tag := v ->> 'type';
+    IF tag IS NULL THEN
+        RETURN jsonb_build_array('raw', v);
+    END IF;
+    CASE tag
+        WHEN 'decimal' THEN
+            RETURN jsonb_build_array(tag, trim_scale((v ->> 'value')::numeric)::text);
+        WHEN 'quantity' THEN
+            RETURN jsonb_build_array(tag, v -> 'value' ->> 'unit', trim_scale((v -> 'value' ->> 'amount')::numeric)::text);
+        WHEN 'collection' THEN
+            SELECT coalesce(jsonb_agg(morpholog.value_key_v1(element) ORDER BY ordinal), '[]'::jsonb)
+              INTO elements
+              FROM jsonb_array_elements(v -> 'value') WITH ORDINALITY AS items(element, ordinal);
+            RETURN jsonb_build_array(tag, elements);
+        ELSE
+            RETURN jsonb_build_array(tag, v -> 'value');
+    END CASE;
+END
+$$;

@@ -4,6 +4,9 @@
 -- SQL-standard bodies, bound when created. A string body was parsed
 -- again as the view's reader, and so was a PL/pgSQL body naming this
 -- schema, so a reader granted only the views was refused (#974).
+-- value_key_v1 stays PL/pgSQL and walks a collection without calling
+-- itself by name. Every key is the one it gave before, so no
+-- expression index over it changes.
 --
 -- claim_digest becomes PL/pgSQL. The planner could never inline it, and
 -- PostgreSQL 19 retried for every index on every plan (bug #19936). Its
@@ -88,3 +91,85 @@ CREATE OR REPLACE FUNCTION morpholog.rat_tagged_v1(a numeric[], u text) RETURNS 
 CREATE OR REPLACE FUNCTION morpholog.rat_sum_final_v1(state numeric[]) RETURNS numeric[]
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     RETURN CASE WHEN state IS NULL THEN NULL ELSE morpholog.rat_norm_v1(state[1], state[2]) END;
+
+CREATE OR REPLACE FUNCTION morpholog.value_key_v1(v jsonb) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    pending jsonb[];
+    np int;
+    sizes int[];
+    leaves jsonb[];
+    nv int;
+    keys jsonb[];
+    nk int;
+    children jsonb[];
+    node jsonb;
+    items jsonb;
+    tag text;
+    n int;
+BEGIN
+    IF jsonb_typeof(v) <> 'object' OR v ->> 'type' IS NULL THEN
+        RETURN jsonb_build_array('raw', v);
+    END IF;
+    tag := v ->> 'type';
+    IF tag = 'decimal' THEN
+        RETURN jsonb_build_array(tag, trim_scale((v ->> 'value')::numeric)::text);
+    ELSIF tag = 'quantity' THEN
+        RETURN jsonb_build_array(tag, v -> 'value' ->> 'unit', trim_scale((v -> 'value' ->> 'amount')::numeric)::text);
+    ELSIF tag <> 'collection' THEN
+        RETURN jsonb_build_array(tag, v -> 'value');
+    END IF;
+    pending := ARRAY[v];
+    np := 1;
+    sizes := '{}';
+    leaves := '{}';
+    nv := 0;
+    keys := '{}';
+    nk := 0;
+    WHILE np > 0 LOOP
+        node := pending[np];
+        np := np - 1;
+        nv := nv + 1;
+        tag := CASE WHEN jsonb_typeof(node) = 'object' THEN node ->> 'type' END;
+        IF tag = 'collection' THEN
+            items := node -> 'value';
+            IF jsonb_typeof(items) = 'object' THEN
+                RAISE EXCEPTION 'cannot extract elements from an object' USING ERRCODE = '22023';
+            ELSIF jsonb_typeof(items) <> 'array' THEN
+                RAISE EXCEPTION 'cannot extract elements from a scalar' USING ERRCODE = '22023';
+            END IF;
+            n := coalesce(jsonb_array_length(items), 0);
+            sizes[nv] := n;
+            FOR k IN REVERSE n - 1 .. 0 LOOP
+                np := np + 1;
+                pending[np] := items -> k;
+            END LOOP;
+        ELSE
+            sizes[nv] := NULL;
+            leaves[nv] := CASE
+                WHEN tag IS NULL THEN jsonb_build_array('raw', node)
+                WHEN tag = 'decimal' THEN jsonb_build_array(tag, trim_scale((node ->> 'value')::numeric)::text)
+                WHEN tag = 'quantity' THEN jsonb_build_array(tag, node -> 'value' ->> 'unit', trim_scale((node -> 'value' ->> 'amount')::numeric)::text)
+                ELSE jsonb_build_array(tag, node -> 'value')
+            END;
+        END IF;
+    END LOOP;
+    FOR i IN REVERSE nv .. 1 LOOP
+        n := sizes[i];
+        nk := nk + 1;
+        IF n IS NULL THEN
+            keys[nk] := leaves[i];
+        ELSE
+            -- The elements' keys are the last n, the first element's on top.
+            children := '{}';
+            FOR j IN 1 .. n LOOP
+                children[j] := keys[nk - j];
+            END LOOP;
+            nk := nk - n;
+            keys[nk] := jsonb_build_array('collection', to_jsonb(children));
+        END IF;
+    END LOOP;
+    RETURN keys[1];
+END
+$$;
