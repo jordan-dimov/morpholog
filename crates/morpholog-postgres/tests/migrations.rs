@@ -1097,3 +1097,92 @@ async fn the_replaced_functions_answer_as_v0_0_22_did() {
     tx.rollback().await.unwrap();
     assert!(disagreements.is_empty(), "{disagreements:#?}");
 }
+
+/// The answers a live view's remainder, rounding and budget give, named:
+/// exact arithmetic, negative operands, halves away from zero, a zero
+/// divisor or quantum, NULL in and out, and each side of the 4096-bit
+/// budget. A fraction is `{numerator,denominator}`; NULL is the error.
+#[tokio::test]
+async fn the_view_arithmetic_answers_these_cases() {
+    let pool = test_pool().await;
+    let cases: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT c, v::text FROM (VALUES
+             ('1/3 + 1/6', morpholog.rat_add_v1('{1,3}', '{1,6}')),
+             ('1/3 - 1/2', morpholog.rat_sub_v1('{1,3}', '{1,2}')),
+             ('-2/3 * 3/4', morpholog.rat_mul_v1('{-2,3}', '{3,4}')),
+             ('1/3 / -2', morpholog.rat_div_v1('{1,3}', '{-2,1}')),
+             ('1 / 0', morpholog.rat_div_v1('{1,1}', '{0,1}')),
+             ('7 % 3', morpholog.rat_rem_v1('{7,1}', '{3,1}')),
+             ('-7 % 3', morpholog.rat_rem_v1('{-7,1}', '{3,1}')),
+             ('7 % -3', morpholog.rat_rem_v1('{7,1}', '{-3,1}')),
+             ('7/2 % 1/3', morpholog.rat_rem_v1('{7,2}', '{1,3}')),
+             ('7 % 0', morpholog.rat_rem_v1('{7,1}', '{0,1}')),
+             ('round(5/2, 1)', morpholog.rat_round_v1('{5,2}', '{1,1}')),
+             ('round(-5/2, 1)', morpholog.rat_round_v1('{-5,2}', '{1,1}')),
+             ('round(-7/4, 1/2)', morpholog.rat_round_v1('{-7,4}', '{1,2}')),
+             ('round(1/3, 1/100)', morpholog.rat_round_v1('{1,3}', '{1,100}')),
+             ('round(-1/3, 1/100)', morpholog.rat_round_v1('{-1,3}', '{1,100}')),
+             ('round(5/2, 0)', morpholog.rat_round_v1('{5,2}', '{0,1}')),
+             ('round(5/2, -1)', morpholog.rat_round_v1('{5,2}', '{-1,1}')),
+             ('round(NULL, 1)', morpholog.rat_round_v1(NULL, '{1,1}')),
+             ('NULL % 1', morpholog.rat_rem_v1(NULL, '{1,1}')),
+             ('1 % NULL', morpholog.rat_rem_v1('{1,1}', NULL)),
+             ('min(1/2, -1/2)', morpholog.rat_min_v1('{1,2}', '{-1,2}')),
+             ('max(1/2, -1/2)', morpholog.rat_max_v1('{1,2}', '{-1,2}')),
+             ('rat 1.250', morpholog.rat_v1(1.250)),
+             ('final NULL', morpholog.rat_sum_final_v1(NULL)),
+             ('final 2/4', morpholog.rat_sum_final_v1('{2,4}')),
+             ('2^4095 * 1 within', ARRAY[(morpholog.rat_mul_v1(ARRAY[2::numeric ^ 4095, 1], '{1,1}') IS NOT NULL)::int]::numeric[]),
+             ('2^4095 * 2 past', morpholog.rat_mul_v1(ARRAY[2::numeric ^ 4095, 1], '{2,1}')),
+             ('round(2^4096 - 3, 2) within', ARRAY[(morpholog.rat_round_v1(ARRAY[2::numeric ^ 4096 - 3, 1], '{2,1}') IS NOT NULL)::int]::numeric[]),
+             ('round(2^4096 - 1, 2) past', morpholog.rat_round_v1(ARRAY[2::numeric ^ 4096 - 1, 1], '{2,1}')),
+             ('budget 1e599', ARRAY[morpholog.dec_budget_v1(1e599) / 1e599]),
+             ('budget 2^4095 within', ARRAY[(morpholog.dec_budget_v1(trunc(2::numeric ^ 4095)) IS NOT NULL)::int]::numeric[]),
+             ('budget 2^4096 past', ARRAY[morpholog.dec_budget_v1(trunc(2::numeric ^ 4096))]),
+             ('budget NULL', ARRAY[morpholog.dec_budget_v1(NULL)])
+         ) AS t(c, v)",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let expected = [
+        ("1/3 + 1/6", Some("{1,2}")),
+        ("1/3 - 1/2", Some("{-1,6}")),
+        ("-2/3 * 3/4", Some("{-1,2}")),
+        ("1/3 / -2", Some("{-1,6}")),
+        ("1 / 0", None),
+        ("7 % 3", Some("{1,1}")),
+        ("-7 % 3", Some("{-1,1}")),
+        ("7 % -3", Some("{1,1}")),
+        ("7/2 % 1/3", Some("{1,6}")),
+        ("7 % 0", None),
+        ("round(5/2, 1)", Some("{3,1}")),
+        ("round(-5/2, 1)", Some("{-3,1}")),
+        ("round(-7/4, 1/2)", Some("{-2,1}")),
+        ("round(1/3, 1/100)", Some("{33,100}")),
+        ("round(-1/3, 1/100)", Some("{-33,100}")),
+        ("round(5/2, 0)", None),
+        ("round(5/2, -1)", None),
+        ("round(NULL, 1)", None),
+        ("NULL % 1", None),
+        ("1 % NULL", None),
+        ("min(1/2, -1/2)", Some("{-1,2}")),
+        ("max(1/2, -1/2)", Some("{1,2}")),
+        ("rat 1.250", Some("{5,4}")),
+        ("final NULL", None),
+        ("final 2/4", Some("{1,2}")),
+        ("2^4095 * 1 within", Some("{1}")),
+        ("2^4095 * 2 past", None),
+        ("round(2^4096 - 3, 2) within", Some("{1}")),
+        ("round(2^4096 - 1, 2) past", None),
+        ("budget 1e599", Some("{1.00000000000000000000}")),
+        ("budget 2^4095 within", Some("{1}")),
+        ("budget 2^4096 past", Some("{NULL}")),
+        ("budget NULL", Some("{NULL}")),
+    ];
+    let expected: Vec<(String, Option<String>)> = expected
+        .iter()
+        .map(|&(c, v)| (c.to_string(), v.map(str::to_string)))
+        .collect();
+    assert_eq!(cases, expected);
+}

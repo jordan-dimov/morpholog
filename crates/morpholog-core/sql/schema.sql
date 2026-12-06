@@ -8,6 +8,13 @@
 -- set-valued: identity is (predicate_name, arguments). The runtime
 -- serialises arguments as a JSONB array of positional values; decimals
 -- are serialised as JSON strings to avoid float-precision drift.
+--
+-- Functions prefer SQL-standard bodies (`RETURN expr`). They are bound
+-- when the function is created, so nothing is looked up when a query
+-- runs, and a caller needs no access to this schema. A string body is
+-- parsed again as its caller, and a PL/pgSQL body resolves the names it
+-- uses as its caller. Use PL/pgSQL where procedural execution gives a
+-- concrete benefit, and name the benefit beside the function.
 
 
 -- Apply in one transaction that stops at the first error:
@@ -373,11 +380,6 @@ $$;
 COMMENT ON FUNCTION rat_norm_v1(numeric, numeric) IS 'morpholog rat norm v1';
 
 -- A decimal as a fraction: its units over a power of ten.
---
--- The functions a live view calls that call this schema's own have
--- SQL-standard bodies, bound when they are created. A string body is
--- parsed again as the view's reader, who may hold no access to this
--- schema, and so is a PL/pgSQL body that names it.
 CREATE FUNCTION rat_v1(x numeric) RETURNS numeric[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
     RETURN morpholog.rat_norm_v1(x * (10::numeric ^ scale(x)), 10::numeric ^ scale(x));

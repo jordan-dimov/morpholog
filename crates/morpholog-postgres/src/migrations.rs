@@ -433,18 +433,24 @@ pub async fn apply_migrations_paused(
 mod tests {
     use super::*;
 
-    /// The lines of `sql` that control a transaction. A function body's
-    /// `END;` closes a block, not a transaction, so bodies are skipped.
+    /// The lines of `sql` that control a transaction. Such a statement
+    /// starts on a line of its own, so an `END;` inside a function body,
+    /// or closing a `CASE` in a statement already open, is not one.
     fn transaction_statements(sql: &str) -> Vec<usize> {
         let mut in_body = false;
+        let mut open = false;
         sql.lines()
             .enumerate()
             .filter_map(|(n, line)| {
                 let code = line.split("--").next().unwrap_or("");
-                let was_in_body = in_body;
+                let (was_in_body, was_open) = (in_body, open);
                 in_body ^= code.matches("$$").count() % 2 == 1;
                 let bare = code.trim().to_ascii_uppercase();
+                if !in_body && !bare.is_empty() {
+                    open = !bare.ends_with(';');
+                }
                 (!was_in_body
+                    && !was_open
                     && matches!(bare.as_str(), "BEGIN;" | "COMMIT;" | "ROLLBACK;" | "END;"))
                 .then_some(n + 1)
             })
@@ -470,6 +476,12 @@ mod tests {
     fn a_function_bodys_end_is_not_transaction_control() {
         let sql = "CREATE FUNCTION f() RETURNS void AS $$\nBEGIN\nEND;\n$$ LANGUAGE plpgsql;\nCOMMIT;\nEND;\n";
         assert_eq!(transaction_statements(sql), vec![5, 6]);
+    }
+
+    #[test]
+    fn the_end_of_a_case_is_not_transaction_control() {
+        let sql = "CREATE FUNCTION f(x int) RETURNS int\n    RETURN CASE WHEN x > 0 THEN x\n    END;\nEND;\n";
+        assert_eq!(transaction_statements(sql), vec![4]);
     }
 
     #[test]
