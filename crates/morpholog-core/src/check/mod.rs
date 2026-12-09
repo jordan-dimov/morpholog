@@ -386,6 +386,9 @@ struct DefinitionSig {
     /// raises: see `Cells::strict`.
     param_strict: Vec<BTreeSet<PredicateArgKind>>,
     generator: Vec<bool>,
+    /// Per parameter, whether the body leaves it ambiguous when it arrives
+    /// free: some branches of an `or` bind it and a later match reads it.
+    ambiguous_free: Vec<bool>,
     /// The kind of the figure a value body yields; `None` for a
     /// condition.
     result: Option<InferredKind>,
@@ -511,6 +514,7 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                     param_observed: vec![BTreeSet::new(); arity],
                     param_strict: vec![BTreeSet::new(); arity],
                     generator: vec![true; arity],
+                    ambiguous_free: vec![false; arity],
                     result: None,
                 },
             );
@@ -554,6 +558,7 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                     param_observed,
                     param_strict,
                     generator: vec![true; arity],
+                    ambiguous_free: vec![false; arity],
                     result: None,
                 },
             );
@@ -574,6 +579,33 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                     .collect()
             }
             crate::ir::DefinitionBody::Value(_) => vec![false; def.parameters.len()],
+        };
+        // Which branches bind a parameter depends on the body alone, not on
+        // whether the others are bound, so one probe per parameter, with
+        // only that one free, finds each that a call may not leave free.
+        // A condition that calls itself binds every parameter in every
+        // branch, so it has none.
+        let ambiguous_free: Vec<bool> = match &def.body {
+            crate::ir::DefinitionBody::Prop(body) if !recursive => (0..def.parameters.len())
+                .map(|free| {
+                    if !generator[free] {
+                        return false;
+                    }
+                    let mut probe = Scope::new();
+                    for (i, param) in def.parameters.iter().enumerate() {
+                        if i != free {
+                            probe.bound.bind(param);
+                        }
+                    }
+                    let kept = std::mem::take(&mut cx.errors);
+                    cx.walk_prop(body, &mut probe);
+                    let probed = std::mem::replace(&mut cx.errors, kept);
+                    probed
+                        .iter()
+                        .any(|e| matches!(e, ValidationError::BoundInSomeBranches { .. }))
+                })
+                .collect(),
+            _ => vec![false; def.parameters.len()],
         };
         // Real walk: parameters arrive bound and untyped, like
         // transformation parameters, so kinds refine on use.
@@ -646,6 +678,7 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                 param_observed,
                 param_strict,
                 generator,
+                ambiguous_free,
                 result,
             },
         );
@@ -2235,6 +2268,7 @@ impl CheckCtx<'_> {
             self.report(|context| ValidationError::BoundInSomeBranches {
                 variable: name.to_string(),
                 context,
+                through: None,
             });
         }
         scope.bound.bind(name);
@@ -2302,11 +2336,22 @@ impl CheckCtx<'_> {
         let param_observed = sig.param_observed.clone();
         let param_strict = sig.param_strict.clone();
         let generator = sig.generator.clone();
+        let ambiguous_free = sig.ambiguous_free.clone();
         let n = args.len().min(param_kinds.len());
         for (position, arg) in args.iter().take(n).enumerate() {
             let expected = param_kinds[position].clone();
             match arg {
                 Term::Var(var_name) => {
+                    if ambiguous_free[position] && !scope.bound.is_bound(var_name) {
+                        self.report(|context| ValidationError::BoundInSomeBranches {
+                            variable: var_name.to_string(),
+                            context,
+                            through: Some(format!(
+                                "`{name}` as its parameter `{}`",
+                                def.parameters[position]
+                            )),
+                        });
+                    }
                     if generator[position] {
                         self.bind_match(scope, var_name);
                     } else {
@@ -2332,6 +2377,16 @@ impl CheckCtx<'_> {
                     }
                 }
                 Term::Wildcard => {
+                    if ambiguous_free[position] {
+                        self.report(|context| ValidationError::BoundInSomeBranches {
+                            variable: "_".into(),
+                            context,
+                            through: Some(format!(
+                                "`{name}` as its parameter `{}`",
+                                def.parameters[position]
+                            )),
+                        });
+                    }
                     if !generator[position] {
                         // The body never binds this parameter and a
                         // wildcard supplies nothing, as the runtime

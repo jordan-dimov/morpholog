@@ -2021,7 +2021,9 @@ fn check_refuses_a_match_on_a_name_some_branches_of_an_or_bind() {
         predicate A(a: Subject)\npredicate B(a: Subject)\n\
         predicate C(a: Subject)\npredicate D(a: Subject)\n\
         predicate Bag(xs: Collection)\n\n\
-        define bd(y):\n    B(y)\n\n";
+        define bd(y):\n    B(y)\n\n\
+        define eligible(y):\n    (B(y) or C(#one)) and D(y)\n\n\
+        define outer(z):\n    eligible(z)\n\n";
     let refused = [
         "invariant r:\n    A(x) implies ((B(y) or C(x)) and D(y))\n\n\
          transformation seed():\n    admit B(#two)\n    admit D(#three)\n\n\
@@ -2032,6 +2034,9 @@ fn check_refuses_a_match_on_a_name_some_branches_of_an_or_bind() {
         "invariant r:\n    A(x) implies sum(1 | (B(y) or C(x)) and D(y)) >= 0\n",
         "invariant r:\n    A(x) implies ((B(y) or C(x)) and bd(y))\n",
         "invariant r:\n    A(x) and Bag(xs) implies ((B(y) or C(x)) and y in xs)\n",
+        "invariant r:\n    A(x) implies eligible(y)\n",
+        "invariant r:\n    A(x) implies eligible(_)\n",
+        "invariant r:\n    A(x) implies outer(y)\n",
         "transformation t(x):\n    require (B(y) or C(x)) and D(y)\n    admit A(x)\n",
         "transformation t(x):\n    if (B(y) or C(x)) and D(y):\n        admit A(x)\n",
     ];
@@ -2051,6 +2056,7 @@ fn check_refuses_a_match_on_a_name_some_branches_of_an_or_bind() {
         "invariant r:\n    A(x) implies ((B(y) or C(y)) and D(y))\n",
         "invariant r:\n    A(y) and (B(y) or C(x)) and D(y)\n",
         "invariant r:\n    A(x) implies (B(y) or C(x))\n",
+        "invariant r:\n    A(y) implies (eligible(y) and outer(y))\n",
         "invariant r:\n    A(x) implies ((B(y) or C(x)) and A(x))\n",
         "invariant r:\n    A(x) implies (((B(y) and D(y)) or C(x)) and A(x))\n",
         "transformation t(x):\n    require B(y) or C(x)\n    bind D(y)\n    admit A(y)\n",
