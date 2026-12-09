@@ -605,7 +605,9 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                         .any(|e| matches!(e, ValidationError::BoundInSomeBranches { .. }))
                 })
                 .collect(),
-            _ => vec![false; def.parameters.len()],
+            crate::ir::DefinitionBody::Prop(_) | crate::ir::DefinitionBody::Value(_) => {
+                vec![false; def.parameters.len()]
+            }
         };
         // Real walk: parameters arrive bound and untyped, like
         // transformation parameters, so kinds refine on use.
