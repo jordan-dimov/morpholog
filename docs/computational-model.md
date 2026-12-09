@@ -8,9 +8,9 @@ Morpholog gives up general computation on purpose. A decision about what may bec
 
 The intended headline is **validated Morpholog is computationally total for governed state transitions**. The word *validated* is load-bearing, and the types enforce it: nothing outside the kernel can evaluate a programme that has not passed validation. The [termination section](#termination) states the theorem and the one condition the implementation still adds.
 
-This document states eight guarantees. For each it names what makes it true today, what checks it, and where the statement is stronger than the code. A guarantee is not made true by prose: where nothing checks it, it says so and points at the issue that would.
+This document states nine guarantees. For each it names what makes it true today, what checks it, and where the statement is stronger than the code. A guarantee is not made true by prose: where nothing checks it, it says so and points at the issue that would.
 
-## The eight guarantees
+## The nine guarantees
 
 ### 1. Termination
 
@@ -81,6 +81,23 @@ What a transformation can write and emit is visible in its text: every `admit`, 
 - **Holds by:** the statement forms carry their target's name, never a computed one; validation refuses an undeclared name and a write to a derived claim; effects leave only as intents, delivered after commit by workers outside the kernel.
 - **Checked by:** `crates/morpholog-examples/tests/computational_model.rs` (the construct census), the validation suites.
 
+### 9. Admission soundness
+
+Under one validated programme, a transition admitted from a lawful state leaves a lawful state. From a state history left unlawful, an admitted transition leaves every case it touched lawful, and the cases it did not touch as they were ([case-local revalidation](runtime-semantics.md#admission-case-local-revalidation)). A rule over `pre(...)` judges the change itself, so it is checked on every change. A refused proposal commits no claim and no intent.
+
+So a history that starts lawful stays lawful however long it runs: each commit keeps it lawful, and induction does the rest. The induction needs one programme and one semantics version throughout: an unchanged programme hash does not mean unchanged evaluation. A new programme or a new semantics version starts from whatever the record holds, and from there the case-local contract applies.
+
+- **Holds by:** admission judges the effective delta, what changed rather than what was staged; one impact plan per invariant names the cases that delta could affect, and widens to the whole rule wherever it cannot bound them; the check evaluates the rule over those cases in the candidate state. Each proposal is decided and committed in one SERIALIZABLE transaction, so each decision reads one snapshot and the commits are equivalent to some serial order. That order is the one the induction runs along; it need not be the record's order (guarantee 5).
+- **Checked by:**
+  - `crates/morpholog-core/src/kernel_tests/impact.rs` (`assert_never_narrower`): every state of a small claim universe and every change of one or two claims, against the whole rule. A change that breaks it is caught, none after which it holds is refused, and every case whose truth moves is in the plan's answer. This is bounded evidence about truth, with the same evaluator on both sides; it does not compare whole decisions, errors included.
+  - `crates/morpholog-core/src/kernel_tests/admission.rs`: the case-local contract on a history that is not lawful.
+  - `crates/morpholog-postgres/src/scope_differential.rs` and `crates/morpholog-postgres/src/load_differential.rs` (loading drops nothing a check reads) and `crates/morpholog-postgres/src/compiled_differential.rs` (the compiled route decides as the kernel does).
+  - `crates/morpholog-postgres/tests/integration.rs` (`invariant_violation_on_candidate_state_writes_nothing`, `rejected_transformation_leaves_audit_and_outbox_empty`) and `crates/morpholog-postgres/tests/commit_boundary.rs`: every error but a lost answer to COMMIT is a known non-commit, and what a lost answer may have committed was admitted.
+- **Gap:**
+  - A preliminary argument in [#936](https://github.com/jordan-dimov/morpholog/issues/936) shows the narrowing sound under stated conditions. Whether the implementation meets those conditions, and over which fragment, is open. The evidence for them is exhaustive over small universes, not a proof.
+  - Both routes use one impact plan, so the differential between them cannot see a defect in the plan. Only the comparisons with the whole rule can.
+  - The compiled-route differential runs a corpus that misses rule shapes ([#844](https://github.com/jordan-dimov/morpholog/issues/844)). Nothing yet compares PostgreSQL's state with repeated kernel execution over generated sequences ([#358](https://github.com/jordan-dimov/morpholog/issues/358)).
+
 ## Termination
 
 ### The statement
@@ -148,9 +165,9 @@ The compiled route runs SQL the compiler writes, which is never recursive, over 
 
 Every change answers the algebra's question first (the statement at the top of this document): does it introduce a new semantic concept, or another way of preparing, proposing, deciding, reading or proving?
 
-**A strategy change** (a planner, an index, a compiled route, transport, caching, packaging of evidence) answers one question: are the eight guarantees and the observable outcome unchanged? If so, it proves that at the seam it replaces, with a differential or a parity test, and earns no new concept.
+**A strategy change** (a planner, an index, a compiled route, transport, caching, packaging of evidence) answers one question: are the nine guarantees and the observable outcome unchanged? If so, it proves that at the seam it replaces, with a differential or a parity test, and earns no new concept. A change that narrows what a check reads or evaluates (an impact plan, a scoped load, a compiled route) proves it against the whole rule over the whole state, never only against another route: two routes that share the narrowing agree even when it is wrong.
 
-**A semantic change** (a new construct, a new builtin, a change to what a construct means) carries a short computational doctrine note in its issue or design note, answering each of the eight guarantees with one of:
+**A semantic change** (a new construct, a new builtin, a change to what a construct means) carries a short computational doctrine note in its issue or design note, answering each of the nine guarantees with one of:
 
 - **preserved:** why the change stays inside the guarantee;
 - **strengthened:** the change removes a gap or makes the guarantee more mechanical;
