@@ -538,6 +538,20 @@ pub enum ValidationError {
         variable: String,
         context: ValidationContext,
     },
+    /// A match names a variable an earlier `or` (or `xor`) binds in some
+    /// branches and not others. Evaluation keeps the bindings of whichever
+    /// branch matched, so the match would filter on the variable after
+    /// one branch and bind it afresh after another.
+    #[error(
+        "variable `{variable}` in {context} is bound in some branches of an earlier `or` \
+         and not others, so whether this matches on it or binds it would depend on the \
+         branch that matched; bind it in every branch, bind it before the `or`, or \
+         rename it here"
+    )]
+    BoundInSomeBranches {
+        variable: String,
+        context: ValidationContext,
+    },
     /// A derived claim's value expression names a variable its domain
     /// binds but its head does not carry. Values are computed once per
     /// distinct head key, so a non-key variable has no single value there

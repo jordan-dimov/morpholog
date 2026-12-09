@@ -148,7 +148,10 @@ body`, `pre(...)` for the state before the change,
 written out, and the comparators. `exists` names one
 variable: in `exists r: Report(r, t, o) and ...` the pattern binds `t`
 and `o` as well, because a claim pattern binds every free variable it
-meets, so `exists r, t, o:` is not a form. A rule may open with
+meets, so `exists r, t, o:` is not a form. After an `or`, a name
+bound in every branch is bound; one that only some branches bind may
+not be matched again, so bind it in every branch or before the `or`.
+A rule may open with
 `let` lines naming a figure, as `invoices_follow_signing` does under
 dates below.
 

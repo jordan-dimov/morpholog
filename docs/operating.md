@@ -60,8 +60,13 @@ The binary moves, the programmes do not. The full account is
    `audit keygen` wrote, so the signature must be by the key you expect;
    add `--require-signatures-from <tree_size>` if earlier checkpoints are
    unsigned.
-9. When the release notes say the semantics version moved, check each
-   programme you serve, unchanged, on the copy. Each check answers a
+9. On every upgrade, `morpholog check` each programme you serve,
+   unchanged, on the copy, and each one a receipt you keep was decided
+   under. A release can refuse a programme the last one accepted without
+   moving the semantics version, and a programme it refuses cannot be
+   prepared by it again: verify that programme's receipts with the
+   release that accepted it. When the release notes say the semantics
+   version moved, run the rest of the table too. Each check answers a
    different question, and none answers another's:
 
    | Check | What it shows |

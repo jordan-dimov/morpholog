@@ -271,11 +271,42 @@ impl KindEnv {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct BoundEnv {
     bound: HashSet<Var>,
+    /// Names an earlier `or` bound in some branches and not others. The
+    /// runtime keeps whichever branch matched, so a later match on one
+    /// would filter after one branch and bind afresh after another.
+    partial: HashSet<Var>,
 }
 
 impl BoundEnv {
     fn bind(&mut self, name: &Var) {
+        self.partial.remove(name);
         self.bound.insert(name.clone());
+    }
+
+    fn is_partial(&self, name: &Var) -> bool {
+        self.partial.contains(name)
+    }
+
+    /// The names bound after branches walked from `before`: those every
+    /// branch bound. A name some branch bound and another did not is
+    /// partial from here on.
+    fn after_branches(before: &BoundEnv, branches: Vec<BoundEnv>) -> BoundEnv {
+        let mut partial = before.partial.clone();
+        let mut bound: Option<HashSet<Var>> = None;
+        for branch in branches {
+            partial.extend(branch.partial);
+            partial.extend(branch.bound.iter().cloned());
+            bound = Some(match bound {
+                None => branch.bound,
+                Some(mut acc) => {
+                    acc.retain(|v| branch.bound.contains(v));
+                    acc
+                }
+            });
+        }
+        let bound = bound.unwrap_or_else(|| before.bound.clone());
+        partial.retain(|v| !bound.contains(v));
+        BoundEnv { bound, partial }
     }
 
     fn is_bound(&self, name: &Var) -> bool {
@@ -286,13 +317,6 @@ impl BoundEnv {
     /// proposition that exports nothing.
     fn names(&self) -> impl Iterator<Item = &Var> {
         self.bound.iter()
-    }
-
-    /// Keep only variables also bound in `other`. After an `or`, a
-    /// variable is bound only if every branch bound it, since the
-    /// runtime carries forward whichever branch matched.
-    fn intersect_with(&mut self, other: &BoundEnv) {
-        self.bound.retain(|v| other.bound.contains(v));
     }
 }
 
@@ -963,7 +987,7 @@ impl CheckCtx<'_> {
                 // name alone can hold whatever it is, so a kind one
                 // branch alone refines is dropped. Dropping can only miss
                 // an error, never invent one.
-                let mut merged: Option<BoundEnv> = None;
+                let mut branches = Vec::with_capacity(items.len());
                 let mut agreed: Option<HashMap<Var, PredicateArgKind>> = None;
                 for item in items {
                     let mut branch = scope.clone();
@@ -983,17 +1007,9 @@ impl CheckCtx<'_> {
                             acc
                         }
                     });
-                    merged = Some(match merged {
-                        None => branch.bound,
-                        Some(mut acc) => {
-                            acc.intersect_with(&branch.bound);
-                            acc
-                        }
-                    });
+                    branches.push(branch.bound);
                 }
-                if let Some(merged) = merged {
-                    scope.bound = merged;
-                }
+                scope.bound = BoundEnv::after_branches(&scope.bound, branches);
                 for (name, kind) in agreed.into_iter().flatten() {
                     // Every branch refined from this scope's kind without
                     // conflict, so refining it here cannot conflict.
@@ -1009,9 +1025,7 @@ impl CheckCtx<'_> {
                 self.walk_prop(left, &mut lb);
                 let mut rb = scope.clone();
                 self.walk_prop(right, &mut rb);
-                let mut merged = lb.bound;
-                merged.intersect_with(&rb.bound);
-                scope.bound = merged;
+                scope.bound = BoundEnv::after_branches(&scope.bound, vec![lb.bound, rb.bound]);
             }
             Prop::Pre(inner) => {
                 self.walk_prop(inner, scope);
@@ -1084,7 +1098,7 @@ impl CheckCtx<'_> {
                 // on a bound one; either way it is bound afterwards. The
                 // collection must be bound and a Collection.
                 if let Term::Var(name) = element {
-                    scope.bound.bind(name);
+                    self.bind_match(scope, name);
                     let _ = scope
                         .kinds
                         .observe(name, InferredKind::UnknownOrAny, &mut self.cells);
@@ -2213,6 +2227,19 @@ impl CheckCtx<'_> {
         self.errors.push(error(context));
     }
 
+    /// A variable a match binds, or filters on when it is bound already.
+    /// One an earlier `or` bound in some branches only is refused, since
+    /// which of the two it does would depend on the branch that matched.
+    fn bind_match(&mut self, scope: &mut Scope, name: &Var) {
+        if scope.bound.is_partial(name) {
+            self.report(|context| ValidationError::BoundInSomeBranches {
+                variable: name.to_string(),
+                context,
+            });
+        }
+        scope.bound.bind(name);
+    }
+
     /// A variable used where a bound value is required. Flags
     /// `UnboundVariable` if nothing has bound it at this point.
     fn use_var(&mut self, scope: &Scope, name: &Var) {
@@ -2281,7 +2308,7 @@ impl CheckCtx<'_> {
             match arg {
                 Term::Var(var_name) => {
                     if generator[position] {
-                        scope.bound.bind(var_name);
+                        self.bind_match(scope, var_name);
                     } else {
                         self.use_var(scope, var_name);
                     }
@@ -2446,7 +2473,7 @@ impl CheckCtx<'_> {
         let actual = term_kind(arg);
         if let Term::Var(var_name) = arg {
             match mode {
-                RefMode::Match => scope.bound.bind(var_name),
+                RefMode::Match => self.bind_match(scope, var_name),
                 RefMode::Use => self.use_var(scope, var_name),
             }
             if let Err((previous, new)) =

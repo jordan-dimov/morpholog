@@ -145,6 +145,7 @@ impl SourceMap {
             | ValidationError::DecisionTimeMatched { context, .. }
             | ValidationError::NestingTooDeep { context }
             | ValidationError::UnboundVariable { context, .. }
+            | ValidationError::BoundInSomeBranches { context, .. }
             | ValidationError::UnresolvedDefinitionCall { context, .. }
             | ValidationError::DefinitionYieldsValue { context, .. }
             | ValidationError::DefinitionYieldsNoValue { context, .. }

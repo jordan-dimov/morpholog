@@ -2009,3 +2009,55 @@ fn check_verbose_grid_costs_never_understate_the_points() {
          transformation `t`, statement 2: up to an unknown number of points x 1 sum over Trade\n"
     );
 }
+
+/// An `or` that binds a name in some branches and not others leaves it
+/// neither bound nor free: evaluation keeps whichever branch matched. A
+/// later match on that name would filter after one branch and bind afresh
+/// after another, so `check` refuses it, and leaves alone the shapes
+/// where the name means one thing whichever branch matched.
+#[test]
+fn check_refuses_a_match_on_a_name_some_branches_of_an_or_bind() {
+    const HEAD: &str = "program p\n\n\
+        predicate A(a: Subject)\npredicate B(a: Subject)\n\
+        predicate C(a: Subject)\npredicate D(a: Subject)\n\
+        predicate Bag(xs: Collection)\n\n\
+        define bd(y):\n    B(y)\n\n";
+    let refused = [
+        "invariant r:\n    A(x) implies ((B(y) or C(x)) and D(y))\n\n\
+         transformation seed():\n    admit B(#two)\n    admit D(#three)\n\n\
+         transformation start():\n    admit A(#one)\n",
+        "invariant r:\n    A(x) implies ((B(y) or C(x)) and not D(y))\n",
+        "invariant r:\n    A(x) implies ((((B(y) or C(x)) and A(x)) or C(x)) and D(y))\n",
+        "invariant r:\n    A(x) implies ((B(y) xor C(x)) and D(y))\n",
+        "invariant r:\n    A(x) implies sum(1 | (B(y) or C(x)) and D(y)) >= 0\n",
+        "invariant r:\n    A(x) implies ((B(y) or C(x)) and bd(y))\n",
+        "invariant r:\n    A(x) and Bag(xs) implies ((B(y) or C(x)) and y in xs)\n",
+        "transformation t(x):\n    require (B(y) or C(x)) and D(y)\n    admit A(x)\n",
+        "transformation t(x):\n    if (B(y) or C(x)) and D(y):\n        admit A(x)\n",
+    ];
+    for body in refused {
+        let tmp = temp_morph(&format!("{HEAD}{body}"));
+        let (payload, ok) = check_json(tmp.path(), false);
+        assert!(!ok, "refused:\n{body}\n{payload}");
+        let d = &payload["diagnostics"][0];
+        assert_eq!(d["code"], "bound_in_some_branches", "{body}\n{payload}");
+        let message = d["message"].as_str().unwrap();
+        assert!(
+            message.contains("`y`") && message.contains("some branches"),
+            "the message names the variable and the cause: {message}"
+        );
+    }
+    let allowed = [
+        "invariant r:\n    A(x) implies ((B(y) or C(y)) and D(y))\n",
+        "invariant r:\n    A(y) and (B(y) or C(x)) and D(y)\n",
+        "invariant r:\n    A(x) implies (B(y) or C(x))\n",
+        "invariant r:\n    A(x) implies ((B(y) or C(x)) and A(x))\n",
+        "invariant r:\n    A(x) implies (((B(y) and D(y)) or C(x)) and A(x))\n",
+        "transformation t(x):\n    require B(y) or C(x)\n    bind D(y)\n    admit A(y)\n",
+    ];
+    for body in allowed {
+        let tmp = temp_morph(&format!("{HEAD}{body}"));
+        let (payload, ok) = check_json(tmp.path(), false);
+        assert!(ok, "allowed:\n{body}\n{payload}");
+    }
+}
