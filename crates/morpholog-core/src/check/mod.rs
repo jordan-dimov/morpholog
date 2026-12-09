@@ -2340,11 +2340,17 @@ impl CheckCtx<'_> {
         let generator = sig.generator.clone();
         let ambiguous_free = sig.ambiguous_free.clone();
         let n = args.len().min(param_kinds.len());
+        // The runtime builds the whole frame from the caller's bindings,
+        // so an argument an earlier one binds still arrives free.
+        let free_on_entry: Vec<bool> = args
+            .iter()
+            .map(|arg| matches!(arg, Term::Var(v) if !scope.bound.is_bound(v)))
+            .collect();
         for (position, arg) in args.iter().take(n).enumerate() {
             let expected = param_kinds[position].clone();
             match arg {
                 Term::Var(var_name) => {
-                    if ambiguous_free[position] && !scope.bound.is_bound(var_name) {
+                    if ambiguous_free[position] && free_on_entry[position] {
                         self.report(|context| ValidationError::BoundInSomeBranches {
                             variable: var_name.to_string(),
                             context,
@@ -2356,8 +2362,11 @@ impl CheckCtx<'_> {
                     }
                     if generator[position] {
                         self.bind_match(scope, var_name);
-                    } else {
-                        self.use_var(scope, var_name);
+                    } else if free_on_entry[position] {
+                        self.report(|context| ValidationError::UnboundVariable {
+                            variable: var_name.to_string(),
+                            context,
+                        });
                     }
                     let open = matches!(expected, InferredKind::UnknownOrAny);
                     self.observe_or_report(scope, var_name, expected);
