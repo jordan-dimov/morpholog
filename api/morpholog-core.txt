@@ -1792,6 +1792,10 @@ pub morpholog_core::ValidationError::ArityMismatch::context: morpholog_core::Val
 pub morpholog_core::ValidationError::ArityMismatch::expected: usize
 pub morpholog_core::ValidationError::ArityMismatch::name: alloc::string::String
 pub morpholog_core::ValidationError::ArityMismatch::vocabulary: morpholog_core::VocabularyKind
+pub morpholog_core::ValidationError::BoundInSomeBranches
+pub morpholog_core::ValidationError::BoundInSomeBranches::context: morpholog_core::ValidationContext
+pub morpholog_core::ValidationError::BoundInSomeBranches::through: core::option::Option<alloc::string::String>
+pub morpholog_core::ValidationError::BoundInSomeBranches::variable: alloc::string::String
 pub morpholog_core::ValidationError::BuiltinArity
 pub morpholog_core::ValidationError::BuiltinArity::builtin: &'static str
 pub morpholog_core::ValidationError::BuiltinArity::context: morpholog_core::ValidationContext

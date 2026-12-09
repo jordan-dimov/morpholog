@@ -127,6 +127,26 @@ pub enum ValidationContext {
     },
 }
 
+fn bound_in_some_branches_message(
+    variable: &str,
+    context: &ValidationContext,
+    through: Option<&str>,
+) -> String {
+    match through {
+        None => format!(
+            "variable `{variable}` in {context} is bound in some branches of an earlier `or` \
+             and not others, so whether this matches on it or binds it would depend on the \
+             branch that matched; bind it in every branch, bind it before the `or`, or \
+             rename it here"
+        ),
+        Some(definition) => format!(
+            "`{variable}` in {context} reaches {definition} unbound, and there some branches \
+             of an `or` bind it and a later match reads it, so whether that match filters on \
+             it or binds it would depend on the branch that matched; bind it before the call"
+        ),
+    }
+}
+
 /// The unbound-variable remedy talks about `require`/`bind`/`let`, which
 /// exist only in transformation bodies, so other contexts get no hint.
 fn unbound_variable_hint(context: &ValidationContext) -> &'static str {
@@ -537,6 +557,18 @@ pub enum ValidationError {
     UnboundVariable {
         variable: String,
         context: ValidationContext,
+    },
+    /// A match names a variable an earlier `or` (or `xor`) binds in some
+    /// branches and not others. Evaluation keeps the bindings of whichever
+    /// branch matched, so the match would filter on the variable after
+    /// one branch and bind it afresh after another.
+    /// `through` names the definition when the variable reaches one
+    /// unbound and the ambiguity is in its body.
+    #[error("{}", bound_in_some_branches_message(variable, context, through.as_deref()))]
+    BoundInSomeBranches {
+        variable: String,
+        context: ValidationContext,
+        through: Option<String>,
     },
     /// A derived claim's value expression names a variable its domain
     /// binds but its head does not carry. Values are computed once per

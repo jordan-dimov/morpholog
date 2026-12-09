@@ -8,6 +8,7 @@
   "arithmetic_undefined",
   "arity_mismatch",
   "bind_only_to_retract",
+  "bound_in_some_branches",
   "builtin_argument_kind",
   "builtin_arity",
   "calendar_span_escapes_expression",

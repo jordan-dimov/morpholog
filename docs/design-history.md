@@ -1735,3 +1735,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #967. A live view that picks a rate in force compared instants 70,000 times for 1,000 orders, and each call worked the date out by hand.
 
 **Landed:** the calendar repeats every 400 years, so a date 10,000 years later is one PostgreSQL's own calendar holds. The hand-written arithmetic is gone, and a call costs a fifth of what it did. Migration 035 replaces the function in place, so existing views use it as they are. Every day in the range answers as before.
+
+### A name some branches of an `or` bind is not matched again
+
+**Forced by:** #979, found by an independent evaluator in the #936 work. `check` and the documentation treated a name bound in one branch of an `or` as unbound after it, so a later match bound it afresh. Evaluation kept the branch's witness, so the same match filtered on it, and a rule was refused that its written meaning allowed.
+
+**Landed:** `check` refuses a later match on such a name, in the same scope or a closed one inside it, with `bound_in_some_branches`; `xor` follows, as it lowers to an `or`. A call may not leave free a definition parameter whose body is ambiguous that way: the signature records each, from one probe per parameter. No programme in the gallery or the downstream programmes surveyed had the shape. Evaluation is unchanged, so the semantics version does not move.

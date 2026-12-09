@@ -271,11 +271,42 @@ impl KindEnv {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct BoundEnv {
     bound: HashSet<Var>,
+    /// Names an earlier `or` bound in some branches and not others. The
+    /// runtime keeps whichever branch matched, so a later match on one
+    /// would filter after one branch and bind afresh after another.
+    partial: HashSet<Var>,
 }
 
 impl BoundEnv {
     fn bind(&mut self, name: &Var) {
+        self.partial.remove(name);
         self.bound.insert(name.clone());
+    }
+
+    fn is_partial(&self, name: &Var) -> bool {
+        self.partial.contains(name)
+    }
+
+    /// The names bound after branches walked from `before`: those every
+    /// branch bound. A name some branch bound and another did not is
+    /// partial from here on.
+    fn after_branches(before: &BoundEnv, branches: Vec<BoundEnv>) -> BoundEnv {
+        let mut partial = before.partial.clone();
+        let mut bound: Option<HashSet<Var>> = None;
+        for branch in branches {
+            partial.extend(branch.partial);
+            partial.extend(branch.bound.iter().cloned());
+            bound = Some(match bound {
+                None => branch.bound,
+                Some(mut acc) => {
+                    acc.retain(|v| branch.bound.contains(v));
+                    acc
+                }
+            });
+        }
+        let bound = bound.unwrap_or_else(|| before.bound.clone());
+        partial.retain(|v| !bound.contains(v));
+        BoundEnv { bound, partial }
     }
 
     fn is_bound(&self, name: &Var) -> bool {
@@ -286,13 +317,6 @@ impl BoundEnv {
     /// proposition that exports nothing.
     fn names(&self) -> impl Iterator<Item = &Var> {
         self.bound.iter()
-    }
-
-    /// Keep only variables also bound in `other`. After an `or`, a
-    /// variable is bound only if every branch bound it, since the
-    /// runtime carries forward whichever branch matched.
-    fn intersect_with(&mut self, other: &BoundEnv) {
-        self.bound.retain(|v| other.bound.contains(v));
     }
 }
 
@@ -362,6 +386,9 @@ struct DefinitionSig {
     /// raises: see `Cells::strict`.
     param_strict: Vec<BTreeSet<PredicateArgKind>>,
     generator: Vec<bool>,
+    /// Per parameter, whether the body leaves it ambiguous when it arrives
+    /// free: some branches of an `or` bind it and a later match reads it.
+    ambiguous_free: Vec<bool>,
     /// The kind of the figure a value body yields; `None` for a
     /// condition.
     result: Option<InferredKind>,
@@ -487,6 +514,7 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                     param_observed: vec![BTreeSet::new(); arity],
                     param_strict: vec![BTreeSet::new(); arity],
                     generator: vec![true; arity],
+                    ambiguous_free: vec![false; arity],
                     result: None,
                 },
             );
@@ -530,6 +558,7 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                     param_observed,
                     param_strict,
                     generator: vec![true; arity],
+                    ambiguous_free: vec![false; arity],
                     result: None,
                 },
             );
@@ -550,6 +579,35 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                     .collect()
             }
             crate::ir::DefinitionBody::Value(_) => vec![false; def.parameters.len()],
+        };
+        // Which branches bind a parameter depends on the body alone, not on
+        // whether the others are bound, so one probe per parameter, with
+        // only that one free, finds each that a call may not leave free.
+        // A condition that calls itself binds every parameter in every
+        // branch, so it has none.
+        let ambiguous_free: Vec<bool> = match &def.body {
+            crate::ir::DefinitionBody::Prop(body) if !recursive => (0..def.parameters.len())
+                .map(|free| {
+                    if !generator[free] {
+                        return false;
+                    }
+                    let mut probe = Scope::new();
+                    for (i, param) in def.parameters.iter().enumerate() {
+                        if i != free {
+                            probe.bound.bind(param);
+                        }
+                    }
+                    let kept = std::mem::take(&mut cx.errors);
+                    cx.walk_prop(body, &mut probe);
+                    let probed = std::mem::replace(&mut cx.errors, kept);
+                    probed
+                        .iter()
+                        .any(|e| matches!(e, ValidationError::BoundInSomeBranches { .. }))
+                })
+                .collect(),
+            crate::ir::DefinitionBody::Prop(_) | crate::ir::DefinitionBody::Value(_) => {
+                vec![false; def.parameters.len()]
+            }
         };
         // Real walk: parameters arrive bound and untyped, like
         // transformation parameters, so kinds refine on use.
@@ -622,6 +680,7 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                 param_observed,
                 param_strict,
                 generator,
+                ambiguous_free,
                 result,
             },
         );
@@ -963,7 +1022,7 @@ impl CheckCtx<'_> {
                 // name alone can hold whatever it is, so a kind one
                 // branch alone refines is dropped. Dropping can only miss
                 // an error, never invent one.
-                let mut merged: Option<BoundEnv> = None;
+                let mut branches = Vec::with_capacity(items.len());
                 let mut agreed: Option<HashMap<Var, PredicateArgKind>> = None;
                 for item in items {
                     let mut branch = scope.clone();
@@ -983,17 +1042,9 @@ impl CheckCtx<'_> {
                             acc
                         }
                     });
-                    merged = Some(match merged {
-                        None => branch.bound,
-                        Some(mut acc) => {
-                            acc.intersect_with(&branch.bound);
-                            acc
-                        }
-                    });
+                    branches.push(branch.bound);
                 }
-                if let Some(merged) = merged {
-                    scope.bound = merged;
-                }
+                scope.bound = BoundEnv::after_branches(&scope.bound, branches);
                 for (name, kind) in agreed.into_iter().flatten() {
                     // Every branch refined from this scope's kind without
                     // conflict, so refining it here cannot conflict.
@@ -1009,9 +1060,7 @@ impl CheckCtx<'_> {
                 self.walk_prop(left, &mut lb);
                 let mut rb = scope.clone();
                 self.walk_prop(right, &mut rb);
-                let mut merged = lb.bound;
-                merged.intersect_with(&rb.bound);
-                scope.bound = merged;
+                scope.bound = BoundEnv::after_branches(&scope.bound, vec![lb.bound, rb.bound]);
             }
             Prop::Pre(inner) => {
                 self.walk_prop(inner, scope);
@@ -1084,7 +1133,7 @@ impl CheckCtx<'_> {
                 // on a bound one; either way it is bound afterwards. The
                 // collection must be bound and a Collection.
                 if let Term::Var(name) = element {
-                    scope.bound.bind(name);
+                    self.bind_match(scope, name);
                     let _ = scope
                         .kinds
                         .observe(name, InferredKind::UnknownOrAny, &mut self.cells);
@@ -2213,6 +2262,20 @@ impl CheckCtx<'_> {
         self.errors.push(error(context));
     }
 
+    /// A variable a match binds, or filters on when it is bound already.
+    /// One an earlier `or` bound in some branches only is refused, since
+    /// which of the two it does would depend on the branch that matched.
+    fn bind_match(&mut self, scope: &mut Scope, name: &Var) {
+        if scope.bound.is_partial(name) {
+            self.report(|context| ValidationError::BoundInSomeBranches {
+                variable: name.to_string(),
+                context,
+                through: None,
+            });
+        }
+        scope.bound.bind(name);
+    }
+
     /// A variable used where a bound value is required. Flags
     /// `UnboundVariable` if nothing has bound it at this point.
     fn use_var(&mut self, scope: &Scope, name: &Var) {
@@ -2275,15 +2338,35 @@ impl CheckCtx<'_> {
         let param_observed = sig.param_observed.clone();
         let param_strict = sig.param_strict.clone();
         let generator = sig.generator.clone();
+        let ambiguous_free = sig.ambiguous_free.clone();
         let n = args.len().min(param_kinds.len());
+        // The runtime builds the whole frame from the caller's bindings,
+        // so an argument an earlier one binds still arrives free.
+        let free_on_entry: Vec<bool> = args
+            .iter()
+            .map(|arg| matches!(arg, Term::Var(v) if !scope.bound.is_bound(v)))
+            .collect();
         for (position, arg) in args.iter().take(n).enumerate() {
             let expected = param_kinds[position].clone();
             match arg {
                 Term::Var(var_name) => {
+                    if ambiguous_free[position] && free_on_entry[position] {
+                        self.report(|context| ValidationError::BoundInSomeBranches {
+                            variable: var_name.to_string(),
+                            context,
+                            through: Some(format!(
+                                "`{name}` as its parameter `{}`",
+                                def.parameters[position]
+                            )),
+                        });
+                    }
                     if generator[position] {
-                        scope.bound.bind(var_name);
-                    } else {
-                        self.use_var(scope, var_name);
+                        self.bind_match(scope, var_name);
+                    } else if free_on_entry[position] {
+                        self.report(|context| ValidationError::UnboundVariable {
+                            variable: var_name.to_string(),
+                            context,
+                        });
                     }
                     let open = matches!(expected, InferredKind::UnknownOrAny);
                     self.observe_or_report(scope, var_name, expected);
@@ -2305,6 +2388,16 @@ impl CheckCtx<'_> {
                     }
                 }
                 Term::Wildcard => {
+                    if ambiguous_free[position] {
+                        self.report(|context| ValidationError::BoundInSomeBranches {
+                            variable: "_".into(),
+                            context,
+                            through: Some(format!(
+                                "`{name}` as its parameter `{}`",
+                                def.parameters[position]
+                            )),
+                        });
+                    }
                     if !generator[position] {
                         // The body never binds this parameter and a
                         // wildcard supplies nothing, as the runtime
@@ -2446,7 +2539,7 @@ impl CheckCtx<'_> {
         let actual = term_kind(arg);
         if let Term::Var(var_name) = arg {
             match mode {
-                RefMode::Match => scope.bound.bind(var_name),
+                RefMode::Match => self.bind_match(scope, var_name),
                 RefMode::Use => self.use_var(scope, var_name),
             }
             if let Err((previous, new)) =
