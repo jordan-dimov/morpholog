@@ -2024,7 +2024,9 @@ fn check_refuses_a_call_that_leaves_free_a_parameter_its_body_uses_first() {
         define outer(q):\n    busy(q)\n\n\
         define big(n):\n    10 < n and Num(_, n)\n\n\
         define up(a, b):\n    10 < total(a) and Edge(a, b) or Edge(a, m) and up(m, b)\n\n\
-        define down(a, b):\n    10 < total(a) and Edge(a, b) or Edge(a, m) and down(b, m)\n\n";
+        define down(a, b):\n    10 < total(a) and Edge(a, b) or Edge(a, m) and down(b, m)\n\n\
+        define turn(a, b, c):\n    10 < total(a) and Edge(a, b) and Edge(b, c) \
+        or Edge(a, m) and Edge(m, k) and turn(b, c, k)\n\n";
     let refused = [
         ("busy(f) and Ok(f) implies Ok(f)", "f"),
         ("outer(f) and Ok(f) implies Ok(f)", "f"),
@@ -2033,6 +2035,7 @@ fn check_refuses_a_call_that_leaves_free_a_parameter_its_body_uses_first() {
         ("up(f, g) implies Ok(g)", "f"),
         ("Ok(f) and down(f, g) implies Ok(g)", "g"),
         ("Ok(g) implies sum(1 | busy(f)) = 0", "f"),
+        ("Ok(a) and Ok(b) and turn(a, b, c) implies Ok(c)", "c"),
     ];
     for (body, name) in refused {
         let tmp = temp_morph(&format!("{HEAD}invariant r:\n    {body}\n"));
@@ -2049,6 +2052,7 @@ fn check_refuses_a_call_that_leaves_free_a_parameter_its_body_uses_first() {
         "Num(_, m) and big(m) implies Ok(#one)",
         "Ok(f) and up(f, g) implies Ok(g)",
         "Ok(f) and Ok(g) and down(f, g) implies Ok(g)",
+        "Ok(a) and Ok(b) and Ok(c) and turn(a, b, c) implies Ok(c)",
         "Ok(f) implies not busy(f)",
         "busy(#one) implies Ok(#one)",
     ] {
