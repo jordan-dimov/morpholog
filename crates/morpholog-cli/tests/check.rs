@@ -2010,6 +2010,54 @@ fn check_verbose_grid_costs_never_understate_the_points() {
     );
 }
 
+/// A definition whose body uses a parameter before it binds it needs that
+/// argument from its caller. Evaluation has no value for it otherwise, so
+/// `check` refuses the call, however the use is written; a caller that binds
+/// the argument first is accepted (#987).
+#[test]
+fn check_refuses_a_call_that_leaves_free_a_parameter_its_body_uses_first() {
+    const HEAD: &str = "program p\n\n\
+        predicate Num(x: Subject, n: Decimal)\npredicate Edge(a: Subject, b: Subject)\n\
+        predicate Ok(x: Subject)\n\n\
+        define total(z) = (sum(n | Num(z, n)))\n\n\
+        define busy(p):\n    10 < total(p) and Ok(p)\n\n\
+        define outer(q):\n    busy(q)\n\n\
+        define big(n):\n    10 < n and Num(_, n)\n\n\
+        define up(a, b):\n    10 < total(a) and Edge(a, b) or Edge(a, m) and up(m, b)\n\n\
+        define down(a, b):\n    10 < total(a) and Edge(a, b) or Edge(a, m) and down(b, m)\n\n";
+    let refused = [
+        ("busy(f) and Ok(f) implies Ok(f)", "f"),
+        ("outer(f) and Ok(f) implies Ok(f)", "f"),
+        ("big(m) implies Ok(#one)", "m"),
+        ("big(_) implies Ok(#one)", "n"),
+        ("up(f, g) implies Ok(g)", "f"),
+        ("Ok(f) and down(f, g) implies Ok(g)", "g"),
+        ("Ok(g) implies sum(1 | busy(f)) = 0", "f"),
+    ];
+    for (body, name) in refused {
+        let tmp = temp_morph(&format!("{HEAD}invariant r:\n    {body}\n"));
+        let (payload, ok) = check_json(tmp.path(), false);
+        assert!(!ok, "refused:\n{body}\n{payload}");
+        let d = &payload["diagnostics"][0];
+        assert_eq!(d["code"], "unbound_variable", "{body}\n{payload}");
+        let message = d["message"].as_str().unwrap();
+        assert!(message.contains(&format!("`{name}`")), "{body}\n{message}");
+    }
+    for body in [
+        "Ok(f) and busy(f) implies Ok(f)",
+        "Ok(f) and outer(f) implies Ok(f)",
+        "Num(_, m) and big(m) implies Ok(#one)",
+        "Ok(f) and up(f, g) implies Ok(g)",
+        "Ok(f) and Ok(g) and down(f, g) implies Ok(g)",
+        "Ok(f) implies not busy(f)",
+        "busy(#one) implies Ok(#one)",
+    ] {
+        let tmp = temp_morph(&format!("{HEAD}invariant r:\n    {body}\n"));
+        let (payload, ok) = check_json(tmp.path(), false);
+        assert!(ok, "accepted:\n{body}\n{payload}");
+    }
+}
+
 /// An `or` that binds a name in some branches and not others leaves it
 /// neither bound nor free: evaluation keeps whichever branch matched. A
 /// later match on that name would filter after one branch and bind afresh

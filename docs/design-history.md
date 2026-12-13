@@ -1741,3 +1741,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #979, found by an independent evaluator in the #936 work. `check` and the documentation treated a name bound in one branch of an `or` as unbound after it, so a later match bound it afresh. Evaluation kept the branch's witness, so the same match filtered on it, and a rule was refused that its written meaning allowed.
 
 **Landed:** `check` refuses a later match on such a name, in the same scope or a closed one inside it, with `bound_in_some_branches`; `xor` follows, as it lowers to an `or`. A call may not leave free a definition parameter whose body is ambiguous that way: the signature records each, from one probe per parameter. No programme in the gallery or the downstream programmes surveyed had the shape. Evaluation is unchanged, so the semantics version does not move.
+
+### A definition's parameter name decides nothing
+
+**Forced by:** #986 and #987, found by an adversary that planted kernel defects for the #936 work and met a real one. A rule was checked over one case, not whole, when it called a definition that read its parameter in a closed scope first and named it differently from the rule's variable. Beside it, `check` accepted a call that left free a parameter the body uses before binding it, which evaluation has no value for.
+
+**Landed:** the planner keeps the case name the definition's walk returns, instead of looking it up again among the definition's own names. `check` refuses the call, by the probe per parameter #979 added. Semantics version 10. Every committed version of every programme surveyed downstream was checked with and without both fixes, and none differed.

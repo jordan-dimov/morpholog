@@ -377,8 +377,8 @@ struct CheckCtx<'a> {
 /// Inferred call signature of a definition: each parameter's kind,
 /// every kind the body used it as, and whether the body binds it. A
 /// parameter the body binds may arrive unbound. One the body only uses
-/// (a date in a comparator, say) must arrive bound at every call, as
-/// the runtime requires.
+/// (a date in a comparator, say), or uses before it binds it, must arrive
+/// bound at every call, as the runtime requires.
 struct DefinitionSig {
     param_kinds: Vec<InferredKind>,
     param_observed: Vec<BTreeSet<PredicateArgKind>>,
@@ -386,6 +386,9 @@ struct DefinitionSig {
     /// raises: see `Cells::strict`.
     param_strict: Vec<BTreeSet<PredicateArgKind>>,
     generator: Vec<bool>,
+    /// Per parameter, whether the body uses it, when it arrives free,
+    /// before anything in the body binds it.
+    read_first: Vec<bool>,
     /// Per parameter, whether the body leaves it ambiguous when it arrives
     /// free: some branches of an `or` bind it and a later match reads it.
     ambiguous_free: Vec<bool>,
@@ -514,6 +517,7 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                     param_observed: vec![BTreeSet::new(); arity],
                     param_strict: vec![BTreeSet::new(); arity],
                     generator: vec![true; arity],
+                    read_first: vec![false; arity],
                     ambiguous_free: vec![false; arity],
                     result: None,
                 },
@@ -558,6 +562,7 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                     param_observed,
                     param_strict,
                     generator: vec![true; arity],
+                    read_first: vec![false; arity],
                     ambiguous_free: vec![false; arity],
                     result: None,
                 },
@@ -580,35 +585,47 @@ pub(crate) fn check_program(program: &Program) -> Checked {
             }
             crate::ir::DefinitionBody::Value(_) => vec![false; def.parameters.len()],
         };
-        // Which branches bind a parameter depends on the body alone, not on
-        // whether the others are bound, so one probe per parameter, with
-        // only that one free, finds each that a call may not leave free.
-        // A condition that calls itself binds every parameter in every
-        // branch, so it has none.
-        let ambiguous_free: Vec<bool> = match &def.body {
-            crate::ir::DefinitionBody::Prop(body) if !recursive => (0..def.parameters.len())
-                .map(|free| {
+        // Which branches bind a parameter, and whether the body uses it
+        // first, depend on the body alone and not on whether the others
+        // are bound, so one probe per parameter, with only that one free,
+        // finds each that a call may not leave free. A condition that
+        // calls itself binds every parameter in every branch, so none is
+        // ambiguous; its call to itself is held to what the last round
+        // found, until a round finds nothing more.
+        let arity = def.parameters.len();
+        let mut read_first = vec![false; arity];
+        let mut ambiguous_free = vec![false; arity];
+        if let crate::ir::DefinitionBody::Prop(body) = &def.body {
+            loop {
+                let before = read_first.clone();
+                for (free, name) in def.parameters.iter().enumerate() {
                     if !generator[free] {
-                        return false;
+                        continue;
                     }
                     let mut probe = Scope::new();
-                    for (i, param) in def.parameters.iter().enumerate() {
-                        if i != free {
-                            probe.bound.bind(param);
-                        }
+                    for param in def.parameters.iter().filter(|p| *p != name) {
+                        probe.bound.bind(param);
                     }
                     let kept = std::mem::take(&mut cx.errors);
                     cx.walk_prop(body, &mut probe);
                     let probed = std::mem::replace(&mut cx.errors, kept);
-                    probed
-                        .iter()
-                        .any(|e| matches!(e, ValidationError::BoundInSomeBranches { .. }))
-                })
-                .collect(),
-            crate::ir::DefinitionBody::Prop(_) | crate::ir::DefinitionBody::Value(_) => {
-                vec![false; def.parameters.len()]
+                    read_first[free] = probed.iter().any(|e| {
+                        matches!(e, ValidationError::UnboundVariable { variable, .. }
+                            if variable == name.as_str())
+                    });
+                    ambiguous_free[free] = !recursive
+                        && probed
+                            .iter()
+                            .any(|e| matches!(e, ValidationError::BoundInSomeBranches { .. }));
+                }
+                if !recursive || read_first == before {
+                    break;
+                }
+                if let Some(sig) = cx.definition_sigs.get_mut(def.name.as_str()) {
+                    sig.read_first.clone_from(&read_first);
+                }
             }
-        };
+        }
         // Real walk: parameters arrive bound and untyped, like
         // transformation parameters, so kinds refine on use.
         let mut scope = Scope::new();
@@ -680,6 +697,7 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                 param_observed,
                 param_strict,
                 generator,
+                read_first,
                 ambiguous_free,
                 result,
             },
@@ -2302,8 +2320,8 @@ impl CheckCtx<'_> {
 
     /// Check a definition call: declared, right arity, then each
     /// argument against the inferred signature. A parameter the body
-    /// binds can bind an unbound argument; a use-only parameter needs
-    /// its argument already bound, as at runtime.
+    /// binds can bind an unbound argument; one it only uses, or uses
+    /// first, needs its argument already bound, as at runtime.
     fn check_defined_call(&mut self, name: &str, args: &[Term], scope: &mut Scope) {
         let Some(def) = self.definitions.get(name).copied() else {
             self.report(|context| ValidationError::Undeclared {
@@ -2338,6 +2356,7 @@ impl CheckCtx<'_> {
         let param_observed = sig.param_observed.clone();
         let param_strict = sig.param_strict.clone();
         let generator = sig.generator.clone();
+        let read_first = sig.read_first.clone();
         let ambiguous_free = sig.ambiguous_free.clone();
         let n = args.len().min(param_kinds.len());
         // The runtime builds the whole frame from the caller's bindings,
@@ -2362,7 +2381,8 @@ impl CheckCtx<'_> {
                     }
                     if generator[position] {
                         self.bind_match(scope, var_name);
-                    } else if free_on_entry[position] {
+                    }
+                    if free_on_entry[position] && (!generator[position] || read_first[position]) {
                         self.report(|context| ValidationError::UnboundVariable {
                             variable: var_name.to_string(),
                             context,
@@ -2398,10 +2418,9 @@ impl CheckCtx<'_> {
                             )),
                         });
                     }
-                    if !generator[position] {
-                        // The body never binds this parameter and a
-                        // wildcard supplies nothing, as the runtime
-                        // would report.
+                    if !generator[position] || read_first[position] {
+                        // The body needs a value here and a wildcard
+                        // supplies none, as the runtime would report.
                         self.report(|context| ValidationError::UnboundVariable {
                             variable: def.parameters[position].to_string(),
                             context,
