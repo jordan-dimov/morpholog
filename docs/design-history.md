@@ -1747,3 +1747,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #986 and #987, found by an adversary that planted kernel defects for the #936 work and met a real one. A rule was checked over one case, not whole, when it called a definition that read its parameter in a closed scope first and named it differently from the rule's variable. Beside it, `check` accepted a call that left free a parameter the body uses before binding it, which evaluation has no value for.
 
 **Landed:** the planner keeps the case name the definition's walk returns, instead of looking it up again among the definition's own names. `check` refuses the call, by the probe per parameter #979 added. Semantics version 10. Every committed version of every programme surveyed downstream was checked with and without both fixes, and none differed.
+
+### A `require` says what kind a parameter is
+
+**Forced by:** #988, an embedder moving text figures to decimals. A gate compared a text parameter with a number and could never hold, and `check` passed it. Each kind had been settled by an earlier `require`, whose findings were dropped with its bindings.
+
+**Landed:** a `require` still exports no binding, but what it says of the kinds of names bound before it carries on, as it already did for `not`, `exists` and the other closed scopes.

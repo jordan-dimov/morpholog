@@ -1234,7 +1234,8 @@ impl CheckCtx<'_> {
 
     /// Walk a statement, threading the scope as the runtime does:
     ///
-    /// - `Require` walks a clone (its matches do not export).
+    /// - `Require` walks a clone: its matches do not export, and what it
+    ///   says of the kinds of names bound before it does.
     /// - `BindOne` walks the live scope (its matches bind).
     /// - `Let` / `LetNewSubject` bind their name.
     /// - `Assert` / `Retract` / `Emit` consume args (`Use` mode).
@@ -1244,8 +1245,7 @@ impl CheckCtx<'_> {
     fn walk_stmt(&mut self, stmt: &Stmt, scope: &mut Scope) {
         match stmt {
             Stmt::Require { prop, .. } => {
-                let mut scoped = scope.clone();
-                self.walk_prop(prop, &mut scoped);
+                self.walk_closed(scope, |cx, scoped| cx.walk_prop(prop, scoped));
                 for conjunct in grid::conjuncts(prop) {
                     if let Some(bound) = grid::window_bound(conjunct)
                         && let (Some(until), Some(from)) =
