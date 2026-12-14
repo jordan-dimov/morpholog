@@ -58,6 +58,16 @@ pub async fn key_claims_by_text(pool: &sqlx::PgPool) -> Result<(), crate::PgErro
 /// the rows already in the log, as migration 27 does, then key claims by
 /// value, as migration 38 does.
 pub async fn activate(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
+    activate_in_chunks_of(pool, crate::activation::CHUNK_CLAIMS).await?;
+    key_claims_by_value(pool).await
+}
+
+/// What migration 27 does, the baseline in chunks of `claims`.
+pub(crate) async fn activate_in_chunks_of(
+    pool: &sqlx::PgPool,
+    claims: usize,
+) -> Result<(), crate::PgError> {
+    use crate::activation::{CHUNK_BYTES, write_activation_record_with};
     use crate::error::classify;
     let mut tx = pool.begin().await.map_err(classify)?;
     sqlx::raw_sql(
@@ -71,7 +81,15 @@ pub async fn activate(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
     .execute(&mut *tx)
     .await
     .map_err(classify)?;
-    crate::activation::write_activation_record(&mut tx).await?;
+    write_activation_record_with(&mut tx, claims, CHUNK_BYTES).await?;
+    tx.commit().await.map_err(classify)
+}
+
+/// What migration 38 does: merge the claims held twice, and key the table
+/// by value.
+pub(crate) async fn key_claims_by_value(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
+    use crate::error::classify;
+    let mut tx = pool.begin().await.map_err(classify)?;
     crate::respelt::merge(&mut tx).await?;
     sqlx::raw_sql(
         "ALTER TABLE morpholog.claims
@@ -199,11 +217,10 @@ pub async fn read_claims_at_replayed(
         crate::as_of::Start::Beginning,
         transition_id,
         predicates,
-        true,
         None,
     )
     .await?;
-    Ok(crate::as_of::with_asserted_in(&replay.live))
+    Ok(crate::as_of::with_asserted_in(&replay))
 }
 
 /// The nearest snapshot at or before `transition_id`, as an as-of read
@@ -221,7 +238,7 @@ pub async fn nearest_snapshot_pausing(
     let scope: std::collections::HashSet<&str> = predicates.iter().copied().collect();
     let found = crate::snapshots::nearest_pausing(&mut conn, target, Some(&scope), between).await?;
     Ok(found.map(|snapshot| {
-        let claims = crate::as_of::with_asserted_in(&snapshot.replay.live);
+        let claims = crate::as_of::with_asserted_in(&snapshot.replay);
         (snapshot.position.transition_id, claims)
     }))
 }

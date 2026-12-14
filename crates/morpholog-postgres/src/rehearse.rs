@@ -8,7 +8,7 @@ use crate::checkpoints::{Checkpoint, TreeVerification};
 use crate::clock::{self, Span};
 use crate::error::{PgError, classify};
 use crate::pack::{EvidencePack, verify_pack};
-use crate::replay::{Replay, Upkeep};
+use crate::replay::{Change, Replay, Upkeep};
 use crate::txn::{TxIsolation, begin_isolated_tx};
 use morpholog_core::{PreparedProgram, RecordedProposal, Rehearsal, RehearsalReport, State};
 use sqlx::PgPool;
@@ -69,10 +69,15 @@ fn advance(replay: &mut Replay, row: &AuditRow) {
 /// record that keeps no claim in two spellings.
 #[doc(hidden)]
 pub fn advance_recorded(replay: &mut State, row: &AuditRow) {
-    let mut step = Replay::new(Upkeep::Replay);
-    std::mem::swap(&mut step.live.state, replay);
-    step.apply(&row.effect());
-    std::mem::swap(&mut step.live.state, replay);
+    for change in row.effect().changes() {
+        match change {
+            Change::Reset => *replay = State::default(),
+            Change::Retract(claim) => replay.apply_replayed(&[], std::slice::from_ref(&*claim)),
+            Change::Admit(claim, _) | Change::Baseline(claim, _) => {
+                replay.apply_replayed(std::slice::from_ref(&*claim), &[]);
+            }
+        }
+    }
 }
 
 /// Rehearse a candidate over the full committed audit log, read in one

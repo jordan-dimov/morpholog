@@ -155,14 +155,14 @@ fn derive_over_pack(
 }
 
 /// The state a pack's rows fold to, in log order.
-fn state_of(pack: &EvidencePack) -> State {
+pub(crate) fn state_of(pack: &EvidencePack) -> State {
     let mut rows: Vec<&AuditRow> = pack.rows.iter().collect();
     rows.sort_by_key(|r| r.position());
     let mut replay = Replay::new(Upkeep::Replay);
     for row in rows {
         replay.apply(&row.effect());
     }
-    replay.live.state
+    replay.into_state()
 }
 
 /// Evaluate `query` over a complete prefix and state the result as a

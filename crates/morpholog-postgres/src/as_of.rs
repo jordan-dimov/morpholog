@@ -5,7 +5,7 @@ use crate::audit::{
 use crate::audit_pages::ReplayPages;
 use crate::claims::ClaimRead;
 use crate::error::{PgError, classify, classify_checked_query};
-use crate::replay::{EffectKind, Live, Replay, RowEffect};
+use crate::replay::{EffectKind, Replay, RowEffect, Upkeep};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use morpholog_core::{ClaimInstance, State};
@@ -32,12 +32,8 @@ use uuid::Uuid;
 /// built over it, copies a larger overlay.
 pub async fn reconstruct_state_at(pool: &PgPool, transition_id: Uuid) -> Result<State, PgError> {
     let mut conn = pool.acquire().await.map_err(classify)?;
-    Ok(
-        reconstruct_inner(&mut conn, transition_id, None, false, None)
-            .await?
-            .live
-            .state,
-    )
+    let replay = reconstruct_inner(&mut conn, transition_id, None, None).await?;
+    Ok(replay.into_state())
 }
 /// Like [`reconstruct_state_at`] but keeps only claims whose predicate
 /// is in `predicates`: the as-of analogue of
@@ -53,34 +49,24 @@ pub(crate) async fn reconstruct_state_at_for_predicates(
     transition_id: Uuid,
     predicates: &[String],
 ) -> Result<State, PgError> {
-    Ok(reconstruct_scoped(pool, transition_id, predicates, false)
-        .await?
-        .live
-        .state)
+    let replay = reconstruct_scoped(pool, transition_id, predicates).await?;
+    Ok(replay.into_state())
 }
 
 async fn reconstruct_scoped(
     pool: &PgPool,
     transition_id: Uuid,
     predicates: &[String],
-    with_admitters: bool,
 ) -> Result<Replay, PgError> {
     if predicates.is_empty() {
         // The "as of this committed transition" contract still
         // requires the target to exist, even with an empty footprint.
         let mut conn = pool.acquire().await.map_err(classify)?;
         settled_target(&mut conn, transition_id).await?;
-        return Ok(Replay::keeping_admitters());
+        return Ok(Replay::new(Upkeep::Replay));
     }
     let mut conn = pool.acquire().await.map_err(classify)?;
-    reconstruct_inner(
-        &mut conn,
-        transition_id,
-        Some(predicates),
-        with_admitters,
-        None,
-    )
-    .await
+    reconstruct_inner(&mut conn, transition_id, Some(predicates), None).await
 }
 /// Returns the claims admitted as of `transition_id`, in audit replay
 /// order: live claims keep the order the replay first admitted them,
@@ -103,8 +89,8 @@ pub async fn list_claims_at(
 /// absent, at or before `transition_id`. Never the `claims` table's column.
 pub async fn read_claims_at(pool: &PgPool, transition_id: Uuid) -> Result<Vec<ClaimRead>, PgError> {
     let mut conn = pool.acquire().await.map_err(classify)?;
-    let replay = reconstruct_inner(&mut conn, transition_id, None, true, None).await?;
-    Ok(with_asserted_in(&replay.live))
+    let replay = reconstruct_inner(&mut conn, transition_id, None, None).await?;
+    Ok(with_asserted_in(&replay))
 }
 /// Returns the claims of the given predicates admitted as of
 /// `transition_id`: the historical counterpart of
@@ -130,22 +116,21 @@ pub async fn read_claims_at_for_predicates(
     transition_id: Uuid,
     predicates: &[String],
 ) -> Result<Vec<ClaimRead>, PgError> {
-    let replay = reconstruct_scoped(pool, transition_id, predicates, true).await?;
-    Ok(with_asserted_in(&replay.live))
+    let replay = reconstruct_scoped(pool, transition_id, predicates).await?;
+    Ok(with_asserted_in(&replay))
 }
 
-pub(crate) fn with_asserted_in(live: &Live) -> Vec<ClaimRead> {
-    let Some(admitted_by) = &live.admitted_by else {
-        return Vec::new();
-    };
-    live.state
-        .claims()
-        .iter()
-        .map(|claim| ClaimRead {
-            claim: claim.clone(),
-            asserted_in: admitted_by[claim],
-        })
-        .collect()
+pub(crate) fn with_asserted_in(replay: &Replay) -> Vec<ClaimRead> {
+    let mut reads = Vec::with_capacity(replay.table.len());
+    for claim in replay.state().claims() {
+        if let Some((_, asserted_in)) = replay.table.first(claim) {
+            reads.push(ClaimRead {
+                claim: claim.clone(),
+                asserted_in,
+            });
+        }
+    }
+    reads
 }
 /// The last transition in log order whose instant is at or before `at`,
 /// as the executor's snapshot holds the log. A row's instant is its
@@ -264,27 +249,15 @@ pub(crate) async fn settled_target(
 
 /// Shared replay behind [`reconstruct_state_at`] (`predicates` is `None`)
 /// and [`reconstruct_state_at_for_predicates`]. Out-of-scope claims are
-/// skipped during replay, never held in memory.
-///
-/// `with_admitters` keeps each live claim's admitting transition too, as
-/// the commit path's insert-if-absent records it. `on_page` hears the transitions replayed
+/// skipped during replay, never held in memory. `on_page` hears the transitions replayed
 /// so far after each page.
 pub(crate) async fn reconstruct_inner(
     conn: &mut sqlx::PgConnection,
     transition_id: Uuid,
     predicates: Option<&[String]>,
-    with_admitters: bool,
     on_page: Option<&mut (dyn FnMut(u64) + Send)>,
 ) -> Result<Replay, PgError> {
-    reconstruct_from(
-        conn,
-        Start::Snapshot,
-        transition_id,
-        predicates,
-        with_admitters,
-        on_page,
-    )
-    .await
+    reconstruct_from(conn, Start::Snapshot, transition_id, predicates, on_page).await
 }
 
 /// Where a replay begins.
@@ -301,7 +274,6 @@ pub(crate) async fn reconstruct_from(
     start: Start,
     transition_id: Uuid,
     predicates: Option<&[String]>,
-    with_admitters: bool,
     mut on_page: Option<&mut (dyn FnMut(u64) + Send)>,
 ) -> Result<Replay, PgError> {
     let target = settled_target(&mut *conn, transition_id).await?;
@@ -318,11 +290,8 @@ pub(crate) async fn reconstruct_from(
             snapshot.replay,
             ReplayPages::new(Some(target)).after(snapshot.position),
         ),
-        None => (Replay::keeping_admitters(), ReplayPages::new(Some(target))),
+        None => (Replay::new(Upkeep::Replay), ReplayPages::new(Some(target))),
     };
-    if !with_admitters {
-        replay.live.admitted_by = None;
-    }
     let mut replayed = 0u64;
     loop {
         let rows = pages.next(&mut *conn).await?;

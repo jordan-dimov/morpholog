@@ -4,11 +4,11 @@
 //! reads it, and a read that finds none, or one it cannot use, replays
 //! the whole log.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::num::NonZeroU64;
 
 use jiff_sqlx::ToSqlx;
-use morpholog_core::{ClaimInstance, EvalValue, State};
+use morpholog_core::{ClaimInstance, EvalValue};
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -135,19 +135,11 @@ pub(crate) async fn build_state_snapshot(
 ) -> Result<SnapshotBuilt, PgError> {
     let mut conn = pool.acquire().await.map_err(classify)?;
     let position = settled_target(&mut conn, transition_id).await?;
-    let replay = reconstruct_inner(&mut conn, transition_id, None, true, None).await?;
+    let replay = reconstruct_inner(&mut conn, transition_id, None, None).await?;
     drop(conn);
 
-    let mut claims = with_asserted_in(&replay.live);
-    claims.extend(
-        replay
-            .spellings
-            .beside()
-            .map(|(claim, by)| crate::ClaimRead {
-                claim: claim.clone(),
-                asserted_in: *by,
-            }),
-    );
+    let mut claims = with_asserted_in(&replay);
+    claims.extend(replay.table.respelt().map(|r| r.again));
     let count = claims.len();
     let mut ordinals = Vec::with_capacity(count);
     let mut predicates = Vec::with_capacity(count);
@@ -276,9 +268,7 @@ pub(crate) async fn nearest_pausing(
     if scope.is_none() && i64::try_from(rows.len()).ok() != Some(head.claim_count) {
         return Ok(None);
     }
-    let mut claims = Vec::with_capacity(rows.len());
-    let mut admitted_by = HashMap::with_capacity(rows.len());
-    let mut replay = Replay::keeping_admitters();
+    let mut held = Vec::with_capacity(rows.len());
     for row in rows {
         let Ok(args) = serde_json::from_value::<Vec<EvalValue>>(row.arguments) else {
             return Ok(None);
@@ -287,15 +277,8 @@ pub(crate) async fn nearest_pausing(
             predicate: row.predicate_name.into(),
             args,
         };
-        if admitted_by.contains_key(&claim) {
-            replay.spellings.keep_beside(claim, row.asserted_in);
-            continue;
-        }
-        admitted_by.insert(claim.clone(), row.asserted_in);
-        claims.push(claim);
+        held.push((claim, row.asserted_in));
     }
-    replay.live.state = State::from_claims(claims);
-    replay.live.admitted_by = Some(admitted_by);
     Ok(Some(Snapshot {
         position: AuditPosition {
             audit_order: head.audit_order.cast_unsigned(),
@@ -303,6 +286,6 @@ pub(crate) async fn nearest_pausing(
             committed_at: head.committed_at.into(),
             transition_id: head.transition_id,
         },
-        replay,
+        replay: Replay::from_rows(held),
     }))
 }

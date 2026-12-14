@@ -50,6 +50,8 @@ mod exact_oracle;
 mod history;
 #[cfg(test)]
 mod history_differential;
+#[cfg(test)]
+mod history_reference;
 mod indexes;
 mod keys;
 #[cfg(test)]

@@ -13,7 +13,7 @@
 //! A no-op takes no lock, so a delete of the same claim can lawfully come
 //! before it, and it is never checked against the state.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::claim_key::arguments_hash;
 
@@ -28,7 +28,7 @@ use crate::attestation::AuditAttestation;
 use crate::audit::{AuditRow, Operation, OperationKind};
 use crate::claims::ClaimRead;
 use crate::merkle::{Digest, Frontier, Hash, audit_leaf_hash};
-use crate::replay::{Change, EffectKind, Spellings, Step};
+use crate::replay::{Change, EffectKind, Step, Table, spelt_alike};
 
 /// A row whose record contradicts the history before it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -274,15 +274,13 @@ impl ActivationFold {
 
 #[derive(Default)]
 pub(crate) struct HistoryCheck {
-    /// The replayed claims, each with the transition that admitted it.
-    admitted_by: HashMap<ClaimInstance, Uuid>,
-    spellings: Spellings,
+    table: Table,
     respelt: Vec<RespeltClaim>,
     reported: HashSet<String>,
     legacy: Frontier,
-    /// The activation once its first row is met, and the legacy replay
-    /// as it stood then.
-    activation: Option<(ActivationFold, HashSet<(ClaimInstance, Uuid)>)>,
+    /// The activation once its first row is met, and the table the legacy
+    /// rows left.
+    activation: Option<(ActivationFold, Table)>,
     /// Ordered rows have begun: after the record, or without one.
     activated: bool,
     /// The missing activation was reported once.
@@ -316,11 +314,10 @@ pub struct RespeltClaim {
 
 pub(crate) struct HistoryVerdict {
     pub(crate) transitions: i64,
-    pub(crate) admitted_by: HashMap<ClaimInstance, Uuid>,
+    /// The claims table, as the log says it was kept.
+    pub(crate) table: Table,
     pub(crate) legacy_disagreement: Option<LegacyDisagreement>,
     pub(crate) respelt: Vec<RespeltClaim>,
-    /// The spellings still held at the end beside those in `admitted_by`.
-    pub(crate) beside: Vec<(ClaimInstance, Uuid)>,
     pub(crate) conflicts: Vec<ReplayConflict>,
 }
 
@@ -340,17 +337,20 @@ impl HistoryCheck {
             EffectKind::Baseline { .. } | EffectKind::Activation { .. } => {
                 let leaf = audit_leaf_hash(row)?;
                 let (fold, replayed) = self.activation.get_or_insert_with(|| {
-                    let replayed = kept(&self.admitted_by, &self.spellings);
-                    self.admitted_by.clear();
-                    (ActivationFold::begin(&self.legacy), replayed)
+                    (ActivationFold::begin(&self.legacy), self.table.clone())
                 });
                 faults.extend(fold.push(row, leaf)?);
                 if matches!(effect.kind, EffectKind::Activation { .. }) {
-                    // The chunks before the record left the baseline, each
-                    // claim with its own admitter, in `admitted_by`.
-                    let baseline = kept(&self.admitted_by, &self.spellings);
-                    let only_in_baseline = unmatched(&baseline, replayed);
-                    let only_in_replay = unmatched(replayed, &baseline);
+                    // The chunks before the record left the baseline in the
+                    // table. With none, the record is what empties it.
+                    let empty = Table::default();
+                    let baseline = if fold.chunks == 0 {
+                        &empty
+                    } else {
+                        &self.table
+                    };
+                    let only_in_baseline = baseline.lacking(replayed);
+                    let only_in_replay = replayed.lacking(baseline);
                     if !only_in_baseline.is_empty() || !only_in_replay.is_empty() {
                         self.legacy_disagreement = Some(LegacyDisagreement {
                             only_in_baseline,
@@ -389,28 +389,25 @@ impl HistoryCheck {
         }
         faults.extend(self.chronology.observe(row));
         let ordered = matches!(effect.kind, EffectKind::Ordered { .. });
-        let mut respelt = Vec::new();
-        effect.apply_noting(
-            &mut self.admitted_by,
-            &mut self.spellings,
-            |change, step| match (change, step) {
-                (_, Step::Respelt(found)) => respelt.push(found),
-                (Change::Admit(claim, _), Step::AlreadyHeld) if ordered => faults.push(format!(
+        self.table.enter(&effect);
+        for change in effect.changes() {
+            match (self.table.step(&change), &change) {
+                // The baseline holds again what the legacy rows before it
+                // did. By text: two spellings from one act are equal claims.
+                (Step::Respelt(found), _) => {
+                    if self.reported.insert(serde_json::to_string(&found.again)?) {
+                        self.respelt.push(found);
+                    }
+                }
+                (Step::AlreadyHeld, Change::Admit(claim, _)) if ordered => faults.push(format!(
                     "{} finds the claim already present",
                     rendered(OperationKind::Ins, claim)
                 )),
-                (Change::Retract(claim), Step::NotHeld) if ordered => faults.push(format!(
+                (Step::NotHeld, Change::Retract(claim)) if ordered => faults.push(format!(
                     "{} finds no such claim",
                     rendered(OperationKind::Del, claim)
                 )),
                 _ => {}
-            },
-        );
-        for found in respelt {
-            // The baseline holds again what the legacy rows before it did.
-            // By text: two spellings from one act are equal claims.
-            if self.reported.insert(serde_json::to_string(&found.again)?) {
-                self.respelt.push(found);
             }
         }
         self.conflicts
@@ -432,42 +429,12 @@ impl HistoryCheck {
         }
         HistoryVerdict {
             transitions: self.transitions,
-            admitted_by: self.admitted_by,
+            table: self.table,
             legacy_disagreement: self.legacy_disagreement,
             respelt: self.respelt,
-            beside: self.spellings.beside().cloned().collect(),
             conflicts: self.conflicts,
         }
     }
-}
-
-/// What the table kept at this point of the replay: every claim, in each
-/// spelling it was held in, with that spelling's admitter.
-fn kept(
-    admitted_by: &HashMap<ClaimInstance, Uuid>,
-    spellings: &Spellings,
-) -> HashSet<(ClaimInstance, Uuid)> {
-    admitted_by
-        .iter()
-        .map(|(claim, by)| (claim.clone(), *by))
-        .chain(spellings.beside().cloned())
-        .collect()
-}
-
-/// The claims of `side` that `other` does not hold with the same admitter.
-fn unmatched(
-    side: &HashSet<(ClaimInstance, Uuid)>,
-    other: &HashSet<(ClaimInstance, Uuid)>,
-) -> Vec<ClaimRead> {
-    let mut reads: Vec<ClaimRead> = side
-        .difference(other)
-        .map(|(claim, by)| ClaimRead {
-            claim: claim.clone(),
-            asserted_in: *by,
-        })
-        .collect();
-    reads.sort_by_key(|r| sort_key(&r.claim));
-    reads
 }
 
 /// The commit deletes each distinct claim it retracts, in order, then
@@ -489,9 +456,7 @@ fn follows_the_proposal(
             .iter()
             .zip(expected)
             .all(|(op, (claim, deletes))| {
-                op.predicate == claim.predicate
-                    && op.args == claim.args
-                    && (op.op == OperationKind::Del) == deletes
+                spelt_alike(&op.claim(), claim) && (op.op == OperationKind::Del) == deletes
             }))
 }
 
@@ -510,12 +475,6 @@ fn op_name(op: OperationKind) -> &'static str {
         OperationKind::Ins => "ins",
         OperationKind::Noop => "noop",
     }
-}
-
-pub(crate) fn sorted(claims: impl Iterator<Item = ClaimInstance>) -> Vec<ClaimInstance> {
-    let mut claims: Vec<ClaimInstance> = claims.collect();
-    claims.sort_by_key(sort_key);
-    claims
 }
 
 pub(crate) fn sort_key(c: &ClaimInstance) -> (String, String) {
@@ -872,8 +831,14 @@ mod tests {
         let verdict = check.finish();
         assert!(verdict.conflicts.is_empty(), "{:?}", verdict.conflicts);
         assert!(verdict.legacy_disagreement.is_none());
-        assert_eq!(verdict.admitted_by[&claim("X")], Uuid::from_u128(1));
-        assert_eq!(verdict.admitted_by[&claim("Y")], Uuid::from_u128(2));
+        assert_eq!(
+            verdict.table.admitter(&claim("X")),
+            Some(Uuid::from_u128(1))
+        );
+        assert_eq!(
+            verdict.table.admitter(&claim("Y")),
+            Some(Uuid::from_u128(2))
+        );
     }
 
     /// With no live claims the record is the activation's only row, at
@@ -891,7 +856,7 @@ mod tests {
         check.push(&record).unwrap();
         let verdict = check.finish();
         assert!(verdict.conflicts.is_empty(), "{:?}", verdict.conflicts);
-        assert!(verdict.admitted_by.is_empty());
+        assert_eq!(verdict.table.len(), 0);
         let disagreement = verdict
             .legacy_disagreement
             .expect("X was replayed, not kept");
@@ -957,19 +922,17 @@ mod tests {
 
     type Spelt<T> = Vec<(String, T)>;
 
-    /// The spellings held at the end, the first held first, each with its
-    /// admitter; and each pair reported.
+    /// The rows held at the end, by admitter; and each pair reported.
     fn held(verdict: &HistoryVerdict) -> (Spelt<u128>, Spelt<String>) {
         let text = |claim: &ClaimInstance| match &claim.args[0] {
             EvalValue::Decimal(d) => d.to_string(),
             other => panic!("{other:?}"),
         };
+        let mut rows = verdict.table.lacking(&Table::default());
+        rows.sort_by_key(|r| r.asserted_in);
         (
-            verdict
-                .admitted_by
-                .iter()
-                .chain(verdict.beside.iter().map(|(claim, by)| (claim, by)))
-                .map(|(claim, by)| (text(claim), by.as_u128()))
+            rows.iter()
+                .map(|r| (text(&r.claim), r.asserted_in.as_u128()))
                 .collect(),
             verdict
                 .respelt
@@ -1119,5 +1082,66 @@ mod tests {
                 owned(&[("1", "1.0"), ("1", "1.00")])
             )
         );
+    }
+
+    /// Two spellings from one act have one admitter, so a baseline cannot
+    /// say which came first. The act did.
+    #[test]
+    fn a_baseline_keeps_the_order_one_act_wrote() {
+        for spelt in [["1", "1.0"], ["1.0", "1"]] {
+            let legacy = AuditRow {
+                asserted_claims: spelt.map(price).to_vec(),
+                ..row(1, "set_price")
+            };
+            let mut operations = spelt.map(|s| Operation {
+                asserted_in: Some(Uuid::from_u128(1)),
+                ..Operation::new(Ins, &price(s))
+            });
+            operations.sort_by_key(|op| arguments_hash(&op.args).unwrap());
+            let chunk = AuditRow {
+                operations: Some(operations.to_vec()),
+                ..control(2, BASELINE, 0, legacy.committed_at)
+            };
+            let rows = [&legacy, &chunk];
+            let activation = record(
+                &rows.map(Clone::clone)[..1],
+                std::slice::from_ref(&chunk),
+                3,
+            );
+            let mut check = HistoryCheck::default();
+            for row in rows.into_iter().chain([&activation]) {
+                check.push(row).unwrap();
+            }
+            let verdict = check.finish();
+            assert!(verdict.legacy_disagreement.is_none());
+            assert_eq!(held(&verdict).1, owned(&[(spelt[0], spelt[1])]));
+            let first = verdict.table.first(&price("1")).unwrap().0;
+            assert!(spelt_alike(first, &price(spelt[0])));
+        }
+    }
+
+    /// A row of the table in other digits than the log's is not the row
+    /// the log wrote, though the two are one claim.
+    #[test]
+    fn a_table_spelt_otherwise_than_the_log_is_divergent() {
+        use crate::verify::VerifyOutcome;
+        let outcome = |live: &str| {
+            let log = acts(&[(11, &[(Ins, "1.0")])]);
+            let live = Table::of([(price(live), Uuid::from_u128(10))]);
+            VerifyOutcome::of(log, Some(&live))
+        };
+        assert!(matches!(outcome("1.0"), VerifyOutcome::Consistent { .. }));
+        let VerifyOutcome::Divergent {
+            only_in_claims_table,
+            only_in_replay,
+            conflicts,
+            ..
+        } = outcome("1")
+        else {
+            panic!("the table says `1` and the log says `1.0`");
+        };
+        assert!(conflicts.is_empty(), "{conflicts:?}");
+        assert!(spelt_alike(&only_in_claims_table[0], &price("1")));
+        assert!(spelt_alike(&only_in_replay[0], &price("1.0")));
     }
 }

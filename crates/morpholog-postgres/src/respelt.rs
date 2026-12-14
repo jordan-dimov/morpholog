@@ -8,16 +8,14 @@
 //! or admitter is refused rather than repaired: something other than this
 //! defect is wrong with it, and a merge would hide that.
 
-use std::collections::BTreeSet;
-
 use morpholog_core::ClaimInstance;
 use sqlx::{Acquire as _, PgConnection, PgPool, Postgres, Transaction};
-use uuid::Uuid;
 
 use crate::audit_pages::AuditPages;
 use crate::claims::ClaimRead;
 use crate::error::{PgError, classify, classify_checked_query};
 use crate::history::{HistoryCheck, HistoryVerdict, RespeltClaim};
+use crate::replay::Table;
 
 /// What the pending merge would do to `pool`'s claims table, or why it
 /// would refuse. Empty when the table holds no claim twice.
@@ -87,8 +85,7 @@ async fn held_twice(conn: &mut PgConnection) -> Result<Vec<RespeltClaim>, PgErro
         }
     }
     let HistoryVerdict {
-        admitted_by,
-        beside,
+        table: log,
         conflicts,
         ..
     } = history.finish();
@@ -99,53 +96,26 @@ async fn held_twice(conn: &mut PgConnection) -> Result<Vec<RespeltClaim>, PgErro
         )));
     }
 
-    let mut log = BTreeSet::new();
-    for (claim, by) in admitted_by
-        .iter()
-        .chain(beside.iter().map(|(c, by)| (c, by)))
-    {
-        log.insert(kept(claim, *by)?);
-    }
     let table = table(&mut *conn).await?;
-    let odd = (table.difference(&log).map(|row| ("the table", row)))
-        .chain(log.difference(&table).map(|row| ("the log", row)))
+    let odd = (table.lacking(&log).into_iter())
+        .map(|row| ("the table", row))
+        .chain(log.lacking(&table).into_iter().map(|row| ("the log", row)))
         .next();
-    if let Some((side, (predicate, args, by))) = odd {
+    if let Some((side, ClaimRead { claim, asserted_in })) = odd {
         return Err(unexplained(&format!(
-            "only {side} holds {predicate} {args} as admitted by {by}"
+            "only {side} holds {} {} as admitted by {asserted_in}",
+            claim.predicate,
+            serde_json::to_string(&claim.args)?
         )));
     }
 
-    let mut found: Vec<RespeltClaim> = beside
-        .into_iter()
-        .filter_map(|(claim, asserted_in)| {
-            let (first, by) = admitted_by.get_key_value(&claim)?;
-            Some(RespeltClaim {
-                first: ClaimRead {
-                    claim: first.clone(),
-                    asserted_in: *by,
-                },
-                again: ClaimRead { claim, asserted_in },
-            })
-        })
-        .collect();
+    let mut found: Vec<RespeltClaim> = log.respelt().collect();
     found.sort_by_cached_key(|r| serde_json::to_string(r).unwrap_or_default());
     Ok(found)
 }
 
-/// A claim as the table keeps it: predicate, the arguments' text, admitter.
-type Kept = (String, String, Uuid);
-
-fn kept(claim: &ClaimInstance, by: Uuid) -> Result<Kept, PgError> {
-    Ok((
-        claim.predicate.to_string(),
-        serde_json::to_string(&claim.args)?,
-        by,
-    ))
-}
-
-async fn table(conn: &mut PgConnection) -> Result<BTreeSet<Kept>, PgError> {
-    sqlx::query!("SELECT predicate_name, arguments, asserted_in FROM morpholog.claims")
+async fn table(conn: &mut PgConnection) -> Result<Table, PgError> {
+    let rows = sqlx::query!("SELECT predicate_name, arguments, asserted_in FROM morpholog.claims")
         .fetch_all(conn)
         .await
         .map_err(classify_checked_query)?
@@ -155,9 +125,10 @@ async fn table(conn: &mut PgConnection) -> Result<BTreeSet<Kept>, PgError> {
                 predicate: row.predicate_name.into(),
                 args: serde_json::from_value(row.arguments)?,
             };
-            kept(&claim, row.asserted_in)
+            Ok((claim, row.asserted_in))
         })
-        .collect()
+        .collect::<Result<Vec<_>, PgError>>()?;
+    Ok(Table::of(rows))
 }
 
 fn unexplained(what: &str) -> PgError {

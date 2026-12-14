@@ -15,8 +15,12 @@
 //! The claims table once kept a claim by the text of its arguments, so a
 //! figure written `1` and `1.0` made two rows of one claim (#995). A row
 //! decided before semantics version 11 is replayed as that table kept
-//! it, spelling by spelling, and one decided since by value. [`Spellings`]
-//! holds the difference, and every replay goes through it.
+//! it, spelling by spelling, and one decided since by value. [`Table`]
+//! holds the difference, for every reader alike.
+//!
+//! Two equalities are at work. Equal claims are one claim: that decides
+//! what is held. The same text is the same row: that decides whether two
+//! records of the table agree ([`Table::lacking`]).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -27,7 +31,7 @@ use uuid::Uuid;
 use crate::activation::{ACTIVATE, BASELINE};
 use crate::audit::{AuditRow, Operation, OperationKind};
 use crate::claims::ClaimRead;
-use crate::history::RespeltClaim;
+use crate::history::{RespeltClaim, sort_key};
 
 /// How a fold keeps its state up as it advances. The claims and their
 /// order are the same either way; only when the state is re-indexed
@@ -106,24 +110,19 @@ pub(crate) enum Change<'r> {
     /// The activation begins: everything before it is replaced.
     Reset,
     Retract(Cow<'r, ClaimInstance>),
-    /// With the transition that admitted it: a baseline chunk carries
-    /// each claim's own, never the chunk's id.
+    /// With the transition that admitted it.
     Admit(Cow<'r, ClaimInstance>, Uuid),
+    /// A claim the baseline found in the table, with its own admitter,
+    /// never the chunk's id.
+    Baseline(Cow<'r, ClaimInstance>, Uuid),
 }
 
 /// The first semantics version whose table keeps a claim by value.
 const KEPT_BY_VALUE: u32 = 11;
 
-/// The admitted claims a replay is building, by value. Each claim is held
-/// in the spelling it was admitted in.
-pub(crate) trait Held {
-    fn held(&self, claim: &ClaimInstance) -> Option<&ClaimInstance>;
-    /// Who admitted a held claim; nil where the replay keeps no admitters.
-    fn admitter(&self, claim: &ClaimInstance) -> Uuid;
-    fn reset(&mut self);
-    fn retract(&mut self, claim: &ClaimInstance);
-    fn admit(&mut self, claim: ClaimInstance, by: Uuid);
-}
+/// A row of the claims table: the claim as it is written there, and the
+/// transition that admitted it.
+pub(crate) type Row = (ClaimInstance, Uuid);
 
 /// What one step of a row found.
 pub(crate) enum Step {
@@ -136,210 +135,301 @@ pub(crate) enum Step {
     Respelt(RespeltClaim),
 }
 
-/// The claims the table kept more than once at this point of a replay:
-/// for each, every spelling but the one held first, in the order they
-/// came. Empty for a record no caller ever spelt two ways.
-#[derive(Debug, Default)]
-pub(crate) struct Spellings {
-    beside: HashMap<ClaimInstance, Vec<(ClaimInstance, Uuid)>>,
+/// The claims table as a replay rebuilds it, every row with its admitter.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Table {
+    /// By value, each claim in the spelling held first.
+    claims: HashMap<ClaimInstance, Held>,
+    /// For each claim the legacy rows left in more than one spelling,
+    /// those spellings as they came. A baseline lists the same rows in the
+    /// order of their key, which says nothing of that.
+    legacy_order: HashMap<ClaimInstance, Vec<ClaimInstance>>,
     /// A row decided by value has been met, so every later one is, under
     /// whatever version it names.
     by_value: bool,
 }
 
-impl Spellings {
-    /// Every spelling kept beside the one held first.
-    pub(crate) fn beside(&self) -> impl Iterator<Item = &(ClaimInstance, Uuid)> {
-        self.beside.values().flatten()
+#[derive(Clone, Debug)]
+struct Held {
+    by: Uuid,
+    /// The other spellings the table kept, as they came.
+    beside: Vec<Row>,
+}
+
+impl Table {
+    /// The table holding `rows`, where the spelling of a claim held first
+    /// comes before its others.
+    pub(crate) fn of(rows: impl IntoIterator<Item = Row>) -> Self {
+        let mut table = Table::default();
+        for (claim, by) in rows {
+            table.add(claim, by);
+        }
+        table
     }
 
-    /// Read `claim`, already held in another spelling, as kept beside it.
-    pub(crate) fn keep_beside(&mut self, claim: ClaimInstance, by: Uuid) {
-        self.beside
-            .entry(claim.clone())
-            .or_default()
-            .push((claim, by));
+    fn add(&mut self, claim: ClaimInstance, by: Uuid) {
+        match self.claims.get_mut(&claim) {
+            Some(held) => held.beside.push((claim, by)),
+            None => {
+                let beside = Vec::new();
+                self.claims.insert(claim, Held { by, beside });
+            }
+        }
     }
 
-    fn keeps(&self, claim: &ClaimInstance) -> bool {
-        self.beside
-            .get(claim)
-            .is_some_and(|beside| beside.iter().any(|(c, _)| spelt_alike(c, claim)))
+    /// The number of claims, however many ways each is written.
+    pub(crate) fn len(&self) -> usize {
+        self.claims.len()
     }
 
-    /// A `baseline` lists the table in the order of its key, so there the
-    /// spelling held first is the one with the earliest admitter: the ids
-    /// are in time order.
-    fn admit(
-        &mut self,
-        held: &mut impl Held,
-        claim: &ClaimInstance,
-        by: Uuid,
-        baseline: bool,
-    ) -> Step {
-        let Some(first) = held.held(claim) else {
-            held.admit(claim.clone(), by);
-            return Step::Done;
-        };
-        if self.by_value || spelt_alike(first, claim) || self.keeps(claim) {
-            return Step::AlreadyHeld;
-        }
-        let mut first = (first.clone(), held.admitter(claim));
-        let mut again = (claim.clone(), by);
-        if baseline && again.1 < first.1 {
-            std::mem::swap(&mut first, &mut again);
-            held.retract(claim);
-            held.admit(first.0.clone(), first.1);
-        }
-        self.keep_beside(again.0.clone(), again.1);
-        if baseline && let Some(beside) = self.beside.get_mut(claim) {
-            beside.sort_by_key(|(_, by)| *by);
-        }
-        let read = |(claim, asserted_in)| ClaimRead { claim, asserted_in };
-        Step::Respelt(RespeltClaim {
-            first: read(first),
-            again: read(again),
+    /// `claim` as it was first written, of the spellings held now.
+    pub(crate) fn first(&self, claim: &ClaimInstance) -> Option<(&ClaimInstance, Uuid)> {
+        let (first, held) = self.claims.get_key_value(claim)?;
+        Some((first, held.by))
+    }
+
+    /// Every row kept beside another spelling of its claim, with the one
+    /// held first.
+    pub(crate) fn respelt(&self) -> impl Iterator<Item = RespeltClaim> {
+        self.claims.iter().flat_map(|(first, held)| {
+            held.beside.iter().map(move |(again, by)| RespeltClaim {
+                first: read(first, held.by),
+                again: read(again, *by),
+            })
         })
     }
 
-    fn retract(&mut self, held: &mut impl Held, claim: &ClaimInstance) -> Step {
-        let Some(first) = held.held(claim) else {
-            return Step::NotHeld;
-        };
-        if self.by_value {
-            held.retract(claim);
+    /// Who admitted the row written exactly as `claim` is.
+    pub(crate) fn admitter(&self, claim: &ClaimInstance) -> Option<Uuid> {
+        let (first, held) = self.claims.get_key_value(claim)?;
+        if spelt_alike(first, claim) {
+            return Some(held.by);
+        }
+        let mut beside = held.beside.iter();
+        let found = beside.find(|(other, _)| spelt_alike(other, claim));
+        found.map(|(_, by)| *by)
+    }
+
+    /// The rows of this table that `other` does not hold with the same
+    /// text and the same admitter, in order.
+    pub(crate) fn lacking(&self, other: &Table) -> Vec<ClaimRead> {
+        let mut rows: Vec<ClaimRead> = self
+            .claims
+            .iter()
+            .flat_map(|(first, held)| {
+                let beside = held.beside.iter().map(|(claim, by)| (claim, *by));
+                std::iter::once((first, held.by)).chain(beside)
+            })
+            .filter(|(claim, by)| other.admitter(claim) != Some(*by))
+            .map(|(claim, by)| read(claim, by))
+            .collect();
+        rows.sort_by_cached_key(|r| (sort_key(&r.claim), r.asserted_in));
+        rows
+    }
+
+    /// Keep one row for each claim, the spelling held first: what
+    /// migration 038 did to the table, and what the key has held to since.
+    pub(crate) fn merge(&mut self) {
+        for held in self.claims.values_mut() {
+            held.beside = Vec::new();
+        }
+    }
+
+    /// Before the steps of `effect`. The activation's rows carry the table
+    /// as it stood, under the version of the binary that migrated it, so
+    /// they say nothing of how it was kept.
+    pub(crate) fn enter(&mut self, effect: &RowEffect<'_>) {
+        let decided = effect
+            .semantics_version
+            .filter(|_| !effect.kind.is_control());
+        if !self.by_value && decided.is_some_and(|v| v >= KEPT_BY_VALUE) {
+            self.by_value = true;
+            self.merge();
+        }
+    }
+
+    pub(crate) fn step(&mut self, change: &Change<'_>) -> Step {
+        match change {
+            Change::Reset => {
+                self.legacy_order = self
+                    .claims
+                    .drain()
+                    .filter(|(_, held)| !held.beside.is_empty())
+                    .map(|(first, held)| {
+                        let beside = held.beside.into_iter().map(|(claim, _)| claim);
+                        (
+                            first.clone(),
+                            std::iter::once(first).chain(beside).collect(),
+                        )
+                    })
+                    .collect();
+                Step::Done
+            }
+            Change::Retract(claim) => self.retract(claim),
+            Change::Admit(claim, by) => self.admit(claim, *by, false),
+            Change::Baseline(claim, by) => self.admit(claim, *by, true),
+        }
+    }
+
+    fn admit(&mut self, claim: &ClaimInstance, by: Uuid, baseline: bool) -> Step {
+        if !self.claims.contains_key(claim) {
+            self.add(claim.clone(), by);
             return Step::Done;
         }
-        if !spelt_alike(first, claim) {
-            if !self.keeps(claim) {
-                return Step::NotHeld;
-            }
-            if let Some(beside) = self.beside.get_mut(claim) {
-                beside.retain(|(c, _)| !spelt_alike(c, claim));
-            }
-        } else {
-            held.retract(claim);
-            if let Some(beside) = self.beside.get_mut(claim) {
-                let (next, by) = beside.remove(0);
-                held.admit(next, by);
-            }
+        if self.by_value || self.admitter(claim).is_some() {
+            return Step::AlreadyHeld;
         }
-        if self.beside.get(claim).is_some_and(Vec::is_empty) {
-            self.beside.remove(claim);
+        let mut rows = self.take(claim);
+        rows.push((claim.clone(), by));
+        if baseline {
+            // As the legacy rows had them. One they did not leave there,
+            // which overlapping writers can cause, goes by its admitter.
+            let order = self.legacy_order.get(claim);
+            rows.sort_by_key(|(row, by)| {
+                let place = order.and_then(|o| o.iter().position(|c| spelt_alike(c, row)));
+                (place.unwrap_or(usize::MAX), *by)
+            });
+        }
+        // A new row in first place is reported beside the one it displaced.
+        let new_is_first = spelt_alike(&rows[0].0, claim);
+        let again = if new_is_first {
+            rows[1].clone()
+        } else {
+            (claim.clone(), by)
+        };
+        let found = RespeltClaim {
+            first: read(&rows[0].0, rows[0].1),
+            again: read(&again.0, again.1),
+        };
+        self.put(rows);
+        Step::Respelt(found)
+    }
+
+    fn retract(&mut self, claim: &ClaimInstance) -> Step {
+        if !self.claims.contains_key(claim) {
+            return Step::NotHeld;
+        }
+        let mut rows = self.take(claim);
+        if !self.by_value {
+            let Some(at) = rows.iter().position(|(row, _)| spelt_alike(row, claim)) else {
+                self.put(rows);
+                return Step::NotHeld;
+            };
+            rows.remove(at);
+            self.put(rows);
         }
         Step::Done
     }
+
+    /// Remove every row of `claim`, the first held first.
+    fn take(&mut self, claim: &ClaimInstance) -> Vec<Row> {
+        let Some((first, held)) = self.claims.remove_entry(claim) else {
+            return Vec::new();
+        };
+        let mut rows = held.beside;
+        rows.insert(0, (first, held.by));
+        rows
+    }
+
+    fn put(&mut self, rows: Vec<Row>) {
+        for (claim, by) in rows {
+            self.add(claim, by);
+        }
+    }
 }
 
-/// Whether two equal claims are the same text in the table.
+fn read(claim: &ClaimInstance, asserted_in: Uuid) -> ClaimRead {
+    ClaimRead {
+        claim: claim.clone(),
+        asserted_in,
+    }
+}
+
+/// Whether two claims are the same row of the table, digit for digit.
 pub(crate) fn spelt_alike(a: &ClaimInstance, b: &ClaimInstance) -> bool {
-    matches!(
-        (serde_json::to_value(&a.args), serde_json::to_value(&b.args)),
-        (Ok(a), Ok(b)) if a == b
-    )
+    a.predicate == b.predicate
+        && matches!(
+            (serde_json::to_string(&a.args), serde_json::to_string(&b.args)),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
-/// A replay that rebuilds the state.
+/// A replay that rebuilds the state beside the table: each claim once, in
+/// the spelling the table held first.
 pub(crate) struct Replay {
-    pub(crate) live: Live,
-    pub(crate) spellings: Spellings,
+    pub(crate) table: Table,
+    state: State,
+    upkeep: Upkeep,
 }
 
 impl Replay {
     pub(crate) fn new(upkeep: Upkeep) -> Self {
         Replay {
-            live: Live {
-                state: State::default(),
-                upkeep,
-                admitted_by: None,
-            },
-            spellings: Spellings::default(),
+            table: Table::default(),
+            state: State::default(),
+            upkeep,
         }
     }
 
-    /// One that never copies its state, and keeps who admitted each claim.
-    pub(crate) fn keeping_admitters() -> Self {
+    /// One that starts from `rows`, as [`Table::of`] takes them, the
+    /// claims of the state in that order.
+    pub(crate) fn from_rows(rows: Vec<Row>) -> Self {
         let mut replay = Replay::new(Upkeep::Replay);
-        replay.live.admitted_by = Some(HashMap::new());
+        let mut firsts = Vec::with_capacity(rows.len());
+        for (claim, by) in rows {
+            if replay.table.first(&claim).is_none() {
+                firsts.push(claim.clone());
+            }
+            replay.table.add(claim, by);
+        }
+        replay.state = State::from_claims(firsts);
         replay
     }
 
     pub(crate) fn state(&self) -> &State {
-        &self.live.state
+        &self.state
+    }
+
+    pub(crate) fn into_state(self) -> State {
+        self.state
     }
 
     pub(crate) fn apply(&mut self, effect: &RowEffect<'_>) {
-        effect.apply_to(&mut self.live, &mut self.spellings);
+        self.table.enter(effect);
+        for change in effect.changes() {
+            self.table.step(&change);
+            match &change {
+                Change::Reset => self.state = State::default(),
+                Change::Retract(claim) | Change::Admit(claim, _) | Change::Baseline(claim, _) => {
+                    self.follow(claim);
+                }
+            }
+        }
     }
-}
 
-/// The admitted state, and who admitted each claim when that is asked for.
-pub(crate) struct Live {
-    pub(crate) state: State,
-    pub(crate) upkeep: Upkeep,
-    pub(crate) admitted_by: Option<HashMap<ClaimInstance, Uuid>>,
-}
+    /// Hold `claim` in the state as the table now does.
+    fn follow(&mut self, claim: &ClaimInstance) {
+        let was = self.state.held(claim);
+        let now = self.table.first(claim).map(|(first, _)| first);
+        if let (Some(was), Some(now)) = (was, now)
+            && spelt_alike(was, now)
+        {
+            return;
+        }
+        let (gone, now) = (was.is_some(), now.cloned());
+        if gone {
+            self.change(&[], std::slice::from_ref(claim));
+        }
+        if let Some(now) = now {
+            self.change(&[now], &[]);
+        }
+    }
 
-impl Live {
-    fn apply(&mut self, asserted: &[ClaimInstance], retracted: &[ClaimInstance]) {
+    fn change(&mut self, asserted: &[ClaimInstance], retracted: &[ClaimInstance]) {
         match self.upkeep {
             Upkeep::Ordinary => self.state.apply(asserted, retracted),
             Upkeep::Replay => self.state.apply_replayed(asserted, retracted),
         }
-    }
-}
-
-impl Held for Live {
-    fn held(&self, claim: &ClaimInstance) -> Option<&ClaimInstance> {
-        self.state.held(claim)
-    }
-
-    fn admitter(&self, claim: &ClaimInstance) -> Uuid {
-        let map = self.admitted_by.as_ref();
-        map.map_or_else(Uuid::nil, |map| map.admitter(claim))
-    }
-
-    fn reset(&mut self) {
-        self.state = State::default();
-        if let Some(map) = self.admitted_by.as_mut() {
-            map.reset();
-        }
-    }
-
-    fn retract(&mut self, claim: &ClaimInstance) {
-        self.apply(&[], std::slice::from_ref(claim));
-        if let Some(map) = self.admitted_by.as_mut() {
-            Held::retract(map, claim);
-        }
-    }
-
-    fn admit(&mut self, claim: ClaimInstance, by: Uuid) {
-        self.apply(std::slice::from_ref(&claim), &[]);
-        if let Some(map) = self.admitted_by.as_mut() {
-            map.admit(claim, by);
-        }
-    }
-}
-
-impl Held for HashMap<ClaimInstance, Uuid> {
-    fn held(&self, claim: &ClaimInstance) -> Option<&ClaimInstance> {
-        self.get_key_value(claim).map(|(held, _)| held)
-    }
-
-    fn admitter(&self, claim: &ClaimInstance) -> Uuid {
-        self.get(claim).copied().unwrap_or_default()
-    }
-
-    fn reset(&mut self) {
-        self.clear();
-    }
-
-    fn retract(&mut self, claim: &ClaimInstance) {
-        self.remove(claim);
-    }
-
-    fn admit(&mut self, claim: ClaimInstance, by: Uuid) {
-        self.insert(claim, by);
     }
 }
 
@@ -386,7 +476,7 @@ impl RowEffect<'_> {
                 .chain(operations.iter().map(|op| {
                     // A chunk that names no admitter is a fault of its own.
                     let by = op.asserted_in.unwrap_or(self.transition_id);
-                    Change::Admit(Cow::Owned(op.claim()), by)
+                    Change::Baseline(Cow::Owned(op.claim()), by)
                 }))
                 .collect(),
             EffectKind::Activation { first } => reset(*first).into_iter().collect(),
@@ -400,38 +490,6 @@ impl RowEffect<'_> {
                     OperationKind::Noop => None,
                 })
                 .collect(),
-        }
-    }
-
-    pub(crate) fn apply_to(&self, held: &mut impl Held, spellings: &mut Spellings) {
-        self.apply_noting(held, spellings, |_, _| {});
-    }
-
-    /// Apply the row, telling `note` what each step but a reset found.
-    pub(crate) fn apply_noting(
-        &self,
-        held: &mut impl Held,
-        spellings: &mut Spellings,
-        mut note: impl FnMut(&Change<'_>, Step),
-    ) {
-        let baseline = self.kind.is_control();
-        // The activation's rows carry the table as it stood, under the
-        // version of the binary that migrated it.
-        if !baseline && self.semantics_version.is_some_and(|v| v >= KEPT_BY_VALUE) {
-            spellings.by_value = true;
-            spellings.beside.clear();
-        }
-        for change in self.changes() {
-            let step = match &change {
-                Change::Reset => {
-                    held.reset();
-                    spellings.beside.clear();
-                    continue;
-                }
-                Change::Retract(claim) => spellings.retract(held, claim),
-                Change::Admit(claim, by) => spellings.admit(held, claim, *by, baseline),
-            };
-            note(&change, step);
         }
     }
 }
