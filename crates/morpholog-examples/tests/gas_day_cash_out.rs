@@ -185,8 +185,8 @@ fn nomination(message: &str) -> Vec<EvalValue> {
 #[test]
 fn a_nomination_is_judged_on_its_receipt_by_a_party_allowed_to_make_it() {
     let mut s = set_up();
-    s = receive(s, "nom_in_time", "2026-10-23T11:59:00Z");
-    s = receive(s, "nom_late", "2026-10-23T12:01:00Z");
+    s = receive(s, "nom_in_time", "2026-10-23T12:00:00Z");
+    s = receive(s, "nom_late", "2026-10-23T12:00:01Z");
     s = receive(s, "nom_unauthorised", "2026-10-23T11:30:00Z");
 
     // 12:59 London: in time. 13:01 London: refused on its receipt, however

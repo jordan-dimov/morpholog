@@ -376,11 +376,12 @@ transformation receive(message, boundary, received_at: Timestamp):
     require record_open: not (CompleteThrough(boundary, until) and received_at strictly_before until)
     admit Received(message, boundary, received_at)
 
--- A daily-metered output nomination (TPD C1.2, C2.3.1): due by 13:00 on
--- the day before the gas day. The deadline is read from the published
--- 13:00 row for that date, never typed in by whoever nominates, and
--- lateness is judged on the receipt from the network's own system,
--- Gemini, not on when this act runs or on a receipt from anywhere else.
+-- A daily-metered output nomination (TPD C1.2, C2.3.1): received no
+-- later than 13:00 on the day before the gas day, so one at 13:00 is in
+-- time. The deadline is read from the published 13:00 row for that date,
+-- never typed in by whoever nominates, and lateness is judged on the
+-- receipt from the network's own system, Gemini, not on when this act
+-- runs or on a receipt from anywhere else.
 transformation nominate_output(message, shipper, gas_day: Date, qty_kwh: Decimal):
     require may_nominate: MayNominate(actor, shipper)
     require not_a_trader_user: not TraderUser(shipper)
@@ -390,7 +391,7 @@ transformation nominate_output(message, shipper, gas_day: Date, qty_kwh: Decimal
     require unread: not message_read(message)
     let preceding_day = gas_day - span(P1D)
     bind LocalDay(#dm_output_deadline, preceding_day, due, _, _, _)
-    require in_time: received_at strictly_before due
+    require in_time: received_at at_or_before due
     require first_for_the_day: not CurrentNomination(shipper, gas_day, _)
     admit OutputNomination(message, shipper, gas_day, qty_kwh)
     admit CurrentNomination(shipper, gas_day, message)
