@@ -40,7 +40,10 @@ mod commands;
         governing state          propose, explain, inspect, session\n  \
         running a deployment     init, roles, refresh, outbox, serve\n  \
         proving the record       audit\n  \
-        discovering rules        evaluate, rehearse\n\n\
+        changing rules in use    check --against, evaluate, rehearse, provision\n\n\
+        Changed a programme a database already runs? The record stays and nothing is\n\
+        migrated unless a record changes shape. The steps, in order, are in\n\
+        docs/operating.md, \"Deploying a changed programme\".\n\n\
         Only invariants and transformations are first-class in Morpholog: propose\n\
         is the one verb by which governed state changes, and everything else\n\
         either prepares a programme or observes what the rules have done.\n\n\
