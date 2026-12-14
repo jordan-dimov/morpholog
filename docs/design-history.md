@@ -1831,3 +1831,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #1019 and #1022. A base view showed 5000 kW under a field declared in MW as 5000, and a view for a claim the programme had dropped kept answering by the old rules.
 
 **Landed:** a base view now shows a field, and flags the row, by the same test a history view does, and that test grew from the stored value's tag to the whole value, held to the kernel's own reader over a grid of values of every kind. The flag is the last column, so the script applies over the views v0.0.23 wrote; the price is that a predicate gaining a field needs its one view dropped. The script drops the generated views and lookups it no longer creates, never with `CASCADE`, and refuses a schema whose generated views its catalogue does not account for: two programmes could share a schema before, and nothing recorded whose view was whose.
+
+### A live figure rests only on numbers Morpholog reads
+
+**Forced by:** #1025. A `NaN`, `1e3` or null written straight into the claims table gave a live view a total of NaN, 1000 or 0, and no error. No act can store one, but a view is read by people who did not see the edit.
+
+**Landed:** a live view reads a stored number by the base view's test, so every sum, comparison, extremum, calculation and shown field that meets such a text names its failure. Arithmetic copies its operands' text, and a longer read made calculations that compile today too large, so there the numbers are tested once, around the whole value. The compiled checks of invariants read as before and leave the edit to `audit verify`.

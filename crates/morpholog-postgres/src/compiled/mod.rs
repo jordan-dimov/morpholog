@@ -2075,12 +2075,13 @@ impl<'a> Ctx<'a> {
             in_consequent: false,
             binding_calls: false,
             in_domain: false,
-            computed_targets: false,
+            live: false,
             materialise: false,
             in_truth_call: false,
             counter: 0,
             required: BTreeSet::new(),
             pending: Vec::new(),
+            numbers: Vec::new(),
             values: Vec::new(),
         }
     }
@@ -2111,10 +2112,11 @@ struct Ctx<'a> {
     /// `or` body, renders as the distinct projection of its branches, as
     /// under a sum.
     in_domain: bool,
-    /// Whether a sum's target may be arithmetic over its body's bound
-    /// decimals, computed per row: a live derived view's values. The
-    /// compiled invariant checks decide admission, and keep refusing it.
-    computed_targets: bool,
+    /// Rendering a live derived view, not an invariant's check. A sum's
+    /// target may then be arithmetic over its body's bound decimals,
+    /// computed per row: the checks decide admission, and keep refusing
+    /// it. A stored number is read as [`number_sql`] says.
+    live: bool,
     /// Rendering a live view's value as a whole, where an exact value is
     /// kept as the decimal that holds it, or the row names its failure.
     /// Cleared inside a comparison and for a sum inside arithmetic.
@@ -2134,6 +2136,9 @@ struct Ctx<'a> {
     /// What a comparison's operands rendered, in the kernel's order of
     /// evaluation: the comparison collects it into its own rendering.
     pending: Vec<Pending>,
+    /// The tests of the stored numbers a live view's arithmetic has read
+    /// and not yet been held to.
+    numbers: Vec<String>,
     /// The computed values whose errors a `value` report names, by index.
     values: Vec<ValueExpr>,
 }
@@ -2924,10 +2929,31 @@ fn tagged_as_sql(col: &ColRef, tag: &str) -> String {
 
 /// A decimal position's amount as numeric, NULL for a value of another
 /// kind: a guarded read, since the planner may evaluate it on any row.
-fn decimal_sql(col: &ColRef) -> String {
+fn decimal_sql(col: &ColRef, ctx: &Ctx<'_>) -> String {
+    let at = tagged_sql(col);
     format!(
-        "(CASE WHEN ({}.arguments -> {} ->> 'type') = 'decimal' THEN ({}.arguments -> {} ->> 'value')::numeric END)",
-        col.alias, col.position, col.alias, col.position
+        "(CASE WHEN ({at} ->> 'type') = 'decimal' THEN {} END)",
+        number_sql(&at, "value", ctx.live)
+    )
+}
+
+/// The number in the string at `field` of the stored value `at`. Read
+/// strictly, as a live view reads it, a string the kernel reads no decimal
+/// in is NULL, and the row names the failure. No act can store one, so an
+/// invariant's check leaves it to `audit verify`.
+fn number_sql(at: &str, field: &str, strict: bool) -> String {
+    let number = format!("({at} ->> '{field}')::numeric");
+    if strict {
+        format!("CASE WHEN {} THEN {number} END", number_test(at, field))
+    } else {
+        number
+    }
+}
+
+fn number_test(at: &str, field: &str) -> String {
+    crate::sql_views::decimal_test(
+        &format!("{at} -> '{field}'"),
+        &format!("{at} ->> '{field}'"),
     )
 }
 
@@ -3985,7 +4011,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             };
             let ordered = match &col.kind {
                 PredicateArgKind::Decimal => Ordered::Numeric {
-                    sql: decimal_sql(col),
+                    sql: decimal_sql(col, ctx),
                     tagged: tagged_sql(col),
                 },
                 PredicateArgKind::Quantity(_) => Ordered::Quantity {
@@ -4011,7 +4037,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             Ok(Operand {
                 key: Some(key_sql(col)),
                 ordered,
-                dd: arith::column_dd(col),
+                dd: arith::column_dd(col, ctx),
                 static_unit: None,
                 exact: false,
             })
@@ -4029,7 +4055,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             // amounts of the one unit the target declares.
             let unit = match seed {
                 SumSeed::Decimal => None,
-                SumSeed::Quantity(unit) if ctx.computed_targets => Some(unit),
+                SumSeed::Quantity(unit) if ctx.live => Some(unit),
                 SumSeed::Quantity(_) | SumSeed::Duration => {
                     return Err(CompileReason::SumShape {
                         detail: "non-decimal seed",
@@ -4078,7 +4104,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                     };
                     match (&col.kind, unit) {
                         (PredicateArgKind::Decimal, None) => (
-                            decimal_sql(col),
+                            decimal_sql(col, ctx),
                             format!(
                                 "bool_or(({}.arguments -> {} ->> 'type') IS DISTINCT FROM 'decimal')",
                                 col.alias, col.position
@@ -4086,7 +4112,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                             true,
                         ),
                         (PredicateArgKind::Quantity(declared), Some(unit)) if declared == unit => {
-                            let (amount, foreign) = arith::amount_in(col, unit);
+                            let (amount, foreign) = arith::amount_in(col, unit, ctx);
                             (amount, format!("bool_or({foreign})"), true)
                         }
                         _ => {
@@ -4104,7 +4130,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 // NULL exactly on a row the kernel cannot compute, so the
                 // row drops out of the total and its flag reports it.
                 ValueExpr::Arith { .. } | ValueExpr::Call { .. } | ValueExpr::Defined { .. }
-                    if ctx.computed_targets =>
+                    if ctx.live =>
                 {
                     let (amount, exact) = arith::row_target(value, unit, &r.env, ctx)?;
                     rat = exact;
@@ -4137,7 +4163,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 // A live view's total inside arithmetic is exact and
                 // need not be a decimal. Kept, or compared in a check, it
                 // must be.
-                let range_error = if ctx.computed_targets && !ctx.materialise {
+                let range_error = if ctx.live && !ctx.materialise {
                     "false".to_string()
                 } else {
                     range_error_sql(&total)
@@ -4180,12 +4206,21 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 )
             };
             let exact = rat && !ctx.materialise;
+            let rows = format!("{} WHERE {}", from_list(&r), r.conjunction());
+            // A live view's read of a stored number is worth doing once a
+            // row: `OFFSET 0` keeps the planner from copying it into both
+            // the total and the flag.
+            let lateral = if ctx.live && can_meet_foreign && !computed {
+                format!(
+                    "LATERAL (SELECT COALESCE(sum(v), 0::numeric) AS s, COALESCE(bool_or(v IS NULL), false) AS f FROM (SELECT {val} AS v FROM {rows} OFFSET 0) v) {alias}"
+                )
+            } else {
+                format!(
+                    "LATERAL (SELECT {aggregate} AS s, COALESCE({kind_test}, false) AS f FROM {rows}) {alias}"
+                )
+            };
             ctx.pending.push(Pending::Sum(RenderedSum {
-                lateral: format!(
-                    "LATERAL (SELECT {aggregate} AS s, COALESCE({kind_test}, false) AS f FROM {} WHERE {}) {alias}",
-                    from_list(&r),
-                    r.conjunction()
-                ),
+                lateral,
                 body,
                 range_error,
                 kind_error: format!("{alias}.f"),
@@ -4225,7 +4260,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
         ValueExpr::ValueOf { .. } => Err(CompileReason::Construct {
             construct: "value lookup",
         }),
-        ValueExpr::Cond { .. } if ctx.computed_targets => arith::computed_operand(expr, env, ctx),
+        ValueExpr::Cond { .. } if ctx.live => arith::computed_operand(expr, env, ctx),
         ValueExpr::Cond { .. } => Err(CompileReason::Construct {
             construct: "conditional value",
         }),
