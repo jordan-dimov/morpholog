@@ -159,6 +159,24 @@ fn kitchen_sink_claim() -> ClaimInstance {
     }
 }
 
+/// A price written `1.00` in one act and `1` in a later one.
+fn respelt_claim() -> morpholog_postgres::RespeltClaim {
+    let priced = |price: &str, by: u128| morpholog_postgres::ClaimRead {
+        claim: ClaimInstance {
+            predicate: "Price".into(),
+            args: vec![
+                EvalValue::Subject(Subject::from("TTF")),
+                EvalValue::Decimal(Decimal::from_str(price).unwrap()),
+            ],
+        },
+        asserted_in: uuid::Uuid::from_u128(by),
+    };
+    morpholog_postgres::RespeltClaim {
+        first: priced("1.00", 0x0190_0000_0000_7000_8000_0000_0000_0001),
+        again: priced("1", 0x0190_0000_0000_7000_8000_0000_0000_0002),
+    }
+}
+
 const REFUSED_QUANTITY: &str = "parameter `quantity` is Decimal but `1e10` does not match the \
     schema pattern ^-?(0|[1-9]\\d*)(\\.\\d+)?$ (no leading `+`, no leading zeros except \"0\", no \
     trailing dot, no exponent, no empty string).";
@@ -1386,6 +1404,7 @@ fn migration_reports_serialize_as_pinned() {
         applied: Vec::new(),
         unknown: Vec::new(),
         below_baseline: None,
+        respelt: Vec::new(),
         activation_preflight: None,
         pending: vec![
             morpholog_postgres::MigrationRef {
@@ -1408,9 +1427,16 @@ fn migration_reports_serialize_as_pinned() {
         pending: Vec::new(),
         unknown: Vec::new(),
         below_baseline: None,
+        respelt: Vec::new(),
         activation_preflight: None,
     };
     assert_golden("migration_report_applied.json", &to_value(&applied));
+    // The migration that keys a claim by value, and what it merged.
+    let merged = morpholog_postgres::MigrationReport {
+        respelt: vec![respelt_claim()],
+        ..applied
+    };
+    assert_golden("migration_report_respelt.json", &to_value(&merged));
     // A database prepared for the staged migration, with the cutover
     // still ahead: `migrate --prepare` reports this, and so does `--check`.
     let prepared = morpholog_postgres::MigrationReport {
@@ -1424,6 +1450,7 @@ fn migration_reports_serialize_as_pinned() {
         }],
         unknown: Vec::new(),
         below_baseline: None,
+        respelt: Vec::new(),
         activation_preflight: Some(morpholog_postgres::ActivationPreflight {
             state: morpholog_postgres::PreparationState::Ready,
             steps_done: ["columns", "constraints", "indexes", "objects", "frontier"]
@@ -1455,6 +1482,7 @@ fn migration_reports_serialize_as_pinned() {
             name: "something_this_build_never_saw".to_string(),
         }],
         below_baseline: None,
+        respelt: Vec::new(),
         activation_preflight: None,
     };
     assert!(!ahead.is_current(), "an ahead database is not current");
@@ -2479,7 +2507,7 @@ fn rehearsal_report_serializes_as_pinned() {
         );
         pre.apply(asserted, &[]);
     }
-    assert_golden_bytes("rehearsal_report.json", &rehearsal.into_report());
+    assert_golden_bytes("rehearsal_report.json", &rehearsal.into_report(&pre));
 }
 
 // The evaluate reports, pinned byte for byte as printed, including
@@ -2675,6 +2703,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
                     transition_id: uuid::Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_0007),
                     detail: "del EveryKind [] finds no such claim".to_string(),
                 }],
+                respelt: vec![],
             },
             views: None,
             witnesses: None,
@@ -2684,6 +2713,24 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
                 tree_size: 2,
                 recorded_root: format!("sha256:{}", "a".repeat(64)).parse().unwrap(),
                 recomputed_root: format!("sha256:{}", "c".repeat(64)),
+            },
+        }),
+    );
+    assert_golden(
+        "verify_report_respelt.json",
+        &to_value(&VerifyReport {
+            replay: VerifyOutcome::Respelt {
+                transitions: 4,
+                claims: 1,
+                respelt: vec![respelt_claim()],
+            },
+            views: None,
+            witnesses: None,
+            role_rebindings: no_rebindings(),
+            tree: TreeVerification::Intact {
+                checkpoints: 1,
+                tree_size: 4,
+                anchor: None,
             },
         }),
     );
@@ -2701,6 +2748,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
                     claim: kitchen_sink_claim(),
                     asserted_in: uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001),
                 }],
+                respelt: vec![],
             },
             views: None,
             witnesses: None,
@@ -3864,6 +3912,7 @@ fn every_golden_validates_against_its_defs_entry() {
         ("outbox_row.json", "outbox_row"),
         ("migration_report_behind.json", "migration_report"),
         ("migration_report_applied.json", "migration_report"),
+        ("migration_report_respelt.json", "migration_report"),
         ("migration_report_prepared.json", "migration_report"),
         ("roles_move_report.json", "roles_move_report"),
         ("migration_report_ahead.json", "migration_report"),
@@ -3923,6 +3972,7 @@ fn every_golden_validates_against_its_defs_entry() {
         ),
         ("verify_report_consistent.json", "verify_report"),
         ("verify_report_divergent.json", "verify_report"),
+        ("verify_report_respelt.json", "verify_report"),
         ("verify_report_indeterminate.json", "verify_report"),
         ("verify_report_with_views.json", "verify_report"),
         ("views_verification_intact.json", "views_verification"),

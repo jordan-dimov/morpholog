@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT predicate_name, arguments, asserted_in FROM morpholog.claims",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "predicate_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "morpholog.claims",
+            "name": "predicate_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "arguments",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "morpholog.claims",
+            "name": "arguments"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "asserted_in",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "morpholog.claims",
+            "name": "asserted_in"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "9e0fd4a7116bb4843cf03a9110436576f22d200e1e11b162bb96dbd3f2f57091"
+}

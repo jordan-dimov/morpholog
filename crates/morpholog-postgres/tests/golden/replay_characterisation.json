@@ -711,7 +711,7 @@
         "kind": "invariant",
         "model_hash": "sha256:ad4909eab4a80f64f70c15795c7c04804e34975a0a0bd179aace225a6ea58f1a",
         "rule": "small_notes",
-        "semantics_version": 10,
+        "semantics_version": 11,
         "transformation": "note",
         "transition_id": "t3",
         "witness": [
@@ -747,7 +747,7 @@
         "kind": "invariant",
         "model_hash": "sha256:ad4909eab4a80f64f70c15795c7c04804e34975a0a0bd179aace225a6ea58f1a",
         "rule": "small_notes",
-        "semantics_version": 10,
+        "semantics_version": 11,
         "transformation": "note",
         "transition_id": "t9",
         "witness": [
@@ -768,6 +768,41 @@
         ]
       }
     ],
+    "final_record": {
+      "broken": [
+        {
+          "compared": {
+            "left": {
+              "type": "decimal",
+              "value": "7"
+            },
+            "op": "<=",
+            "right": {
+              "type": "decimal",
+              "value": "5"
+            }
+          },
+          "rule": "small_notes",
+          "witness": [
+            {
+              "value": {
+                "type": "subject",
+                "value": "a"
+              },
+              "var": "k"
+            },
+            {
+              "value": {
+                "type": "decimal",
+                "value": "7"
+              },
+              "var": "n"
+            }
+          ]
+        }
+      ],
+      "not_judged": []
+    },
     "program": "replay_characterisation",
     "program_hash": "sha256:528f80e80c6f345c0c3439f4d8dab6e8123948939cd8dd1a3d332ff0cd893f50",
     "refusals": [
@@ -781,8 +816,8 @@
         "would_refuse": 2
       }
     ],
-    "rehearsal_format_version": 2,
-    "semantics_version": 10,
+    "rehearsal_format_version": 3,
+    "semantics_version": 11,
     "totals": {
       "different_delta": 0,
       "same": 11,
@@ -842,7 +877,7 @@
         "kind": "invariant",
         "model_hash": "sha256:ad4909eab4a80f64f70c15795c7c04804e34975a0a0bd179aace225a6ea58f1a",
         "rule": "small_notes",
-        "semantics_version": 10,
+        "semantics_version": 11,
         "transformation": "note",
         "transition_id": "t3",
         "witness": [
@@ -878,7 +913,7 @@
         "kind": "invariant",
         "model_hash": "sha256:ad4909eab4a80f64f70c15795c7c04804e34975a0a0bd179aace225a6ea58f1a",
         "rule": "small_notes",
-        "semantics_version": 10,
+        "semantics_version": 11,
         "transformation": "note",
         "transition_id": "t9",
         "witness": [
@@ -899,6 +934,41 @@
         ]
       }
     ],
+    "final_record": {
+      "broken": [
+        {
+          "compared": {
+            "left": {
+              "type": "decimal",
+              "value": "7"
+            },
+            "op": "<=",
+            "right": {
+              "type": "decimal",
+              "value": "5"
+            }
+          },
+          "rule": "small_notes",
+          "witness": [
+            {
+              "value": {
+                "type": "subject",
+                "value": "a"
+              },
+              "var": "k"
+            },
+            {
+              "value": {
+                "type": "decimal",
+                "value": "7"
+              },
+              "var": "n"
+            }
+          ]
+        }
+      ],
+      "not_judged": []
+    },
     "program": "replay_characterisation",
     "program_hash": "sha256:528f80e80c6f345c0c3439f4d8dab6e8123948939cd8dd1a3d332ff0cd893f50",
     "refusals": [
@@ -912,8 +982,8 @@
         "would_refuse": 2
       }
     ],
-    "rehearsal_format_version": 2,
-    "semantics_version": 10,
+    "rehearsal_format_version": 3,
+    "semantics_version": 11,
     "totals": {
       "different_delta": 0,
       "same": 11,

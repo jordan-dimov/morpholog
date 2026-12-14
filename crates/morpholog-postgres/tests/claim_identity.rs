@@ -14,10 +14,12 @@
 )]
 
 mod common;
-use common::{pg_program, propose_pg_with_test_actor, reset_db, subj, test_pool};
+use common::{dec_str, pg_program, propose_pg_with_test_actor, reset_db, subj, test_pool};
 
-use morpholog_core::Program;
-use morpholog_postgres::{PgPool, PgProposalOutcome, VerifyOutcome, verify_replay};
+use morpholog_core::{PreparedProgram, Program};
+use morpholog_postgres::{
+    PgError, PgPool, PgProgram, PgProposalOutcome, VerifyOutcome, verify_replay,
+};
 use morpholog_surface::parse_program;
 use std::fmt::Write as _;
 
@@ -167,4 +169,91 @@ async fn verify_pages_the_claims_table_by_its_key() {
         }
         other => panic!("rows beneath the audit log must diverge: {other:?}"),
     }
+}
+
+const SLOTS: &str = r#"
+program slots
+predicate Day(day: Subject, slots: Decimal)
+    unique by (day)
+predicate Slot(day: Subject, slot: Decimal)
+predicate Published(day: Subject)
+invariant a_published_day_is_whole:
+    (Published(day) and Day(day, slots)) implies sum(1 | Slot(day, _)) = slots
+transformation declare(day, slots: Decimal):
+    admit Day(day, slots)
+transformation add(day, slot: Decimal):
+    admit Slot(day, slot)
+transformation remove(day, slot: Decimal):
+    retract Slot(day, slot)
+transformation publish(day):
+    require declared: Day(day, _)
+    admit Published(day)
+"#;
+
+/// One act on a day, asked again when another writer was in the way.
+async fn on_day(pool: &PgPool, p: &PgProgram, act: &str, figure: Option<&str>) -> Vec<String> {
+    let mut args = vec![subj("d1")];
+    args.extend(figure.map(dec_str));
+    let act = p.prepared().program().transformation(act).unwrap();
+    loop {
+        match propose_pg_with_test_actor(pool, p, act, args.clone()).await {
+            Ok(PgProposalOutcome::Committed { .. }) => return Vec::new(),
+            Ok(PgProposalOutcome::Rejected { reason, .. }) => return vec![reason],
+            Err(PgError::SerializationFailure | PgError::DeadlockDetected) => {}
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A figure written two ways is one claim: admitted once, whoever writes
+/// first, counted once by a rule checked in SQL, and dropped by either.
+#[tokio::test]
+async fn a_figure_written_two_ways_is_one_claim() {
+    let program = parse_program(SLOTS).unwrap();
+    for p in [
+        pg_program(program.clone()),
+        PgProgram::interpreted(PreparedProgram::new(program).unwrap()),
+    ] {
+        one_claim_under(&p).await;
+    }
+}
+
+async fn one_claim_under(p: &PgProgram) {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let held = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT arguments -> 1 ->> 'value' FROM morpholog.claims WHERE predicate_name = 'Slot'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    assert!(on_day(&pool, p, "declare", Some("2")).await.is_empty());
+    for round in 0..10 {
+        let (a, b) = tokio::join!(
+            on_day(&pool, p, "add", Some("1")),
+            on_day(&pool, p, "add", Some("1.0")),
+        );
+        assert!(a.is_empty() && b.is_empty(), "{a:?} {b:?}");
+        assert_eq!(held().await.len(), 1, "round {round}");
+        let gone = on_day(&pool, p, "remove", Some("1.00")).await;
+        assert!(gone.is_empty(), "{gone:?}");
+        assert!(held().await.is_empty(), "round {round}");
+    }
+
+    on_day(&pool, p, "add", Some("1.0")).await;
+    on_day(&pool, p, "add", Some("1")).await;
+    assert_eq!(held().await, ["1.0"], "the digits it was first given");
+    let short = on_day(&pool, p, "publish", None).await;
+    assert!(
+        short.iter().any(|r| r.contains("a_published_day_is_whole")),
+        "one slot of two: {short:?}"
+    );
+    on_day(&pool, p, "add", Some("2")).await;
+    assert!(on_day(&pool, p, "publish", None).await.is_empty());
+    assert!(matches!(
+        verify_replay(&pool, &mut |_| {}).await.unwrap(),
+        VerifyOutcome::Consistent { .. }
+    ));
 }

@@ -50,6 +50,8 @@ mod exact_oracle;
 mod history;
 #[cfg(test)]
 mod history_differential;
+#[cfg(test)]
+mod history_reference;
 mod indexes;
 mod keys;
 #[cfg(test)]
@@ -67,6 +69,7 @@ mod receipt;
 mod rehearse;
 mod rejections;
 mod replay;
+mod respelt;
 mod role_rebindings;
 mod roles_move;
 #[cfg(test)]
@@ -105,7 +108,7 @@ pub use checkpoints::{
     verify_audit_tree_under, verify_audit_tree_with_chain, with_anchor_signatures,
 };
 #[doc(hidden)]
-pub use claim_key::arguments_hash;
+pub use claim_key::{arguments_hash, claim_key_v1};
 pub use claims::{
     ClaimFilter, ClaimRead, StoredShape, list_claims, list_claims_for_predicates,
     list_claims_where, load_explanation_state, read_claims, read_claims_for_predicates,
@@ -116,7 +119,7 @@ pub use compiled::fetch_diagnostic;
 pub use compiled::{CompileReason, CompileRefusal};
 pub use derived::{RefreshSummary, list_derived, list_derived_at, refresh_derived};
 pub use error::PgError;
-pub use history::ReplayConflict;
+pub use history::{ReplayConflict, RespeltClaim};
 pub use indexes::{
     HISTORY_INDEX, HistoryIndexEntry, IndexAction, IndexNeed, IndexPlanEntry, NeedKind,
     ProvisionReport, ProvisionedProgram, RequiredElsewhere, StatisticsAction, StatisticsPlanEntry,
@@ -175,6 +178,7 @@ pub use rehearse::{
     rehearse_recorded,
 };
 pub use rejections::{RejectionRow, list_rejection_rows};
+pub use respelt::claims_held_twice;
 pub use role_rebindings::{RebindingScope, RoleRebinding, RoleRebindings};
 pub use roles_move::{MovedLogin, RolePair, RolesMoveReport, move_deployment_roles};
 pub use score::{

@@ -124,6 +124,45 @@ async fn the_key_is_equal_exactly_when_the_kernel_says_so() {
     );
 }
 
+/// Two claims have one key exactly when the kernel says they are equal:
+/// the claims table's key, its twin in Rust and the kernel agree on every
+/// pair of argument lists, of one argument, of two, and inside a list.
+#[tokio::test]
+async fn a_claim_has_one_key_exactly_when_the_kernel_says_it_is_one() {
+    let pool = test_pool().await;
+    let values = corpus();
+    let mut lists: Vec<Vec<EvalValue>> = vec![Vec::new()];
+    lists.extend(values.iter().map(|v| vec![v.clone()]));
+    lists.extend(values.iter().map(|v| vec![coll(vec![v.clone()])]));
+    // Every value beside a neighbour, in both orders.
+    for pair in values.windows(2) {
+        lists.push(pair.to_vec());
+        lists.push(pair.iter().rev().cloned().collect());
+    }
+    let mut keys = Vec::with_capacity(lists.len());
+    for args in &lists {
+        let sql: Vec<u8> = sqlx::query_scalar("SELECT morpholog.claim_key_v1($1)")
+            .bind(serde_json::to_value(args).unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let rust = morpholog_postgres::claim_key_v1(args).unwrap();
+        assert_eq!(sql, rust, "{args:?}");
+        keys.push(sql);
+    }
+    let mut respelt = 0;
+    for (i, a) in lists.iter().enumerate() {
+        for (j, b) in lists.iter().enumerate() {
+            assert_eq!(keys[i] == keys[j], a == b, "{a:?} vs {b:?}");
+            respelt += usize::from(i < j && a == b);
+        }
+    }
+    assert!(
+        respelt >= 40,
+        "{respelt} pairs of one claim in two spellings"
+    );
+}
+
 #[tokio::test]
 async fn a_value_of_an_unknown_kind_keys_by_its_payload_and_never_raises() {
     let pool = test_pool().await;

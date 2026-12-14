@@ -368,6 +368,25 @@ impl core::marker::Unpin for morpholog_core::rehearse::Unreplayable
 impl core::marker::UnsafeUnpin for morpholog_core::rehearse::Unreplayable
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::rehearse::Unreplayable
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::rehearse::Unreplayable
+pub struct morpholog_core::rehearse::BrokenRule
+pub morpholog_core::rehearse::BrokenRule::compared: core::option::Option<morpholog_core::Compared>
+pub morpholog_core::rehearse::BrokenRule::compared_branches: alloc::vec::Vec<morpholog_core::Compared>
+pub morpholog_core::rehearse::BrokenRule::error: core::option::Option<alloc::string::String>
+pub morpholog_core::rehearse::BrokenRule::rule: alloc::string::String
+pub morpholog_core::rehearse::BrokenRule::witness: alloc::vec::Vec<morpholog_core::WitnessBinding>
+impl core::clone::Clone for morpholog_core::rehearse::BrokenRule
+pub fn morpholog_core::rehearse::BrokenRule::clone(&self) -> morpholog_core::rehearse::BrokenRule
+impl core::fmt::Debug for morpholog_core::rehearse::BrokenRule
+pub fn morpholog_core::rehearse::BrokenRule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl serde_core::ser::Serialize for morpholog_core::rehearse::BrokenRule
+pub fn morpholog_core::rehearse::BrokenRule::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for morpholog_core::rehearse::BrokenRule
+impl core::marker::Send for morpholog_core::rehearse::BrokenRule
+impl core::marker::Sync for morpholog_core::rehearse::BrokenRule
+impl core::marker::Unpin for morpholog_core::rehearse::BrokenRule
+impl core::marker::UnsafeUnpin for morpholog_core::rehearse::BrokenRule
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::rehearse::BrokenRule
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::rehearse::BrokenRule
 pub struct morpholog_core::rehearse::Effect
 pub morpholog_core::rehearse::Effect::asserted: alloc::vec::Vec<morpholog_core::ClaimInstance>
 pub morpholog_core::rehearse::Effect::emitted: alloc::vec::Vec<morpholog_core::IntentInstance>
@@ -385,6 +404,24 @@ impl core::marker::Unpin for morpholog_core::rehearse::Effect
 impl core::marker::UnsafeUnpin for morpholog_core::rehearse::Effect
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::rehearse::Effect
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::rehearse::Effect
+pub struct morpholog_core::rehearse::FinalRecord
+pub morpholog_core::rehearse::FinalRecord::broken: alloc::vec::Vec<morpholog_core::rehearse::BrokenRule>
+pub morpholog_core::rehearse::FinalRecord::not_judged: alloc::vec::Vec<alloc::string::String>
+impl core::clone::Clone for morpholog_core::rehearse::FinalRecord
+pub fn morpholog_core::rehearse::FinalRecord::clone(&self) -> morpholog_core::rehearse::FinalRecord
+impl core::default::Default for morpholog_core::rehearse::FinalRecord
+pub fn morpholog_core::rehearse::FinalRecord::default() -> morpholog_core::rehearse::FinalRecord
+impl core::fmt::Debug for morpholog_core::rehearse::FinalRecord
+pub fn morpholog_core::rehearse::FinalRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl serde_core::ser::Serialize for morpholog_core::rehearse::FinalRecord
+pub fn morpholog_core::rehearse::FinalRecord::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for morpholog_core::rehearse::FinalRecord
+impl core::marker::Send for morpholog_core::rehearse::FinalRecord
+impl core::marker::Sync for morpholog_core::rehearse::FinalRecord
+impl core::marker::Unpin for morpholog_core::rehearse::FinalRecord
+impl core::marker::UnsafeUnpin for morpholog_core::rehearse::FinalRecord
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::rehearse::FinalRecord
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::rehearse::FinalRecord
 pub struct morpholog_core::rehearse::RecordedProposal<'a>
 pub morpholog_core::rehearse::RecordedProposal::actor: &'a morpholog_core::Subject
 pub morpholog_core::rehearse::RecordedProposal::args: &'a [morpholog_core::EvalValue]
@@ -412,7 +449,7 @@ impl<'a> core::panic::unwind_safe::RefUnwindSafe for morpholog_core::rehearse::R
 impl<'a> core::panic::unwind_safe::UnwindSafe for morpholog_core::rehearse::RecordedProposal<'a>
 pub struct morpholog_core::rehearse::Rehearsal<'p>
 impl<'p> morpholog_core::rehearse::Rehearsal<'p>
-pub fn morpholog_core::rehearse::Rehearsal<'p>::into_report(self) -> morpholog_core::rehearse::RehearsalReport
+pub fn morpholog_core::rehearse::Rehearsal<'p>::into_report(self, &morpholog_core::State) -> morpholog_core::rehearse::RehearsalReport
 pub fn morpholog_core::rehearse::Rehearsal<'p>::new(&'p morpholog_core::PreparedProgram) -> Self
 pub fn morpholog_core::rehearse::Rehearsal<'p>::observe(&mut self, &morpholog_core::State, &morpholog_core::rehearse::RecordedProposal<'_>)
 impl<'p> core::marker::Freeze for morpholog_core::rehearse::Rehearsal<'p>
@@ -425,6 +462,7 @@ impl<'p> core::panic::unwind_safe::UnwindSafe for morpholog_core::rehearse::Rehe
 pub struct morpholog_core::rehearse::RehearsalReport
 pub morpholog_core::rehearse::RehearsalReport::contract: alloc::string::String
 pub morpholog_core::rehearse::RehearsalReport::differences: alloc::vec::Vec<morpholog_core::rehearse::RowReport>
+pub morpholog_core::rehearse::RehearsalReport::final_record: morpholog_core::rehearse::FinalRecord
 pub morpholog_core::rehearse::RehearsalReport::program: alloc::string::String
 pub morpholog_core::rehearse::RehearsalReport::program_hash: alloc::string::String
 pub morpholog_core::rehearse::RehearsalReport::refusals: alloc::vec::Vec<morpholog_core::rehearse::RuleRefusals>
@@ -2298,6 +2336,25 @@ impl core::marker::Unpin for morpholog_core::BatchScore
 impl core::marker::UnsafeUnpin for morpholog_core::BatchScore
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::BatchScore
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::BatchScore
+pub struct morpholog_core::BrokenRule
+pub morpholog_core::BrokenRule::compared: core::option::Option<morpholog_core::Compared>
+pub morpholog_core::BrokenRule::compared_branches: alloc::vec::Vec<morpholog_core::Compared>
+pub morpholog_core::BrokenRule::error: core::option::Option<alloc::string::String>
+pub morpholog_core::BrokenRule::rule: alloc::string::String
+pub morpholog_core::BrokenRule::witness: alloc::vec::Vec<morpholog_core::WitnessBinding>
+impl core::clone::Clone for morpholog_core::rehearse::BrokenRule
+pub fn morpholog_core::rehearse::BrokenRule::clone(&self) -> morpholog_core::rehearse::BrokenRule
+impl core::fmt::Debug for morpholog_core::rehearse::BrokenRule
+pub fn morpholog_core::rehearse::BrokenRule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl serde_core::ser::Serialize for morpholog_core::rehearse::BrokenRule
+pub fn morpholog_core::rehearse::BrokenRule::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for morpholog_core::rehearse::BrokenRule
+impl core::marker::Send for morpholog_core::rehearse::BrokenRule
+impl core::marker::Sync for morpholog_core::rehearse::BrokenRule
+impl core::marker::Unpin for morpholog_core::rehearse::BrokenRule
+impl core::marker::UnsafeUnpin for morpholog_core::rehearse::BrokenRule
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::rehearse::BrokenRule
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::rehearse::BrokenRule
 pub struct morpholog_core::Candidate<'a>
 impl<'a> morpholog_core::Candidate<'a>
 pub fn morpholog_core::Candidate<'a>::new(&'a morpholog_core::State, &[morpholog_core::ClaimInstance], &[morpholog_core::ClaimInstance]) -> Self
@@ -2702,6 +2759,24 @@ impl core::marker::Unpin for morpholog_core::Explanation
 impl core::marker::UnsafeUnpin for morpholog_core::Explanation
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::Explanation
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::Explanation
+pub struct morpholog_core::FinalRecord
+pub morpholog_core::FinalRecord::broken: alloc::vec::Vec<morpholog_core::rehearse::BrokenRule>
+pub morpholog_core::FinalRecord::not_judged: alloc::vec::Vec<alloc::string::String>
+impl core::clone::Clone for morpholog_core::rehearse::FinalRecord
+pub fn morpholog_core::rehearse::FinalRecord::clone(&self) -> morpholog_core::rehearse::FinalRecord
+impl core::default::Default for morpholog_core::rehearse::FinalRecord
+pub fn morpholog_core::rehearse::FinalRecord::default() -> morpholog_core::rehearse::FinalRecord
+impl core::fmt::Debug for morpholog_core::rehearse::FinalRecord
+pub fn morpholog_core::rehearse::FinalRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl serde_core::ser::Serialize for morpholog_core::rehearse::FinalRecord
+pub fn morpholog_core::rehearse::FinalRecord::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for morpholog_core::rehearse::FinalRecord
+impl core::marker::Send for morpholog_core::rehearse::FinalRecord
+impl core::marker::Sync for morpholog_core::rehearse::FinalRecord
+impl core::marker::Unpin for morpholog_core::rehearse::FinalRecord
+impl core::marker::UnsafeUnpin for morpholog_core::rehearse::FinalRecord
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::rehearse::FinalRecord
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::rehearse::FinalRecord
 pub struct morpholog_core::ForEachIterationTrace
 pub morpholog_core::ForEachIterationTrace::claim: morpholog_core::ClaimInstance
 pub morpholog_core::ForEachIterationTrace::trace: alloc::vec::Vec<morpholog_core::TraceEntry>
@@ -3489,7 +3564,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::RefusalCause
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::RefusalCause
 pub struct morpholog_core::Rehearsal<'p>
 impl<'p> morpholog_core::rehearse::Rehearsal<'p>
-pub fn morpholog_core::rehearse::Rehearsal<'p>::into_report(self) -> morpholog_core::rehearse::RehearsalReport
+pub fn morpholog_core::rehearse::Rehearsal<'p>::into_report(self, &morpholog_core::State) -> morpholog_core::rehearse::RehearsalReport
 pub fn morpholog_core::rehearse::Rehearsal<'p>::new(&'p morpholog_core::PreparedProgram) -> Self
 pub fn morpholog_core::rehearse::Rehearsal<'p>::observe(&mut self, &morpholog_core::State, &morpholog_core::rehearse::RecordedProposal<'_>)
 impl<'p> core::marker::Freeze for morpholog_core::rehearse::Rehearsal<'p>
@@ -3502,6 +3577,7 @@ impl<'p> core::panic::unwind_safe::UnwindSafe for morpholog_core::rehearse::Rehe
 pub struct morpholog_core::RehearsalReport
 pub morpholog_core::RehearsalReport::contract: alloc::string::String
 pub morpholog_core::RehearsalReport::differences: alloc::vec::Vec<morpholog_core::rehearse::RowReport>
+pub morpholog_core::RehearsalReport::final_record: morpholog_core::rehearse::FinalRecord
 pub morpholog_core::RehearsalReport::program: alloc::string::String
 pub morpholog_core::RehearsalReport::program_hash: alloc::string::String
 pub morpholog_core::RehearsalReport::refusals: alloc::vec::Vec<morpholog_core::rehearse::RuleRefusals>
@@ -3717,6 +3793,7 @@ pub fn morpholog_core::State::apply_replayed(&mut self, &[morpholog_core::ClaimI
 pub fn morpholog_core::State::claims(&self) -> morpholog_core::Claims<'_>
 pub fn morpholog_core::State::claims_for<'a>(&'a self, &str) -> impl core::iter::traits::iterator::Iterator<Item = &'a morpholog_core::ClaimInstance> + 'a
 pub fn morpholog_core::State::from_claims(alloc::vec::Vec<morpholog_core::ClaimInstance>) -> Self
+pub fn morpholog_core::State::held(&self, &morpholog_core::ClaimInstance) -> core::option::Option<&morpholog_core::ClaimInstance>
 pub fn morpholog_core::State::is_empty(&self) -> bool
 pub fn morpholog_core::State::layering(&self) -> morpholog_core::Layering
 pub fn morpholog_core::State::len(&self) -> usize

@@ -434,6 +434,7 @@ async fn live_faults(pool: &PgPool) -> Vec<String> {
             only_in_claims_table,
             only_in_replay,
             conflicts,
+            respelt: _,
         } if only_in_claims_table.is_empty() && only_in_replay.is_empty() => {
             conflicts.into_iter().map(|c| c.detail).collect()
         }

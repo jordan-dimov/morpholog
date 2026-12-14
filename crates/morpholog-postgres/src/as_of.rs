@@ -5,12 +5,12 @@ use crate::audit::{
 use crate::audit_pages::ReplayPages;
 use crate::claims::ClaimRead;
 use crate::error::{PgError, classify, classify_checked_query};
-use crate::replay::{EffectKind, RowEffect, Upkeep};
+use crate::replay::{EffectKind, Replay, RowEffect, Upkeep};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use morpholog_core::{ClaimInstance, State};
 use sqlx::PgPool;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use uuid::Uuid;
 /// Reconstruct the full [`State`] that existed immediately after
 /// `transition_id` committed.
@@ -32,7 +32,8 @@ use uuid::Uuid;
 /// built over it, copies a larger overlay.
 pub async fn reconstruct_state_at(pool: &PgPool, transition_id: Uuid) -> Result<State, PgError> {
     let mut conn = pool.acquire().await.map_err(classify)?;
-    reconstruct_inner(&mut conn, transition_id, None, None, None).await
+    let replay = reconstruct_inner(&mut conn, transition_id, None, None).await?;
+    Ok(replay.into_state())
 }
 /// Like [`reconstruct_state_at`] but keeps only claims whose predicate
 /// is in `predicates`: the as-of analogue of
@@ -48,31 +49,24 @@ pub(crate) async fn reconstruct_state_at_for_predicates(
     transition_id: Uuid,
     predicates: &[String],
 ) -> Result<State, PgError> {
-    reconstruct_scoped(pool, transition_id, predicates, None).await
+    let replay = reconstruct_scoped(pool, transition_id, predicates).await?;
+    Ok(replay.into_state())
 }
 
 async fn reconstruct_scoped(
     pool: &PgPool,
     transition_id: Uuid,
     predicates: &[String],
-    asserted_in: Option<&mut HashMap<ClaimInstance, Uuid>>,
-) -> Result<State, PgError> {
+) -> Result<Replay, PgError> {
     if predicates.is_empty() {
         // The "as of this committed transition" contract still
         // requires the target to exist, even with an empty footprint.
         let mut conn = pool.acquire().await.map_err(classify)?;
         settled_target(&mut conn, transition_id).await?;
-        return Ok(State::default());
+        return Ok(Replay::new(Upkeep::Replay));
     }
     let mut conn = pool.acquire().await.map_err(classify)?;
-    reconstruct_inner(
-        &mut conn,
-        transition_id,
-        Some(predicates),
-        asserted_in,
-        None,
-    )
-    .await
+    reconstruct_inner(&mut conn, transition_id, Some(predicates), None).await
 }
 /// Returns the claims admitted as of `transition_id`, in audit replay
 /// order: live claims keep the order the replay first admitted them,
@@ -94,11 +88,9 @@ pub async fn list_claims_at(
 /// from the replay: the transition that admitted the claim while it was
 /// absent, at or before `transition_id`. Never the `claims` table's column.
 pub async fn read_claims_at(pool: &PgPool, transition_id: Uuid) -> Result<Vec<ClaimRead>, PgError> {
-    let mut asserted_in = HashMap::new();
     let mut conn = pool.acquire().await.map_err(classify)?;
-    let state =
-        reconstruct_inner(&mut conn, transition_id, None, Some(&mut asserted_in), None).await?;
-    Ok(with_asserted_in(&state, &asserted_in))
+    let replay = reconstruct_inner(&mut conn, transition_id, None, None).await?;
+    Ok(with_asserted_in(&replay))
 }
 /// Returns the claims of the given predicates admitted as of
 /// `transition_id`: the historical counterpart of
@@ -124,20 +116,21 @@ pub async fn read_claims_at_for_predicates(
     transition_id: Uuid,
     predicates: &[String],
 ) -> Result<Vec<ClaimRead>, PgError> {
-    let mut asserted_in = HashMap::new();
-    let state = reconstruct_scoped(pool, transition_id, predicates, Some(&mut asserted_in)).await?;
-    Ok(with_asserted_in(&state, &asserted_in))
+    let replay = reconstruct_scoped(pool, transition_id, predicates).await?;
+    Ok(with_asserted_in(&replay))
 }
 
-fn with_asserted_in(state: &State, asserted_in: &HashMap<ClaimInstance, Uuid>) -> Vec<ClaimRead> {
-    state
-        .claims()
-        .iter()
-        .map(|claim| ClaimRead {
-            claim: claim.clone(),
-            asserted_in: asserted_in[claim],
-        })
-        .collect()
+pub(crate) fn with_asserted_in(replay: &Replay) -> Vec<ClaimRead> {
+    let mut reads = Vec::with_capacity(replay.table.len());
+    for claim in replay.state().claims() {
+        if let Some((_, asserted_in)) = replay.table.first(claim) {
+            reads.push(ClaimRead {
+                claim: claim.clone(),
+                asserted_in,
+            });
+        }
+    }
+    reads
 }
 /// The last transition in log order whose instant is at or before `at`,
 /// as the executor's snapshot holds the log. A row's instant is its
@@ -256,28 +249,15 @@ pub(crate) async fn settled_target(
 
 /// Shared replay behind [`reconstruct_state_at`] (`predicates` is `None`)
 /// and [`reconstruct_state_at_for_predicates`]. Out-of-scope claims are
-/// skipped during replay, never held in memory.
-///
-/// With `asserted_in`, the map ends holding each live claim and the
-/// transition that admitted it while absent, as the commit path's
-/// insert-if-absent records it. `on_page` hears the transitions replayed
+/// skipped during replay, never held in memory. `on_page` hears the transitions replayed
 /// so far after each page.
 pub(crate) async fn reconstruct_inner(
     conn: &mut sqlx::PgConnection,
     transition_id: Uuid,
     predicates: Option<&[String]>,
-    asserted_in: Option<&mut HashMap<ClaimInstance, Uuid>>,
     on_page: Option<&mut (dyn FnMut(u64) + Send)>,
-) -> Result<State, PgError> {
-    reconstruct_from(
-        conn,
-        Start::Snapshot,
-        transition_id,
-        predicates,
-        asserted_in,
-        on_page,
-    )
-    .await
+) -> Result<Replay, PgError> {
+    reconstruct_from(conn, Start::Snapshot, transition_id, predicates, on_page).await
 }
 
 /// Where a replay begins.
@@ -294,9 +274,8 @@ pub(crate) async fn reconstruct_from(
     start: Start,
     transition_id: Uuid,
     predicates: Option<&[String]>,
-    mut asserted_in: Option<&mut HashMap<ClaimInstance, Uuid>>,
     mut on_page: Option<&mut (dyn FnMut(u64) + Send)>,
-) -> Result<State, PgError> {
+) -> Result<Replay, PgError> {
     let target = settled_target(&mut *conn, transition_id).await?;
     let scope_set: Option<HashSet<&str>> =
         predicates.map(|preds| preds.iter().map(String::as_str).collect());
@@ -306,17 +285,12 @@ pub(crate) async fn reconstruct_from(
         }
         Start::Beginning => None,
     };
-    let (mut state, mut pages) = match snapshot {
-        Some(snapshot) => {
-            if let Some(map) = asserted_in.as_deref_mut() {
-                *map = snapshot.asserted_in;
-            }
-            (
-                snapshot.state,
-                ReplayPages::new(Some(target)).after(snapshot.position),
-            )
-        }
-        None => (State::default(), ReplayPages::new(Some(target))),
+    let (mut replay, mut pages) = match snapshot {
+        Some(snapshot) => (
+            snapshot.replay,
+            ReplayPages::new(Some(target)).after(snapshot.position),
+        ),
+        None => (Replay::new(Upkeep::Replay), ReplayPages::new(Some(target))),
     };
     let mut replayed = 0u64;
     loop {
@@ -326,6 +300,7 @@ pub(crate) async fn reconstruct_from(
         }
         replayed += rows.len() as u64;
         for row in rows {
+            let semantics_version = row.semantics_version();
             let in_scope = |claims: serde_json::Value| -> Result<Vec<ClaimInstance>, PgError> {
                 let mut claims: Vec<ClaimInstance> = serde_json::from_value(claims)?;
                 if let Some(scope) = scope_set.as_ref() {
@@ -345,8 +320,9 @@ pub(crate) async fn reconstruct_from(
                     }
                     ops
                 });
-            let effect = RowEffect {
+            replay.apply(&RowEffect {
                 transition_id: row.transition_id,
+                semantics_version,
                 kind: EffectKind::of(
                     &row.transformation_name,
                     Some(row.act_ordinal.cast_unsigned()),
@@ -354,17 +330,13 @@ pub(crate) async fn reconstruct_from(
                     &asserted,
                     operations.as_deref(),
                 ),
-            };
-            if let Some(map) = asserted_in.as_deref_mut() {
-                effect.apply_to_provenance(map);
-            }
-            effect.apply_to(&mut state, Upkeep::Replay);
+            });
         }
         if let Some(report) = on_page.as_deref_mut() {
             report(replayed);
         }
     }
-    Ok(state)
+    Ok(replay)
 }
 
 #[cfg(test)]

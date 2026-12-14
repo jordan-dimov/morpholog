@@ -4,21 +4,25 @@
 //! reads it, and a read that finds none, or one it cannot use, replays
 //! the whole log.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::num::NonZeroU64;
 
 use jiff_sqlx::ToSqlx;
-use morpholog_core::{ClaimInstance, EvalValue, State};
+use morpholog_core::{ClaimInstance, EvalValue};
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::as_of::{reconstruct_inner, settled_target};
+use crate::as_of::{reconstruct_inner, settled_target, with_asserted_in};
 use crate::audit::AuditPosition;
 use crate::error::{PgError, classify, classify_checked_query};
+use crate::replay::Replay;
 
 /// How a snapshot's claims encode the state. A read ignores any other.
-const FORMAT: i32 = 1;
+/// Format 2 holds a claim once for each spelling the table kept at that
+/// place, the one held first before the others; format 1 held it once,
+/// which a replay of such a record cannot start from.
+const FORMAT: i32 = 2;
 
 /// What [`refresh_state_snapshots`] did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -131,22 +135,21 @@ pub(crate) async fn build_state_snapshot(
 ) -> Result<SnapshotBuilt, PgError> {
     let mut conn = pool.acquire().await.map_err(classify)?;
     let position = settled_target(&mut conn, transition_id).await?;
-    let mut asserted_in = HashMap::new();
-    let state =
-        reconstruct_inner(&mut conn, transition_id, None, Some(&mut asserted_in), None).await?;
+    let replay = reconstruct_inner(&mut conn, transition_id, None, None).await?;
     drop(conn);
 
-    let claims = state.claims();
+    let mut claims = with_asserted_in(&replay);
+    claims.extend(replay.table.respelt().map(|r| r.again));
     let count = claims.len();
     let mut ordinals = Vec::with_capacity(count);
     let mut predicates = Vec::with_capacity(count);
     let mut arguments = Vec::with_capacity(count);
     let mut admitted = Vec::with_capacity(count);
-    for (ordinal, claim) in claims.iter().enumerate() {
+    for (ordinal, crate::ClaimRead { claim, asserted_in }) in claims.iter().enumerate() {
         ordinals.push(i64::try_from(ordinal).unwrap_or(i64::MAX));
         predicates.push(claim.predicate.as_str().to_string());
         arguments.push(serde_json::to_value(&claim.args)?);
-        admitted.push(asserted_in[claim]);
+        admitted.push(*asserted_in);
     }
     let count = i64::try_from(count).unwrap_or(i64::MAX);
 
@@ -198,8 +201,7 @@ pub(crate) async fn build_state_snapshot(
 /// A kept state and the place it is as of.
 pub(crate) struct Snapshot {
     pub(crate) position: AuditPosition,
-    pub(crate) state: State,
-    pub(crate) asserted_in: HashMap<ClaimInstance, Uuid>,
+    pub(crate) replay: Replay,
 }
 
 /// The nearest snapshot at or before `target`, holding only the claims in
@@ -266,8 +268,7 @@ pub(crate) async fn nearest_pausing(
     if scope.is_none() && i64::try_from(rows.len()).ok() != Some(head.claim_count) {
         return Ok(None);
     }
-    let mut claims = Vec::with_capacity(rows.len());
-    let mut asserted_in = HashMap::with_capacity(rows.len());
+    let mut held = Vec::with_capacity(rows.len());
     for row in rows {
         let Ok(args) = serde_json::from_value::<Vec<EvalValue>>(row.arguments) else {
             return Ok(None);
@@ -276,8 +277,7 @@ pub(crate) async fn nearest_pausing(
             predicate: row.predicate_name.into(),
             args,
         };
-        asserted_in.insert(claim.clone(), row.asserted_in);
-        claims.push(claim);
+        held.push((claim, row.asserted_in));
     }
     Ok(Some(Snapshot {
         position: AuditPosition {
@@ -286,7 +286,6 @@ pub(crate) async fn nearest_pausing(
             committed_at: head.committed_at.into(),
             transition_id: head.transition_id,
         },
-        state: State::from_claims(claims),
-        asserted_in,
+        replay: Replay::from_rows(held),
     }))
 }

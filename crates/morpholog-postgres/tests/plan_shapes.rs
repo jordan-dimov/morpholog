@@ -148,7 +148,7 @@ async fn the_scoped_load_orders_by_the_key() {
 #[tokio::test]
 async fn every_audit_walk_is_an_index_walk_with_its_bounds_as_index_conditions() {
     let pool = test_pool().await;
-    let replay = "transition_id, transformation_name, asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal, operations";
+    let replay = "transition_id, transformation_name, asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal, operations, semantics_version";
     let full = "transition_id, transformation_name, arguments, actor, invariant_epoch, invariants_checked, asserted_claims, retracted_claims, emitted_intents, committed_at, attestation, parameters, model_hash, semantics_version, drawn_subjects, audit_order, act_ordinal, ordered_at, operations";
     let key = "(audit_order, act_ordinal, committed_at, transition_id)";
     let order = format!("ORDER BY {}", &key[1..key.len() - 1]);

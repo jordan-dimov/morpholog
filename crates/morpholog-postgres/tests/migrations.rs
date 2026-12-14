@@ -38,6 +38,17 @@ async fn ddl(pool: &PgPool, sql: String) -> Result<(), sqlx::Error> {
         .map(|_| ())
 }
 
+/// Take migration 038 out of a fresh schema: a claim keyed by its text.
+async fn before_the_claim_key(pool: &PgPool) {
+    morpholog_postgres::testing::key_claims_by_text(pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("DROP FUNCTION morpholog.claim_key_v1(jsonb)")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 /// An un-migrated database says so, on the path that actually breaks.
 ///
 /// That path is the post-rollback INSERT in `write_rejection`: with the
@@ -644,6 +655,7 @@ async fn a_view_that_divided_before_the_migration_fails_naming_the_fix() {
     .execute(&pool)
     .await
     .unwrap();
+    before_the_claim_key(&pool).await;
     sqlx::raw_sql(include_str!("../sql/migrations/026_decimal_arithmetic.sql"))
         .execute(&pool)
         .await
@@ -910,14 +922,15 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
     // The database as v0.0.22 left it, with claims, an audit record and
     // an expression index a programme provisioned.
     morpholog_postgres::initialise_schema(&pool).await.unwrap();
+    // The key is a digest again; `claim_key_v1` stays, since this binary
+    // writes the rows.
+    morpholog_postgres::testing::key_claims_by_text(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("fixtures/functions_v0.0.22.sql"))
         .execute(&pool)
         .await
         .expect("v0.0.22's functions");
-    sqlx::raw_sql("DELETE FROM morpholog.schema_migrations WHERE version >= 36")
-        .execute(&pool)
-        .await
-        .unwrap();
     for id in ["e1", "e2", "e3"] {
         common::commit_entry(&pool, id).await;
     }
@@ -972,13 +985,11 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
     .await
     .unwrap();
 
-    let report = morpholog_postgres::apply_migrations(&pool)
+    // The script alone: migration 38 does change the claims table's key.
+    sqlx::raw_sql(include_str!("../sql/migrations/036_function_bodies.sql"))
+        .execute(&pool)
         .await
-        .expect("the database at 35 migrates");
-    assert_eq!(
-        report.applied.iter().map(|m| m.version).collect::<Vec<_>>(),
-        (36..=morpholog_postgres::head_version()).collect::<Vec<_>>()
-    );
+        .expect("migration 036");
     let language: String = sqlx::query_scalar(
         "SELECT lanname::text FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang \
          WHERE p.oid = 'morpholog.claim_digest(jsonb)'::regprocedure",
@@ -1479,6 +1490,8 @@ async fn only_these_functions_name_the_schema_as_their_caller() {
     let allowed = [
         // The audit log's insert trigger: only a writer reaches it.
         "audit_order_assign",
+        // The claims table's key: an insert computes it, so only a writer.
+        "claim_key_v1",
         // Called only by views a binary before v0.0.17 generated, which
         // v0.0.22 required regenerating.
         "decimal_round_v1",

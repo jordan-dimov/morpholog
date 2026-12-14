@@ -133,8 +133,9 @@ pub use reads::{
 };
 pub use recursion::RecursionRefusal;
 pub use rehearse::{
-    Effect, REHEARSAL_CONTRACT, REHEARSAL_FORMAT_VERSION, RecordedProposal, Rehearsal,
-    RehearsalReport, RowClass, RowReport, RuleRefusals, Totals, Unreplayable, UnreplayableTotals,
+    BrokenRule, Effect, FinalRecord, REHEARSAL_CONTRACT, REHEARSAL_FORMAT_VERSION,
+    RecordedProposal, Rehearsal, RehearsalReport, RowClass, RowReport, RuleRefusals, Totals,
+    Unreplayable, UnreplayableTotals,
 };
 pub use schema::{intent_arg_schema, transformation_arg_schema};
 pub use score::{
@@ -160,7 +161,7 @@ pub use validate::{ValidatedProgram, ValidationContext, ValidationError, Vocabul
 /// Version 1 is the first semantics recorded, not the semantics of
 /// everything before it. `runtime-semantics.md` lists what each version
 /// changed.
-pub const SEMANTICS_VERSION: u32 = 10;
+pub const SEMANTICS_VERSION: u32 = 11;
 
 #[cfg(test)]
 #[expect(
