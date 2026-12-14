@@ -1579,8 +1579,8 @@ pub(crate) struct InspectDerivedArgs {
     /// --where`, and the same hard error for an undeclared field.
     ///
     /// A filter on a key computes that key's rows alone, from the claims
-    /// they rest on, so a row that fails under another key does not fail
-    /// this read. A decimal key, `--as-of`, and a claim whose keys cannot
+    /// they rest on. It is not the whole read filtered: a row that fails
+    /// under another key does not fail this read. A decimal key, `--as-of`, and a claim whose keys cannot
     /// be told apart beforehand load everything, as a filter on a figure
     /// does.
     #[arg(long = "where", value_name = "FIELD=VALUE")]

@@ -1842,7 +1842,7 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 
 **Forced by:** #985. `inspect derived --where` worked out every row and kept one, so an application showing one order paid for the whole record, or kept its own copy of the figure.
 
-**Landed:** the read is planned as an act whose parameter is the key: the planner and loader that serve a proposal's body fetch what the row rests on, and the kernel matches with the key fixed. The test that lets an invariant's case be seeded decides when that is sound, and where it cannot show it every key is matched as before, though only the asked one's figures are computed. One order's total among 5,000 went from 237 milliseconds to 20. A decimal key is compared after the match, because a row shows a fixed key as the caller spelt it. A failure under another key no longer fails the read; a live view already answered so.
+**Landed:** a read of one key is an evaluation of that key, not the whole read filtered. It is planned as an act whose parameter is the key: the planner and loader that serve a proposal's body fetch what the row rests on, and the kernel matches with the key fixed. The test that lets an invariant's case be seeded decides when that is sound, and where it cannot show it every key is matched as before, though only the asked one's figures are computed. One order's total among 5,000 went from 237 milliseconds to 20. A decimal key is compared after the match, because a row shows a fixed key as the caller spelt it. So a failure under another key no longer fails the read; a live view already answered so.
 
 ### A hint where one act loses a change
 
