@@ -6,9 +6,9 @@
 # against the Rust implementation by
 # crates/morpholog-postgres/tests/shell_twin_agreement.rs.
 
-# sqlx-cli 0.9 gets two things wrong about the documented
-# `postgres:///db?port=N` form that libpq and psql get right: it connects
-# an unnamed user as `anonymous`, and it looks for the default port's
+# sqlx-cli gets two things wrong about the documented
+# `postgres:///db?port=N` form that libpq and psql get right: it takes a
+# set but empty PGUSER as the name, and it looks for the default port's
 # socket rather than the URL's, so with nothing on 5432 it falls back to
 # TCP. Our own binaries compensate in code (`with_connection_defaults`);
 # the external CLI cannot, so fill both in here.
@@ -54,32 +54,40 @@ sqlx_url() {
         esac
     fi
 
-    # The socket directory, when the URL names no host and neither
-    # PGHOSTADDR nor PGHOST, which sqlx reads first, is set: the first of
+    # The host, when the URL names none. An address given alone is the
+    # host, or sqlx would take a local socket over it. Otherwise the socket
+    # directory, unless PGHOST, which sqlx reads first, is set: the first of
     # sqlx's own directories holding the socket of the port the URL names.
     # A `port` parameter overrides the authority's.
     local hostport="${authority##*@}" host authority_port="" port="" dir
+    local address="${PGHOSTADDR:-}" separator='?'
+    case "$url" in *\?*) separator='&' ;; esac
     host="${hostport%%:*}"
     case "$hostport" in *:*) authority_port="${hostport#*:}" ;; esac
     [ -n "$host" ] && { printf '%s' "$url"; return; }
-    [ -n "${PGHOSTADDR:-}${PGHOST:-}" ] && { printf '%s' "$url"; return; }
     local IFS='&'
     for param in $query; do
         case "$param" in
-            host|host=*|hostaddr|hostaddr=*) unset IFS; printf '%s' "$url"; return ;;
+            host|host=*) unset IFS; printf '%s' "$url"; return ;;
+            hostaddr=*) address="${param#hostaddr=}" ;;
             port=*) port="${param#port=}" ;;
         esac
     done
     unset IFS
+    if [ -n "$address" ]; then
+        # A socket directory in PGHOST would win over the address too.
+        case "${PGHOST:-}" in ''|/*) ;; *) printf '%s' "$url"; return ;; esac
+        case "$address" in *:*) address="[$address]" ;; esac
+        printf '%s%shost=%s' "$url" "$separator" "$address"
+        return
+    fi
+    [ -n "${PGHOST:-}" ] && { printf '%s' "$url"; return; }
     [ -z "$port" ] && port="$authority_port"
     [ -z "$port" ] && port="${PGPORT:-}"
     [ -z "$port" ] && port=5432
     for dir in /var/run/postgresql /private/tmp /tmp; do
         if [ -e "$dir/.s.PGSQL.$port" ]; then
-            case "$url" in
-                *\?*) printf '%s&host=%s' "$url" "$dir" ;;
-                *)    printf '%s?host=%s' "$url" "$dir" ;;
-            esac
+            printf '%s%shost=%s' "$url" "$separator" "$dir"
             return
         fi
     done

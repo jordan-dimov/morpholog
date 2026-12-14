@@ -12,7 +12,7 @@ the source.
 - **PostgreSQL 18+**, system-wide on Ubuntu or equivalent. PG-only; portability is not a goal. The adapter uses SSI, JSONB, and generated columns.
 - **`cargo-audit`** for the dependency-vulnerability check: `cargo install cargo-audit`.
 - **A pinned nightly and `cargo-public-api`** for the public-API check, which precommit never skips. The exact pins live in [`scripts/public_api.sh`](scripts/public_api.sh), and the script prints both install commands if either is missing. Nightly is used only to render rustdoc JSON; the compiler contract stays stable and the declared floor.
-- **`sqlx-cli`** (only when adding or changing a SQL query): the adapter's queries are compile-time-checked against the schema via a committed offline cache, and regenerating it uses the version-matched CLI: `cargo install sqlx-cli --version 0.9.0 --no-default-features --features postgres,rustls`. A normal build needs neither the CLI nor a database (see below).
+- **`sqlx-cli`** (only when adding or changing a SQL query): the adapter's queries are compile-time-checked against the schema via a committed offline cache, and regenerating it uses the version-matched CLI: `cargo install sqlx-cli --version 0.9.1 --no-default-features --features postgres,rustls`. A normal build needs neither the CLI nor a database (see below).
 - **Python 3** (optional): the precommit script runs the generated-client template tests, and (with `DATABASE_URL`) the worked embedder end to end; both are skipped with a note when `python3` is absent. CI pins the generated client's declared floor; any local Python 3 is a smoke test.
 
 No Docker. No additional system dependencies.

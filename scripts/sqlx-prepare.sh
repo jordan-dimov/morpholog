@@ -29,7 +29,7 @@ SQLX_URL="$(sqlx_url "$DATABASE_URL")"
 
 if ! cargo sqlx --version >/dev/null 2>&1; then
     echo 'sqlx-cli not installed. Install the version-matched CLI:' >&2
-    echo '  cargo install sqlx-cli --version 0.9.0 --no-default-features --features postgres,rustls' >&2
+    echo '  cargo install sqlx-cli --version 0.9.1 --no-default-features --features postgres,rustls' >&2
     exit 1
 fi
 

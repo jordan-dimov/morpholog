@@ -222,8 +222,8 @@ pub(crate) async fn connect(url: &str) -> anyhow::Result<PgPool> {
 }
 
 pub(crate) async fn connect_unchecked(url: &str) -> anyhow::Result<PgPool> {
-    // `postgres:///mydb` means "the OS user" to every other Postgres
-    // tool; sqlx 0.9 alone reads it as `anonymous`.
+    // `postgres:///mydb?port=N` means "that port's socket, as me" to every
+    // other Postgres tool; sqlx alone looks for the default port's socket.
     let defaulted = morpholog_postgres::with_connection_defaults(url);
     PgPool::connect(&defaulted)
         .await
