@@ -189,6 +189,53 @@ fn rows_about_one_slot_are_judged_on_the_record_as_the_act_began() {
     assert_eq!(state.claims_for("SlotPrice").count(), 4);
 }
 
+/// Two rows that take from one item each work from what it held when the
+/// act began. The two remainders are equal, so they are one claim and
+/// nothing is refused: 15 becomes 19. Separate acts leave 15. The guide
+/// warns of this.
+#[test]
+fn equal_figures_from_two_rows_are_one_claim_and_the_first_change_is_lost() {
+    let programme = parse_program(
+        "program stock
+predicate Item(item: Subject, quantity: Decimal)
+    unique by (item)
+transformation receive(item, quantity):
+    admit Item(item, quantity)
+transformation split(rows: Collection(item: Subject, taken: Decimal)):
+    for (item, taken) in rows:
+        bind Item(item, held)
+        let left = held - taken
+        retract Item(item, held)
+        admit Item(item, left)
+        admit Item(new Subject(), taken)
+",
+    )
+    .unwrap();
+    let ex = Example::new(&programme);
+    let [receive, split] = &programme.transformations[..] else {
+        panic!("two transformations");
+    };
+    let taken = |n: i64| coll(vec![subj("crate"), dec(n)]);
+    let held = || ex.must_accept(receive, vec![subj("crate"), dec(15)], State::default());
+
+    let together = ex.must_accept(split, vec![coll(vec![taken(4), taken(4)])], held());
+    assert!(has_claim(&together, "Item", &[subj("crate"), dec(11)]));
+    assert_eq!(together.claims_for("Item").count(), 3);
+
+    let apart = (0..2).fold(held(), |state, _| {
+        ex.must_accept(split, vec![coll(vec![taken(4)])], state)
+    });
+    assert!(has_claim(&apart, "Item", &[subj("crate"), dec(7)]));
+    assert_eq!(apart.claims_for("Item").count(), 3);
+
+    let Ok(Outcome::Rejected { reason }) =
+        ex.propose(split, vec![coll(vec![taken(4), taken(5)])], &held())
+    else {
+        panic!("two different remainders must be refused");
+    };
+    refused_by(&reason, "item_unique_by_item");
+}
+
 /// Every order of the same rows ends in the same claims and intents, and
 /// the statements keep the order the rows were sent in.
 #[test]
