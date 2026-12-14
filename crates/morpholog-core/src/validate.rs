@@ -11,9 +11,11 @@
 use crate::analysis::ParamKind;
 use crate::eval::EvalError;
 use crate::ir::{
-    Arity, DefinitionName, PredicateArgKind, Program, Prop, Stmt, SumSeed, ValueExpr, Var,
+    Arity, DefinitionName, PredicateArgKind, Program, Prop, Stmt, SumSeed, Transformation,
+    ValueExpr, Var,
 };
-use crate::state::{ClaimInstance, State};
+use crate::propose::Transition;
+use crate::state::{ClaimInstance, EvalValue, State};
 use std::collections::{BTreeMap, HashMap};
 
 /// The input contracts validation established: per transformation,
@@ -76,10 +78,42 @@ impl<'a> ValidatedProgram<'a> {
         predicate: &str,
         state: &State,
     ) -> Result<Option<Vec<ClaimInstance>>, EvalError> {
+        self.enumerate_derived_where(predicate, state, &[])
+    }
+
+    /// The rows of [`ValidatedProgram::enumerate_derived`] whose argument
+    /// at each position in `filters` equals the value beside it. A filter
+    /// on a key computes that key's figures alone, so a figure that fails
+    /// under another key is not met. Where
+    /// [`ValidatedProgram::derived_read`] gives a read, the other keys are
+    /// not matched either; where it gives none they are, and one that
+    /// fails there fails the read.
+    pub fn enumerate_derived_where(
+        &self,
+        predicate: &str,
+        state: &State,
+        filters: &[(usize, EvalValue)],
+    ) -> Result<Option<Vec<ClaimInstance>>, EvalError> {
         let Some(derived) = self.program.derived_claim(predicate) else {
             return Ok(None);
         };
-        crate::derive::enumerate_derived(derived, state, &self.program.definitions).map(Some)
+        crate::derive::enumerate_derived(derived, state, &self.program.definitions, filters)
+            .map(Some)
+    }
+
+    /// For an adapter: an act whose body reads every claim that
+    /// [`ValidatedProgram::enumerate_derived_where`] reads under the same
+    /// `filters`, with the transition that proposes it, so a load keyed
+    /// for the one serves the other. It is never proposed. `None` when the
+    /// read is not keyed: no filter is on a key, or it cannot be shown
+    /// that the other keys leave this one's rows alone.
+    pub fn derived_read(
+        &self,
+        predicate: &str,
+        filters: &[(usize, EvalValue)],
+    ) -> Option<(Transformation, Transition)> {
+        let derived = self.program.derived_claim(predicate)?;
+        crate::derive::keyed_read(derived, &self.program.definitions, filters)
     }
 }
 

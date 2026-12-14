@@ -1454,6 +1454,7 @@ async fn list_derived_trial_balance_over_pg_ledger_state() {
         &pool,
         &morpholog_test_support::validated(&double_entry_ledger::program()),
         double_entry_ledger::trial_balance_row().predicate.as_str(),
+        &[],
     )
     .await
     .expect("list_derived should not error")
@@ -1497,6 +1498,7 @@ async fn list_derived_on_empty_state_returns_no_rows() {
         &pool,
         &morpholog_test_support::validated(&double_entry_ledger::program()),
         double_entry_ledger::trial_balance_row().predicate.as_str(),
+        &[],
     )
     .await
     .expect("list_derived against an empty state should not error")
@@ -1563,6 +1565,7 @@ async fn list_derived_ignores_claims_outside_its_predicate_footprint() {
         &pool,
         &morpholog_test_support::validated(&double_entry_ledger::program()),
         double_entry_ledger::trial_balance_row().predicate.as_str(),
+        &[],
     )
     .await
     .expect("list_derived under noise should not error")
@@ -2249,6 +2252,7 @@ async fn insurance_claim_settlement_full_chain_through_pg() {
         insurance_claim_settlement::policy_limit_usage()
             .predicate
             .as_str(),
+        &[],
     )
     .await
     .unwrap()

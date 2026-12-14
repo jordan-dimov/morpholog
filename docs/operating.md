@@ -77,9 +77,9 @@ The binary moves, the programmes do not. The full account is
    | step 12, the views | Each live view still reads. |
    | step 8, `audit verify` | The record still agrees with itself, and the history before the upgrade is unchanged. |
 
-   A derived claim that errors errs whole: `inspect derived` returns no
-   rows, only the error, because the kernel computes the claim as one
-   answer. Its live view reports the same failure row by row, in
+   A derived claim that errors errs whole: `inspect derived` without
+   `--where` returns no rows, only the error, because the kernel computes
+   the claim as one answer. Its live view reports the same failure row by row, in
    `_morpholog_error`, beside the rows that compute.
 10. `morpholog provision indexes --check a.morph b.morph --database-url "$DATABASE_URL"`,
    then without `--check` if it exits non-zero. A new binary can need

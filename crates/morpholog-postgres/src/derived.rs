@@ -2,10 +2,13 @@ use crate::as_of::reconstruct_state_at_for_predicates;
 use crate::audit::latest_audit_position;
 use crate::claims::{decode_claim_rows, list_claims_for_predicates};
 use crate::error::{PgError, classify, classify_checked_query};
+use crate::propose::{Reads, compute_load_scope, load_state_as_asserted};
 use crate::txn::{TxIsolation, begin_isolated_tx};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use morpholog_core::{ClaimInstance, State, ValidatedProgram, predicates_referenced_by_derived};
+use morpholog_core::{
+    ClaimInstance, EvalValue, State, ValidatedProgram, predicates_referenced_by_derived,
+};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -17,6 +20,8 @@ use uuid::Uuid;
 /// the derived claim over them. `Ok(None)` when nothing derives
 /// `predicate`. Returns one [`ClaimInstance`] per
 /// distinct key binding, with each computed value appended to the keys.
+/// `filters` keeps some of them, as
+/// [`ValidatedProgram::enumerate_derived_where`] does.
 ///
 /// Read-only, and recomputed from scratch on every call.
 ///
@@ -36,13 +41,23 @@ pub async fn list_derived(
     pool: &PgPool,
     program: &ValidatedProgram<'_>,
     predicate: &str,
+    filters: &[(usize, EvalValue)],
 ) -> Result<Option<Vec<ClaimInstance>>, PgError> {
     let Some(footprint) = derived_footprint(program, predicate) else {
         return Ok(None);
     };
-    let claims = list_claims_for_predicates(pool, &footprint).await?;
-    let state = State::from_claims(claims);
-    Ok(program.enumerate_derived(predicate, &state)?)
+    let state = match program.derived_read(predicate, filters) {
+        None => State::from_claims(list_claims_for_predicates(pool, &footprint).await?),
+        Some((act, transition)) => {
+            let definitions = &program.as_program().definitions;
+            let scope = compute_load_scope(&act, Some(&transition), &[], definitions, Reads::Body);
+            let mut tx = pool.begin().await.map_err(classify)?;
+            let state = load_state_as_asserted(&mut tx, &scope).await?;
+            tx.commit().await.map_err(classify)?;
+            state
+        }
+    };
+    Ok(program.enumerate_derived_where(predicate, &state, filters)?)
 }
 
 /// The predicates the derived claim computing `predicate` reads, or
@@ -232,6 +247,7 @@ pub async fn list_derived_at(
     program: &ValidatedProgram<'_>,
     predicate: &str,
     transition_id: Uuid,
+    filters: &[(usize, EvalValue)],
 ) -> Result<Option<Vec<ClaimInstance>>, PgError> {
     let Some(footprint) = derived_footprint(program, predicate) else {
         // The coordinate is checked whatever the name, so an unknown id is
@@ -240,5 +256,5 @@ pub async fn list_derived_at(
         return Ok(None);
     };
     let state = reconstruct_state_at_for_predicates(pool, transition_id, &footprint).await?;
-    Ok(program.enumerate_derived(predicate, &state)?)
+    Ok(program.enumerate_derived_where(predicate, &state, filters)?)
 }

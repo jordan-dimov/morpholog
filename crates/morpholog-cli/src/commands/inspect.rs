@@ -3,7 +3,7 @@
 //! enumerations, declared predicate vocabulary).
 
 use anyhow::{Context, anyhow, bail};
-use morpholog_core::ClaimInstance;
+use morpholog_core::{ClaimInstance, EvalValue};
 use morpholog_postgres::{
     ClaimRead, PgPool, begin_audit_tail, list_derived, list_derived_at, list_outbox_rows,
     list_rejection_rows, read_claims, read_claims_at, read_claims_at_for_predicates,
@@ -101,9 +101,7 @@ pub(crate) fn decode_claim_reads_named(
         .collect())
 }
 
-/// The derived read, shared by `inspect derived` and the session. It
-/// filters here rather than in SQL, because derived rows are computed,
-/// not stored.
+/// The derived read, shared by `inspect derived` and the session.
 pub(crate) async fn derived_rows(
     pool: &PgPool,
     program: morpholog_core::ValidatedProgram<'_>,
@@ -111,22 +109,19 @@ pub(crate) async fn derived_rows(
     as_of: Option<Uuid>,
     filters: &[FieldFilter],
 ) -> anyhow::Result<Vec<ClaimInstance>> {
-    let rows = match as_of {
-        Some(tid) => list_derived_at(pool, &program, predicate, tid)
+    let filters: Vec<(usize, EvalValue)> = filters
+        .iter()
+        .map(|f| (f.position, f.value.clone()))
+        .collect();
+    match as_of {
+        Some(tid) => list_derived_at(pool, &program, predicate, tid, &filters)
             .await
             .context("list_derived_at failed")?,
-        None => list_derived(pool, &program, predicate)
+        None => list_derived(pool, &program, predicate, &filters)
             .await
             .context("list_derived failed")?,
     }
-    .ok_or_else(|| anyhow!("derived claim `{predicate}` is not declared in the programme"))?;
-    Ok(if filters.is_empty() {
-        rows
-    } else {
-        rows.into_iter()
-            .filter(|r| crate::commands::filter::matches(&r.args, filters))
-            .collect()
-    })
+    .ok_or_else(|| anyhow!("derived claim `{predicate}` is not declared in the programme"))
 }
 
 /// Dispatch every `inspect` variant.

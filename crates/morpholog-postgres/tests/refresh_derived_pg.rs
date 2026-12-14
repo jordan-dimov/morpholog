@@ -118,6 +118,7 @@ async fn assert_cache_matches_kernel(pool: &PgPool, p: &Program, name: &str) {
         pool,
         &morpholog_test_support::validated(p),
         derived(p, name).predicate.as_str(),
+        &[],
     )
     .await
     .expect("list_derived")

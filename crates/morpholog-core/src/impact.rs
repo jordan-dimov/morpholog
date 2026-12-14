@@ -665,6 +665,40 @@ fn antecedent_scope_read(
     scope_read(antecedent, frame, &mut bound, table, seen)
 }
 
+/// Whether fixing `names` before `matched` is matched gives the matches
+/// it has anyway with those values: the condition under which a rule's
+/// case is seeded before its antecedent, asked of any proposition. `false`
+/// where the plan cannot show it.
+pub(crate) fn may_fix(matched: &Prop, names: &[&Var], definitions: &[Definition]) -> bool {
+    let frame: Frame = names
+        .iter()
+        .map(|v| ((*v).clone(), Traced::Case((*v).clone())))
+        .collect();
+    let table = DefinitionTable::new(definitions);
+    let mut plan = ImpactPlan {
+        occurrences: Vec::new(),
+        widening: None,
+        footprint: None,
+    };
+    follow(
+        Body::Prop(matched),
+        &frame,
+        table,
+        &mut BTreeSet::new(),
+        &mut plan,
+        &every_node(matched),
+    );
+    plan.widening.is_none()
+        && scope_read(
+            matched,
+            &frame,
+            &mut BTreeSet::new(),
+            Some(table),
+            &mut BTreeSet::new(),
+        )
+        .is_none()
+}
+
 /// Walk one conjunction in evaluation order, binding what its claim
 /// patterns and followed calls bind, and asking of every closed scope
 /// whether the case names it reads were bound before it.

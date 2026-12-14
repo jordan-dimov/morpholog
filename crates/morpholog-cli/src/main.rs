@@ -1577,9 +1577,11 @@ pub(crate) struct InspectDerivedArgs {
     /// FILE. Same equality-only, conjunctive contract as `inspect claims
     /// --where`, and the same hard error for an undeclared field.
     ///
-    /// Unlike the claims filter, this one runs after enumeration: a
-    /// derived view is computed from claims, so the work happens either
-    /// way and this narrows the answer rather than the effort.
+    /// A filter on a key computes that key's rows alone, from the claims
+    /// they rest on, so a row that fails under another key does not fail
+    /// this read. A decimal key, `--as-of`, and a claim whose keys cannot
+    /// be told apart beforehand load everything, as a filter on a figure
+    /// does.
     #[arg(long = "where", value_name = "FIELD=VALUE")]
     pub(crate) filter: Vec<String>,
 }

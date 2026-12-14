@@ -4103,7 +4103,9 @@ impl core::panic::unwind_safe::UnwindSafe for morpholog_core::rehearse::Unreplay
 pub struct morpholog_core::ValidatedProgram<'a>
 impl<'a> morpholog_core::ValidatedProgram<'a>
 pub fn morpholog_core::ValidatedProgram<'a>::as_program(&self) -> &'a morpholog_core::Program
+pub fn morpholog_core::ValidatedProgram<'a>::derived_read(&self, &str, &[(usize, morpholog_core::EvalValue)]) -> core::option::Option<(morpholog_core::Transformation, morpholog_core::Transition)>
 pub fn morpholog_core::ValidatedProgram<'a>::enumerate_derived(&self, &str, &morpholog_core::State) -> core::result::Result<core::option::Option<alloc::vec::Vec<morpholog_core::ClaimInstance>>, morpholog_core::EvalError>
+pub fn morpholog_core::ValidatedProgram<'a>::enumerate_derived_where(&self, &str, &morpholog_core::State, &[(usize, morpholog_core::EvalValue)]) -> core::result::Result<core::option::Option<alloc::vec::Vec<morpholog_core::ClaimInstance>>, morpholog_core::EvalError>
 pub fn morpholog_core::ValidatedProgram<'a>::eval_invariant(&self, &str, &morpholog_core::State, core::option::Option<&morpholog_core::State>) -> core::result::Result<core::option::Option<bool>, morpholog_core::EvalError>
 impl<'a> core::clone::Clone for morpholog_core::ValidatedProgram<'a>
 pub fn morpholog_core::ValidatedProgram<'a>::clone(&self) -> morpholog_core::ValidatedProgram<'a>

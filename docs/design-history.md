@@ -1837,3 +1837,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #1025. A `NaN`, `1e3` or null written straight into the claims table gave a live view a total of NaN, 1000 or 0, and no error. No act can store one, but a view is read by people who did not see the edit.
 
 **Landed:** a live view reads a stored number by the base view's test, so every sum, comparison, extremum, calculation and shown field that meets such a text names its failure. Arithmetic copies its operands' text, and a longer read made calculations that compile today too large, so there the numbers are tested once, around the whole value. The compiled checks of invariants read as before and leave the edit to `audit verify`.
+
+### A read of one key computes one key
+
+**Forced by:** #985. `inspect derived --where` worked out every row and kept one, so an application showing one order paid for the whole record, or kept its own copy of the figure.
+
+**Landed:** the read is planned as an act whose parameter is the key: the planner and loader that serve a proposal's body fetch what the row rests on, and the kernel matches with the key fixed. The test that lets an invariant's case be seeded decides when that is sound, and where it cannot show it every key is matched as before, though only the asked one's figures are computed. One order's total among 5,000 went from 237 milliseconds to 20. A decimal key is compared after the match, because a row shows a fixed key as the caller spelt it. A failure under another key no longer fails the read; a live view already answered so.
