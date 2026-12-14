@@ -680,7 +680,7 @@ async fn switching_one_view_s_source_recreates_it() {
             "rolled back"
         );
 
-        apply(&pool, "DROP VIEW morpholog_views.account_total")
+        apply(&pool, "DROP VIEW morpholog_views.account_total CASCADE")
             .await
             .unwrap();
         apply(&pool, to)

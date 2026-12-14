@@ -270,7 +270,15 @@ fn live_value(
     if *kind == PredicateArgKind::Decimal {
         return decimal_value(expr, env, ctx, laterals);
     }
-    let refused = || CompileReason::ArgumentKind { kind: kind.clone() };
+    let refused = || {
+        if matches!(expr, ValueExpr::ValueOf { .. }) {
+            CompileReason::Construct {
+                construct: "value lookup",
+            }
+        } else {
+            CompileReason::ValueKind { kind: kind.clone() }
+        }
+    };
     if *kind != PredicateArgKind::Subject && *kind != PredicateArgKind::Bool {
         return Err(refused());
     }
@@ -381,7 +389,7 @@ fn extremum_value(
                 });
             };
             if col.kind != PredicateArgKind::Decimal {
-                return Err(CompileReason::ArgumentKind {
+                return Err(CompileReason::ValueKind {
                     kind: col.kind.clone(),
                 });
             }

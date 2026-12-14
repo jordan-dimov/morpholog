@@ -274,24 +274,25 @@ COMMENT ON COLUMN "morpholog_views"."terms_timeline"."quantity" IS 'Morpholog ki
 
 -- Model catalogue: the programme, its model hash, and the views generated.
 CREATE OR REPLACE VIEW "morpholog_views"."_morpholog_catalog" AS
-SELECT * FROM ( VALUES
-    ('trade_lifecycle'::text, 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5'::text, 'TradeCaptured'::text, 'trade_captured'::text, 'base'::text),
-    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'TradeTerms', 'trade_terms', 'base'),
-    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'TradeTermsSupersedes', 'trade_terms_supersedes', 'base'),
-    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'CapturedPrice', 'captured_price', 'base'),
-    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'MayConfirm', 'may_confirm', 'base'),
-    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'TradeConfirmed', 'trade_confirmed', 'base'),
-    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'OfficialPrice', 'official_price', 'base'),
-    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'CurrentOfficialPrice', 'current_official_price', 'base'),
-    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'OfficialPriceSupersedes', 'official_price_supersedes', 'base'),
-    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'TradeSettled', 'trade_settled', 'base'),
-    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'PositionLimit', 'position_limit', 'base'),
-    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'SettledUnderTerms', 'settled_under_terms', 'base'),
-    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'TermsTimeline', 'terms_timeline', 'derived')
-) AS generated(programme_name, model_hash, predicate_name, view_name, kind);
+SELECT programme_name, model_hash, predicate_name, view_name, kind FROM ( VALUES
+    ('trade_lifecycle'::text, 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5'::text, 'TradeCaptured'::text, 'trade_captured'::text, 'base'::text, '"morpholog_views"."trade_captured"'::regclass),
+    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'TradeTerms', 'trade_terms', 'base', '"morpholog_views"."trade_terms"'::regclass),
+    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'TradeTermsSupersedes', 'trade_terms_supersedes', 'base', '"morpholog_views"."trade_terms_supersedes"'::regclass),
+    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'CapturedPrice', 'captured_price', 'base', '"morpholog_views"."captured_price"'::regclass),
+    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'MayConfirm', 'may_confirm', 'base', '"morpholog_views"."may_confirm"'::regclass),
+    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'TradeConfirmed', 'trade_confirmed', 'base', '"morpholog_views"."trade_confirmed"'::regclass),
+    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'OfficialPrice', 'official_price', 'base', '"morpholog_views"."official_price"'::regclass),
+    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'CurrentOfficialPrice', 'current_official_price', 'base', '"morpholog_views"."current_official_price"'::regclass),
+    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'OfficialPriceSupersedes', 'official_price_supersedes', 'base', '"morpholog_views"."official_price_supersedes"'::regclass),
+    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'TradeSettled', 'trade_settled', 'base', '"morpholog_views"."trade_settled"'::regclass),
+    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'PositionLimit', 'position_limit', 'base', '"morpholog_views"."position_limit"'::regclass),
+    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'SettledUnderTerms', 'settled_under_terms', 'base', '"morpholog_views"."settled_under_terms"'::regclass),
+    ('trade_lifecycle', 'sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5', 'TermsTimeline', 'terms_timeline', 'derived', '"morpholog_views"."terms_timeline"'::regclass)
+) AS generated(programme_name, model_hash, predicate_name, view_name, kind, relation);
 COMMENT ON VIEW "morpholog_views"."_morpholog_catalog" IS 'Generated by Morpholog; the model catalogue for this view surface';
 
 -- Seal: each view's definition as PostgreSQL stores it, hashed.
+SET LOCAL search_path = pg_catalog;
 CREATE TABLE IF NOT EXISTS "morpholog_views"."_morpholog_view_defs" (view_name text PRIMARY KEY, definition_sha256 text NOT NULL);
 TRUNCATE "morpholog_views"."_morpholog_view_defs";
 INSERT INTO "morpholog_views"."_morpholog_view_defs" (view_name, definition_sha256)

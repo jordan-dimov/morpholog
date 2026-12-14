@@ -199,6 +199,8 @@ pub morpholog_postgres::CompileReason::SumShape
 pub morpholog_postgres::CompileReason::SumShape::detail: &'static str
 pub morpholog_postgres::CompileReason::UnvalidatedShape
 pub morpholog_postgres::CompileReason::UnvalidatedShape::detail: alloc::string::String
+pub morpholog_postgres::CompileReason::ValueKind
+pub morpholog_postgres::CompileReason::ValueKind::kind: morpholog_core::ir::PredicateArgKind
 impl core::clone::Clone for morpholog_postgres::CompileReason
 pub fn morpholog_postgres::CompileReason::clone(&self) -> morpholog_postgres::CompileReason
 impl core::cmp::Eq for morpholog_postgres::CompileReason

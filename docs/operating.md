@@ -97,10 +97,13 @@ The binary moves, the programmes do not. The full account is
     version 9; read it with the client generated then.
 12. Regenerate every generated view surface,
     `morpholog generate views a.morph --derived live --schema <schema> > views.sql`,
-    diff it against the one applied, and apply it when it differs. A view
-    computes in SQL as the binary that generated it did. When the
-    semantics version moved, a view generated before may disagree with
-    `inspect derived`; one the release retires fails naming this step.
+    diff it against the one applied, and apply it when it differs.
+    Generate it from the programme you trust, never from the views in the
+    database: the seal records whatever is applied, so it would vouch for
+    a view someone had altered. A view computes in SQL as the binary that
+    generated it did. When the semantics version moved, a view generated
+    before may disagree with `inspect derived`; one the release retires
+    fails naming this step.
     A `cache` view reads what `refresh derived` last computed, so run the
     refresh on the new binary too. A derived claim that now errs fails
     the refresh, and the rows the old binary computed stay in place until

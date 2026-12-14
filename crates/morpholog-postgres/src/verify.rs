@@ -21,7 +21,7 @@ use morpholog_core::{
     ValidatedProgram,
 };
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{Connection, PgPool};
 use std::collections::HashMap;
 use uuid::Uuid;
 /// The outcome of replaying the audit log against the claims table.
@@ -246,6 +246,17 @@ pub enum ViewsVerification {
 /// (`_morpholog_view_defs`), and the live views: a view missing from
 /// any leg is named, so deleting a seal row hides nothing.
 pub async fn verify_views(pool: &PgPool, schema: &str) -> Result<ViewsVerification, PgError> {
+    let mut tx = pool.begin().await.map_err(classify)?;
+    // A definition's text depends on the search path it is read under, so
+    // it is read under the one it was sealed under.
+    // Audited for AssertSqlSafe: only a crate constant is interpolated.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "SET LOCAL search_path = {}",
+        crate::sql_views::SEAL_SEARCH_PATH
+    )))
+    .execute(&mut *tx)
+    .await
+    .map_err(classify)?;
     let sealed_exists = sqlx::query_scalar!(
         r#"SELECT EXISTS (
              SELECT 1 FROM pg_catalog.pg_class c
@@ -255,7 +266,7 @@ pub async fn verify_views(pool: &PgPool, schema: &str) -> Result<ViewsVerificati
         schema,
         crate::sql_views::VIEW_DEFS_TABLE,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(classify_checked_query)?;
     if !sealed_exists {
@@ -273,7 +284,7 @@ pub async fn verify_views(pool: &PgPool, schema: &str) -> Result<ViewsVerificati
     // constant are interpolated, both through `quote_ident`.
     let sealed: HashMap<String, String> =
         sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sealed_sql))
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await
             .map_err(classify)?
             .into_iter()
@@ -281,7 +292,7 @@ pub async fn verify_views(pool: &PgPool, schema: &str) -> Result<ViewsVerificati
 
     let mut missing: Vec<String> = Vec::new();
     let mut intended: Vec<String>;
-    let catalog_live = live_view_hash(pool, schema, crate::sql_views::CATALOG_VIEW).await?;
+    let catalog_live = live_view_hash(&mut tx, schema, crate::sql_views::CATALOG_VIEW).await?;
     if catalog_live.is_some() {
         let catalog_sql = format!(
             "SELECT DISTINCT view_name FROM {}.{}",
@@ -289,10 +300,13 @@ pub async fn verify_views(pool: &PgPool, schema: &str) -> Result<ViewsVerificati
             crate::sql_quote::quote_ident(crate::sql_views::CATALOG_VIEW),
         );
         // Audited: same shape as the sealed-table read above.
-        intended = match sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(catalog_sql))
-            .fetch_all(pool)
-            .await
-        {
+        // In a savepoint: a read that fails here leaves the rest to be read.
+        let mut inner = tx.begin().await.map_err(classify)?;
+        let names = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(catalog_sql))
+            .fetch_all(&mut *inner)
+            .await;
+        inner.rollback().await.map_err(classify)?;
+        intended = match names {
             Ok(names) => names,
             // A catalogue without a readable `view_name` column is
             // tampering, not an operational failure: fall back to the
@@ -319,7 +333,10 @@ pub async fn verify_views(pool: &PgPool, schema: &str) -> Result<ViewsVerificati
     let mut mismatched: Vec<String> = Vec::new();
     let mut views_checked: u64 = 0;
     for name in &intended {
-        match (sealed.get(name), live_view_hash(pool, schema, name).await?) {
+        match (
+            sealed.get(name),
+            live_view_hash(&mut tx, schema, name).await?,
+        ) {
             (Some(sealed_hash), Some(live_hash)) if *sealed_hash == live_hash => {
                 views_checked += 1;
             }
@@ -363,7 +380,7 @@ pub struct VerifyProgress {
 /// `sha256(pg_get_viewdef(oid, true))`. `None` when no view of that name
 /// exists in the schema.
 async fn live_view_hash(
-    pool: &PgPool,
+    conn: &mut sqlx::PgConnection,
     schema: &str,
     view: &str,
 ) -> Result<Option<String>, PgError> {
@@ -375,7 +392,7 @@ async fn live_view_hash(
         schema,
         view,
     )
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await
     .map_err(classify_checked_query)
 }

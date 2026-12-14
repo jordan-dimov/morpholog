@@ -1011,7 +1011,7 @@ async fn switching_a_deployed_surface_to_live_needs_the_derived_views_dropped() 
     );
     for view in live.surface.views.iter().filter(|v| v.kind == "derived") {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "DROP VIEW {schema}.{}",
+            "DROP VIEW {schema}.{} CASCADE",
             quote_ident(&view.view)
         )))
         .execute(&pool)

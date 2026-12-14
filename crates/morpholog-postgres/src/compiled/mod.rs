@@ -95,6 +95,8 @@ pub enum CompileReason {
     /// An ordered comparison over a position whose declared kind the SQL
     /// cannot order by at compile time (`Any`, a collection).
     ArgumentKind { kind: PredicateArgKind },
+    /// A live view's value of a kind the renderer does not compute.
+    ValueKind { kind: PredicateArgKind },
     /// A literal kind the fragment cannot render as a SQL constant.
     Literal { kind: &'static str },
     /// A `sum` outside the compiled shape (target must be a bound decimal
@@ -129,6 +131,9 @@ impl std::fmt::Display for CompileReason {
                 f,
                 "ordering over kind {kind} is outside the compiled fragment"
             ),
+            CompileReason::ValueKind { kind } => {
+                write!(f, "a live view cannot compute a value of kind {kind}")
+            }
             CompileReason::Literal { kind } => {
                 write!(f, "{kind} literals are outside the compiled fragment")
             }
