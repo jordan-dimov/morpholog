@@ -922,7 +922,11 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
     // The database as v0.0.22 left it, with claims, an audit record and
     // an expression index a programme provisioned.
     morpholog_postgres::initialise_schema(&pool).await.unwrap();
-    before_the_claim_key(&pool).await;
+    // The key is a digest again; `claim_key_v1` stays, since this binary
+    // writes the rows.
+    morpholog_postgres::testing::key_claims_by_text(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("fixtures/functions_v0.0.22.sql"))
         .execute(&pool)
         .await

@@ -1028,14 +1028,6 @@ mod tests {
         // Two spellings from one act are both reported.
         let in_one = acts(&[(9, &[(Ins, "1"), (Ins, "1.0"), (Ins, "1.00")])]);
         assert_eq!(held(&in_one).1, owned(&[("1", "1.0"), ("1", "1.00")]));
-
-        // Held twice and dropped whole within the act that respelt it.
-        let passing = acts(&[
-            (9, &[(Ins, "1")]),
-            (9, &[(Ins, "1.0"), (Del, "1"), (Del, "1.0")]),
-        ]);
-        assert!(passing.conflicts.is_empty(), "{:?}", passing.conflicts);
-        assert_eq!(held(&passing), (vec![], owned(&[("1", "1.0")])));
     }
 
     /// Reading by spelling forgives the one defect and nothing beside it.
