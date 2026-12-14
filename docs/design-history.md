@@ -1819,3 +1819,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #1009 and the plan to remove the derived cache. A stock application's "in stock less allocated, never below zero" and all four figures of a contest platform were refused live: a sum whose condition compares, or an `if`, inside arithmetic.
 
 **Landed:** in a live view, arithmetic over a sum whose body raises, or over an `if` whose test raises, has no amount, as it already had none where a sum met a value of another kind. The row names `value`. Whether either raises is computed once for the key, since arithmetic repeats its operands' text. An `if` reads its test only for whether it holds, so a condition that is an `or` may be the test. The compiled checks of invariants are unchanged: there the kernel decides what raises, and is given no account of a body.
+
+### Comparing dates without a regular expression
+
+**Forced by:** #1021, found while measuring #1015. A live view over an order's latest terms spent most of its time in `date_ordinal`, which checked every date with regular expressions, on both sides of every comparison.
+
+**Landed:** migration 039 gives the function a quick path for a date in a four-digit year on a day every month has; every other text takes the path it took. v0.0.23's function is kept in a test, which holds the two to the same number or the same error. One read for a figure and its error test, which #1015 proposed, was built first and measured slower, so it is not here.
