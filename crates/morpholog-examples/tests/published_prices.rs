@@ -2,11 +2,6 @@
 //! one act. What a row must look like, what a refusal says about it, and
 //! what does and does not depend on the rows' order.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "helper functions here fail fast on a broken fixture, and clippy exempts only `#[test]` functions"
-)]
-
 mod common;
 
 use std::collections::BTreeSet;
