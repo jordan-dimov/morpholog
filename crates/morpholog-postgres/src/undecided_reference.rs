@@ -106,8 +106,48 @@ predicate EverDue(trade: Subject, versions: Decimal)
 predicate AllBy(trade: Subject)
 predicate NoneDue(trade: Subject)
 predicate DueAndLast(trade: Subject)
+predicate GroundThenLatest(trade: Subject, version: Subject)
+predicate SomeThenLatest(trade: Subject, version: Subject)
+predicate NotThenLatest(trade: Subject, version: Subject)
+predicate ExistsThenLatest(trade: Subject, version: Subject)
+predicate LatestThenOpen(trade: Subject, version: Subject)
+predicate LatestOfAny(trade: Subject)
+predicate PairedWithItself(trade: Subject)
+predicate LatestCalled(trade: Subject, version: Subject)
+predicate InForceCalled(trade: Subject, version: Subject)
+predicate OpenThenDueCalled(trade: Subject)
 define due(trade):
     Valued(trade, d) and d {not_after} {cut}
+define latest(trade, version):
+    Terms(trade, version, d) and not (exists later: Terms(trade, _, later) and later {after} d)
+define in_force(trade, version):
+    Valued(trade, day) and terms_in_force_on(trade, day, version)
+define open_then_due(trade):
+    Valued(trade, d) and not Closed(trade) and d {not_after} {cut}
+define open_then_due_again(trade):
+    open_then_due(trade)
+define due_beside_closed(due, closed):
+    Valued(due, d) and Closed(closed) and d {not_after} {cut}
+derived GroundThenLatest(trade, version):
+    over Closed(#a) and latest(trade, version)
+derived SomeThenLatest(trade, version):
+    over Closed(_) and latest(trade, version)
+derived NotThenLatest(trade, version):
+    over not Closed(#a) and latest(trade, version)
+derived ExistsThenLatest(trade, version):
+    over (exists other: Closed(other)) and latest(trade, version)
+derived LatestThenOpen(trade, version):
+    over latest(trade, version) and not Closed(trade)
+derived LatestOfAny(trade):
+    over latest(trade, _)
+derived PairedWithItself(trade):
+    over due_beside_closed(trade, trade)
+derived LatestCalled(trade, version):
+    over latest(trade, version)
+derived InForceCalled(trade, version):
+    over in_force(trade, version)
+derived OpenThenDueCalled(trade):
+    over open_then_due_again(trade)
 derived Latest(trade, version):
     over Terms(trade, version, d) and not (exists later: Terms(trade, _, later) and later {after} d)
 derived InForce(trade, version):
@@ -252,11 +292,39 @@ impl Rows {
         let terms = self.terms.iter();
         let valued = self.valued.iter();
         let one = |trade: &str| vec![trade.to_string()];
-        match derived {
+        let latest = || self.candidates("Latest", cut).into_iter();
+        // A condition ahead of the call that binds nothing: where it does
+        // not hold, the call is never reached.
+        let after_gate = |open: bool| {
+            latest()
+                .map(|(key, is)| (key, if open { is } else { Some(false) }))
+                .collect()
+        };
+        // A condition named and called is the condition.
+        match derived.strip_suffix("Called").unwrap_or(derived) {
             "Latest" => terms
                 .map(|(t, v, d)| {
                     let later = any(self.of(t).into_iter().map(|l| after(l, d)));
                     (vec![t.to_string(), v.clone()], later.map(|found| !found))
+                })
+                .collect(),
+            "GroundThenLatest" => after_gate(closed("a")),
+            "NotThenLatest" => after_gate(!closed("a")),
+            "SomeThenLatest" | "ExistsThenLatest" => after_gate(!self.closed.is_empty()),
+            "LatestThenOpen" => latest()
+                .map(|(key, is)| {
+                    let open = !closed(&key[0]);
+                    (key, is.map(|is| is && open))
+                })
+                .collect(),
+            "LatestOfAny" => latest().map(|(key, is)| (one(&key[0]), is)).collect(),
+            // The whole call is evaluated for every pair before the two
+            // arguments are held to be one trade.
+            "PairedWithItself" => valued
+                .flat_map(|(t, d)| {
+                    self.closed
+                        .iter()
+                        .map(move |c| (one(t), not_after(d, cut).map(|is| is && c == t)))
                 })
                 .collect(),
             "InForce" => valued
@@ -330,7 +398,17 @@ impl Rows {
     }
 }
 
-const DERIVED: [&str; 8] = [
+const DERIVED: [&str; 18] = [
+    "GroundThenLatest",
+    "SomeThenLatest",
+    "NotThenLatest",
+    "ExistsThenLatest",
+    "LatestThenOpen",
+    "LatestOfAny",
+    "PairedWithItself",
+    "LatestCalled",
+    "InForceCalled",
+    "OpenThenDueCalled",
     "Latest",
     "InForce",
     "DueThenOpen",
@@ -386,7 +464,7 @@ fn the_kernel_fails_exactly_where_a_candidate_is_undecided() {
 
 /// How many of a derived claim's fields are its key.
 fn width(derived: &str) -> usize {
-    if matches!(derived, "Latest" | "InForce") {
+    if derived.contains("Latest") && derived != "LatestOfAny" || derived.starts_with("InForce") {
         2
     } else {
         1

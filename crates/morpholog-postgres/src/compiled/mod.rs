@@ -3314,6 +3314,12 @@ fn render_defined(
     {
         return render_binding_call(name, args, env, ctx);
     }
+    // Where nothing in a domain is bound yet, at its start or past
+    // conditions that bind nothing, the body is evaluated as if written
+    // there, and its rows are the domain's: each says itself whether it
+    // raises. Asked of the body whole, as for a caller's row below, one
+    // bad value would mark every key (#1013).
+    let unbound_domain = ctx.in_domain && env.is_empty();
     let truth = render_prop(body, frame.clone(), ctx)?;
     let mut env = env;
     let mut where_ = truth.where_.clone();
@@ -3359,7 +3365,9 @@ fn render_defined(
             detail: "a sum inside a defined call",
         });
     }
-    let probes = if truth.has_errors() {
+    let probes = if unbound_domain {
+        truth.probes.clone()
+    } else if truth.has_errors() {
         let again = render_prop(body, frame, ctx)?;
         let mut scope = lift(&again.probes);
         // The kernel reaches a body's raising expression only through the
