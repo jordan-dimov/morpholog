@@ -1266,8 +1266,12 @@ pub(crate) fn stored_kind_test(
 /// A SQL test that column [`column_sql`] can show the stored value at
 /// position `i`, and shows what the kernel reads there: the declared kind
 /// ([`stored_kind_test`]), and under it a value the kernel reads as that
-/// kind and the column's type holds. Always true or false, never NULL.
-/// `None` for a kind that shows whatever is stored.
+/// kind and the column's type holds. NULL, as false, where a part of the
+/// value is missing, and no stored value makes it raise. `None` for a kind
+/// that shows whatever is stored.
+///
+/// A collection is tested as a list and no further: its column is the
+/// stored JSON, in which each element still carries its own kind and unit.
 fn shown_test(kind: &PredicateArgKind, i: usize) -> Option<String> {
     let kept = stored_kind_test(kind, "", i)?;
     let value = format!("arguments -> {i} -> 'value'");
@@ -1298,9 +1302,7 @@ fn shown_test(kind: &PredicateArgKind, i: usize) -> Option<String> {
         // shows the stored JSON as it is.
         PredicateArgKind::CalendarSpan | PredicateArgKind::Any => return Some(kept),
     };
-    Some(format!(
-        "CASE WHEN {kept} THEN coalesce({valid}, false) ELSE false END"
-    ))
+    Some(format!("{kept} AND {valid}"))
 }
 
 /// Whether `text`, the JSON string `value`, is a decimal the kernel holds
@@ -1340,8 +1342,8 @@ fn field_sql(kind: &PredicateArgKind, i: usize) -> ColumnSql {
 const SHAPE_COLUMN: &str = "_morpholog_shape_matches";
 
 fn shape_sql(predicate: &PredicateDecl) -> String {
-    std::iter::once(format!(
-        "coalesce(jsonb_array_length(arguments) = {}, false)",
+    let tests = std::iter::once(format!(
+        "jsonb_array_length(arguments) = {}",
         predicate.args.len()
     ))
     .chain(
@@ -1352,7 +1354,8 @@ fn shape_sql(predicate: &PredicateDecl) -> String {
             .filter_map(|(i, arg)| shown_test(&arg.kind, i)),
     )
     .collect::<Vec<_>>()
-    .join(" AND ")
+    .join(" AND ");
+    format!("coalesce({tests}, false)")
 }
 
 /// The key sets a history lookup is generated for: each field set the

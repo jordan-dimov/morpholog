@@ -1102,7 +1102,8 @@ async fn store(pool: &PgPool, predicate: &str, arguments: &serde_json::Value) {
 
 /// A typed column shows a stored value where the kernel reads it as the
 /// declared kind, as the kernel writes it, and is NULL otherwise; the flag
-/// is true exactly where it shows. Held to the kernel's own reader, for
+/// is true exactly where it shows. A collection is the exception: it shows
+/// as the stored list, whatever is in it. Held to the kernel's own reader, for
 /// every kind, over values of every kind and text no kind accepts. The
 /// rows are stored around the codec, as an older record or a direct edit
 /// would leave them: no act can store one.
@@ -1207,7 +1208,8 @@ async fn a_field_shows_exactly_what_the_kernel_reads_as_its_kind() {
     }
     payloads.extend(
         serde_json::from_str::<Vec<serde_json::Value>>(
-            r#"[null, 5, true, false, [], {}, [{"type": "decimal", "value": "5"}]]"#,
+            r#"[null, 5, true, false, [], {}, [{"type": "decimal", "value": "5"}],
+                [42, null, {}], [{"type": "decimal", "value": "NaN"}]]"#,
         )
         .unwrap(),
     );
@@ -1249,16 +1251,19 @@ async fn a_field_shows_exactly_what_the_kernel_reads_as_its_kind() {
         let mut shown_once = 0;
         for value in &stored {
             let brief: String = value.to_string().chars().take(90).collect();
-            let held = serde_json::from_value::<EvalValue>(value.clone()).is_ok_and(|read| {
-                // An instant is also read from text its writer never gives,
-                // which is no stored value.
-                let written = serde_json::to_value(&read).unwrap() == *value;
-                let holds = tag == "subject" || !beyond.iter().any(|b| value["value"] == **b);
-                holds
-                    && (written || !matches!(read, EvalValue::Date(_) | EvalValue::Timestamp(_)))
-                    && value["type"] == tag
-                    && (kind != "Decimal[MW]" || value["value"]["unit"] == "MW")
-            });
+            let a_list = tag == "collection" && value["type"] == tag && value["value"].is_array();
+            let held = a_list
+                || serde_json::from_value::<EvalValue>(value.clone()).is_ok_and(|read| {
+                    // An instant is also read from text its writer never gives,
+                    // which is no stored value.
+                    let written = serde_json::to_value(&read).unwrap() == *value;
+                    let holds = tag == "subject" || !beyond.iter().any(|b| value["value"] == **b);
+                    holds
+                        && (written
+                            || !matches!(read, EvalValue::Date(_) | EvalValue::Timestamp(_)))
+                        && value["type"] == tag
+                        && (kind != "Decimal[MW]" || value["value"]["unit"] == "MW")
+                });
             sqlx::raw_sql("SAVEPOINT one")
                 .execute(&mut *tx)
                 .await
@@ -1619,4 +1624,79 @@ transformation open(gate, open):
         .await
         .expect("applies after the hint is followed");
     assert_eq!(surface(&pool).await, ["item_size", "lot", "shelf"]);
+}
+
+/// A host can index a typed column by the expression the script gives it,
+/// as the guide says: a lookup by key and a join on it then seek instead
+/// of reading the predicate.
+#[tokio::test]
+async fn a_column_s_own_expression_can_be_indexed() {
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let sql = script(STOCK_V23, false);
+    apply(&pool, &sql).await.unwrap();
+    let expression = |view: &str, column: &str| {
+        let body = sql
+            .split(&format!("VIEW \"morpholog_views\".\"{view}\" AS"))
+            .nth(1)
+            .unwrap();
+        let line = body
+            .lines()
+            .find(|l| l.contains(&format!(" AS \"{column}\"")))
+            .unwrap();
+        line.split(" AS \"").next().unwrap().trim().to_string()
+    };
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+         SELECT p, jsonb_build_array(
+                    jsonb_build_object('type', 'subject', 'value', 'l' || n),
+                    jsonb_build_object('type', 'subject', 'value', 'x' || n % 50))
+                || CASE WHEN p = 'Lot' THEN jsonb_build_array(jsonb_build_object('type', 'quantity',
+                       'value', jsonb_build_object('amount', n::text, 'unit', 'kg'))) ELSE '[]' END,
+                uuidv7()
+           FROM generate_series(1, 5000) n, unnest(ARRAY['Lot', 'Shelf']) p;
+         CREATE INDEX my_lot ON morpholog.claims (({})) WHERE predicate_name = 'Lot';
+         CREATE INDEX my_size ON morpholog.claims (({})) WHERE predicate_name = 'Lot';
+         CREATE INDEX my_shelf ON morpholog.claims (({})) WHERE predicate_name = 'Shelf';
+         ANALYZE morpholog.claims;",
+        expression("lot", "lot"),
+        expression("lot", "size"),
+        expression("shelf", "lot"),
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    for (query, wanted) in [
+        (
+            "SELECT * FROM morpholog_views.lot WHERE lot = 'l77'",
+            vec!["my_lot"],
+        ),
+        (
+            "SELECT * FROM morpholog_views.lot WHERE size = 77",
+            vec!["my_size"],
+        ),
+        (
+            "SELECT * FROM morpholog_views.lot JOIN morpholog_views.shelf USING (lot) WHERE lot = 'l77'",
+            vec!["my_lot", "my_shelf"],
+        ),
+    ] {
+        let plan = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (COSTS OFF) {query}"
+        )))
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap()
+        .join("\n");
+        assert!(
+            wanted.iter().all(|index| plan.contains(index)) && !plan.contains("Seq Scan"),
+            "{query}\n{plan}"
+        );
+        let found = sqlx::query(sqlx::AssertSqlSafe(query))
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1, "{query}");
+    }
+    tx.rollback().await.unwrap();
 }

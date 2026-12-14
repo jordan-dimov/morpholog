@@ -776,7 +776,16 @@ What an embedder needs to know to consume it:
   SELECT sum(size) AS total, bool_and(_morpholog_shape_matches) AS complete FROM morpholog_views.lot;
   ```
 
-  `_morpholog_arguments` holds what was stored, and `check --database-url` lists such claims. Two such rows can show the same key, so `identity` holds among the rows the flag marks true.
+  A collection is checked only for being a list. Its column is the stored JSON, in which each element still carries its own kind and unit, so read those. `_morpholog_arguments` holds what was stored, and `check --database-url` lists such claims. Two such rows can show the same key, so `identity` holds among the rows the flag marks true.
+- **What a filter costs.** A filter on a base view's column reads every claim of the predicate, and so does a join: the indexes `provision indexes` builds serve the rules, not the typed columns (measured on 100,000 claims: about 20 ms to find one). If an application reads a large predicate by one column often, give that column an index of your own. Copy its expression from the generated script, up to the `AS`, and name the predicate:
+
+  ```sql
+  CREATE INDEX trade_by_id ON morpholog.claims ((
+      CASE WHEN arguments -> 0 ->> 'type' = 'subject' AND jsonb_typeof(arguments -> 0 -> 'value') = 'string' THEN arguments -> 0 ->> 'value' END
+  )) WHERE predicate_name = 'Trade';
+  ```
+
+  The same read then takes about 2 ms. The index serves the view only while the two expressions are the same, so after an upgrade compare the script and check the plan with `EXPLAIN`. An index on the expression an earlier release generated no longer serves the view. A date, an instant or a duration cannot be indexed this way: PostgreSQL does not count reading one from text as fixed.
 - **Read-only - an interface, not a boundary.** Each view wraps its source in a `WITH`, which makes it non-updatable: `INSERT`/`UPDATE`/`DELETE` through it fail. This stops accidental writes through the read surface; it is *not* a security control - a role with direct write on `morpholog.claims` still writes. Grant accordingly.
 - **Precision.** `timestamptz`/`interval` are microsecond-resolution; a Morpholog timestamp/duration can carry nanoseconds. The typed columns truncate below a microsecond; `_morpholog_arguments` always holds the exact source, so read it when sub-microsecond exactness matters.
 - **Applying and evolving.** Apply the whole script in one shot - it is transactional, so a failure rolls back rather than leaving a half-built surface. Pipe through `psql -v ON_ERROR_STOP=1` in deployment or CI: without it `psql` continues past a failed statement and exits `0`, so the shell sees success even though the transaction rolled back; `ON_ERROR_STOP=1` makes the shell exit code match the SQL outcome. Across model versions, **adding, renaming, removing, reordering or retyping a field changes that one view's columns**, which `CREATE OR REPLACE VIEW` refuses, so the script fails whole. Drop that view first (`DROP VIEW ... CASCADE`, which takes the catalogue and anything of yours that reads the view), then apply the script and grant again. The other views keep their grants and the views you built on them.
