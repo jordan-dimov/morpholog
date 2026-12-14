@@ -402,8 +402,9 @@ async fn temporal_precision_boundary_holds() {
 // ---- derived views over the morpholog_read cache ----
 //
 // A derived view reads the kernel-computed cache, not `morpholog.claims`,
-// and only the active generation for its own model hash. It is empty
-// until `refresh derived` has run for the same programme.
+// and only the active generation for its own model hash. A read fails
+// until `refresh derived` has run for the same programme: "not computed"
+// is never shown as "there are none" (#1012).
 
 const DERIVED_FIXTURE: &str = "program dv\n\
     predicate Entry(account: Subject, amount: Decimal)\n\
@@ -464,8 +465,40 @@ async fn derived_view_returns_kernel_rows_after_refresh() {
     assert_eq!(account_total(&pool, "a1").await, Some(Decimal::from(15)));
 }
 
+/// Every way of reading the view that could answer "none" fails instead,
+/// and names the claim and the command: the whole view, a count, a filter
+/// on a key, one on a refresh column, `EXISTS`, a join, and the plans
+/// that could start from the empty cache and stop there. The failed read
+/// rolls its `SET` back.
+async fn every_read_says_not_computed(pool: &PgPool, when: &str) {
+    for read in [
+        "SELECT * FROM morpholog_views.account_total",
+        "SELECT count(*) FROM morpholog_views.account_total",
+        "SELECT total FROM morpholog_views.account_total WHERE account = 'nobody'",
+        "SELECT account FROM morpholog_views.account_total WHERE _morpholog_refreshed_at > now()",
+        "SELECT account FROM morpholog_views.account_total WHERE _morpholog_model_hash = 'x'",
+        "SELECT EXISTS (SELECT 1 FROM morpholog_views.account_total)",
+        "SELECT e.account FROM morpholog_views.entry e
+         JOIN morpholog_views.account_total t ON t.account = e.account",
+        "SET enable_nestloop = off; SELECT * FROM morpholog_views.account_total",
+        "SET enable_nestloop = off; SET enable_hashjoin = off;
+         SELECT * FROM morpholog_views.account_total",
+    ] {
+        let failed = sqlx::raw_sql(sqlx::AssertSqlSafe(read))
+            .execute(pool)
+            .await
+            .expect_err(&format!("{when}: {read}"))
+            .to_string();
+        assert!(
+            failed.contains("AccountTotal is not computed for this programme")
+                && failed.contains("`morpholog refresh derived`"),
+            "{when}: {read}: {failed}"
+        );
+    }
+}
+
 #[tokio::test]
-async fn derived_view_is_empty_before_any_refresh() {
+async fn a_derived_view_fails_before_any_refresh() {
     let pool = test_pool().await;
     reset(&pool).await;
     let p = derived_fixture();
@@ -475,18 +508,17 @@ async fn derived_view_is_empty_before_any_refresh() {
         .execute(&pool)
         .await
         .expect("script applies");
-    assert_eq!(account_total(&pool, "a1").await, None);
+    every_read_says_not_computed(&pool, "never refreshed").await;
 }
 
+/// A refresh that finds nothing is an answer: the view is empty and says
+/// so without an error.
 #[tokio::test]
-async fn derived_view_is_empty_for_a_mismatched_model_hash() {
+async fn a_derived_view_refreshed_over_nothing_is_empty() {
     let pool = test_pool().await;
     reset(&pool).await;
     let p = derived_fixture();
-    seed_entry(&pool, &p, "a1", 10).await;
-    // The active generation is from a different model, so the view shows
-    // nothing rather than another model's rows.
-    refresh_derived(&pool, &p.validated().unwrap(), "sha256:another-model")
+    refresh_derived(&pool, &p.validated().unwrap(), SENTINEL_HASH)
         .await
         .unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(render(&p, "morpholog_views")))
@@ -494,6 +526,24 @@ async fn derived_view_is_empty_for_a_mismatched_model_hash() {
         .await
         .expect("script applies");
     assert_eq!(account_total(&pool, "a1").await, None);
+}
+
+#[tokio::test]
+async fn a_derived_view_fails_when_the_refresh_was_for_another_programme() {
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let p = derived_fixture();
+    seed_entry(&pool, &p, "a1", 10).await;
+    // The active generation is from a different model, as after every change
+    // of programme, so the view shows neither that model's rows nor none.
+    refresh_derived(&pool, &p.validated().unwrap(), "sha256:another-model")
+        .await
+        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(render(&p, "morpholog_views")))
+        .execute(&pool)
+        .await
+        .expect("script applies");
+    every_read_says_not_computed(&pool, "refreshed for another programme").await;
     // Refreshing for the matching model surfaces the row.
     refresh_derived(&pool, &p.validated().unwrap(), SENTINEL_HASH)
         .await

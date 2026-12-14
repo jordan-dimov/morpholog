@@ -74,20 +74,22 @@ fn derived_heads_get_a_derived_view_over_the_cache() {
         sql.contains("CREATE OR REPLACE VIEW \"morpholog_views\".\"terms_timeline\""),
         "derived view present"
     );
-    assert!(sql.contains("FROM morpholog_read.derived_claims c"));
-    assert!(sql.contains("WHERE c.predicate_name = 'TermsTimeline'"));
+    assert!(sql.contains("FROM morpholog_read.derived_claims d"));
+    assert!(sql.contains("AND d.predicate_name = 'TermsTimeline'"));
     assert!(
-        sql.contains("AND r.model_hash = "),
+        sql.contains("WHERE r.model_hash = "),
         "derived view filters by the generated model hash"
     );
     assert!(
         sql.contains("'terms_timeline', 'derived'"),
         "catalogue records the derived kind"
     );
-    // The split is reported on stderr.
+    // The split is reported on stderr, with what a cached view needs.
     let stderr = String::from_utf8(result.stderr).unwrap();
     assert!(
-        stderr.contains("base") && stderr.contains("derived"),
+        stderr.contains("base")
+            && stderr.contains("derived")
+            && stderr.contains("1 read(s) a cache: run `morpholog refresh derived`"),
         "got: {stderr}"
     );
 }

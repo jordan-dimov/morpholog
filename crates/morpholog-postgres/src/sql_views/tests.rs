@@ -206,10 +206,10 @@ fn derived_heads_get_a_derived_view_over_the_cache() {
             .contains("CREATE OR REPLACE VIEW \"morpholog_views\".\"terms_timeline\""),
         "derived view present"
     );
-    assert!(r.sql.contains("FROM morpholog_read.derived_claims c"));
-    assert!(r.sql.contains("WHERE c.predicate_name = 'TermsTimeline'"));
+    assert!(r.sql.contains("FROM morpholog_read.derived_claims d"));
+    assert!(r.sql.contains("AND d.predicate_name = 'TermsTimeline'"));
     assert!(
-        r.sql.contains("AND r.model_hash = 'sha256:x'"),
+        r.sql.contains("WHERE r.model_hash = 'sha256:x'"),
         "derived view filters by the generated model hash"
     );
     assert!(r.sql.contains("'derived'"), "catalogue marks the kind");
