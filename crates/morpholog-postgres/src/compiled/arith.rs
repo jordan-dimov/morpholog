@@ -18,7 +18,9 @@ use super::{
     Bound, CompileReason, Env, ErrorReport, Operand, Ordered, Pending, Probe, RenderedSum, SumPart,
     quote_literal, tagged_json, tagged_sql, value_sql,
 };
-use morpholog_core::{ArithOp, Builtin, EvalValue, PredicateArgKind, Term, Value, ValueExpr, Var};
+use morpholog_core::{
+    ArithOp, Builtin, EvalValue, PredicateArgKind, Term, Unit, Value, ValueExpr, Var,
+};
 
 /// Whether an expression is a bare decimal or a quantity. Which unit is
 /// read at run time, from the values.
@@ -55,11 +57,13 @@ fn across_flavours(what: &str) -> CompileReason {
 
 /// A sum's target computed per matched row, over the body's bound
 /// decimals and literals: its amount, NULL exactly where the kernel
-/// raises on the row, or where its result carries a unit at run time. A
-/// target that brings in an aggregate of its own, or carries a unit by
-/// its declarations, is refused by name.
+/// raises on the row, or where its result is not in `unit`, the one the
+/// total is in. A target that brings in an aggregate of its own, or whose
+/// declarations give it a unit the total does not have, is refused by
+/// name.
 pub(super) fn row_target(
     expr: &ValueExpr,
+    unit: Option<&Unit>,
     env: &Env,
     ctx: &mut Ctx<'_>,
 ) -> Result<(String, bool), CompileReason> {
@@ -71,17 +75,46 @@ pub(super) fn row_target(
             detail: "a computed target with an aggregate of its own",
         });
     }
-    if dd.flavour != Flavour::Bare {
+    if (dd.flavour == Flavour::Unit) != unit.is_some() {
         return Err(CompileReason::SumShape {
             detail: "a computed target with a unit",
         });
     }
-    // A stored quantity where a decimal is declared keeps its unit
-    // through the kernel's arithmetic; its bare amount is not the target.
+    // A value keeps the unit it was stored with through the kernel's
+    // arithmetic, whatever is declared; an amount in another is not the
+    // target.
     Ok((
-        format!("(CASE WHEN ({}) IS NULL THEN {} END)", dd.unit, dd.amount),
+        format!(
+            "(CASE WHEN ({}) IS NOT DISTINCT FROM {} THEN {} END)",
+            dd.unit,
+            unit_sql(unit.map(Unit::as_str)),
+            dd.amount
+        ),
         dd.rat,
     ))
+}
+
+/// A unit known before any value is read, or its absence, as the unit
+/// half of a value.
+pub(super) fn unit_sql(unit: Option<&str>) -> String {
+    unit.map_or_else(
+        || NO_UNIT.to_string(),
+        |unit| format!("{}::text", quote_literal(unit)),
+    )
+}
+
+/// A stored value's amount where it is held in `unit`, NULL elsewhere,
+/// and the test for elsewhere.
+pub(super) fn amount_in(col: &super::ColRef, unit: &Unit) -> (String, String) {
+    let (amount, carried) = runtime_dd(col);
+    let held = format!(
+        "({carried}) IS NOT DISTINCT FROM {}",
+        unit_sql(Some(unit.as_str()))
+    );
+    (
+        format!("(CASE WHEN {held} THEN {amount} END)"),
+        format!("NOT ({held})"),
+    )
 }
 
 /// A computed value as a comparison operand, with the probe that
@@ -236,10 +269,14 @@ fn render(
                     detail: "a sum rendered no lateral".to_string(),
                 });
             };
-            let Ordered::Numeric { sql: total, .. } = operand.ordered else {
+            let Some((total, unit)) = operand.dd else {
                 return Err(CompileReason::UnvalidatedShape {
-                    detail: "a sum that is not decimal".to_string(),
+                    detail: "a sum that is not a number".to_string(),
                 });
+            };
+            let flavour = match operand.static_unit {
+                Some(Some(_)) => Flavour::Unit,
+                Some(None) | None => Flavour::Bare,
             };
             sums.push(SumPart {
                 lateral: lateral.clone(),
@@ -251,8 +288,8 @@ fn render(
                 amount: format!(
                     "(CASE WHEN ({kind_error}) OR ({range_error}) THEN NULL ELSE {total} END)"
                 ),
-                unit: NO_UNIT.to_string(),
-                flavour: Flavour::Bare,
+                unit,
+                flavour,
                 rat,
             })
         }

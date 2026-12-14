@@ -73,8 +73,8 @@ use morpholog_core::{Admission, EffectiveDelta, Outcome, StagedDelta, State, exe
 use morpholog_core::{
     ClaimInstance, CompareOp, Compared, Definition, DefinitionName, EvalError, EvalValue, Impact,
     ImpactPlan, Invariant, InvariantName, InvariantOrigin, OrderedDomain, PredicateArgKind,
-    PredicateDecl, PredicateName, Prop, RejectionReason, SumSeed, Term, ValidatedProgram, Value,
-    ValueExpr, Var, WitnessBinding, ordered_compare_error,
+    PredicateDecl, PredicateName, Prop, RejectionReason, SumSeed, Term, Unit, ValidatedProgram,
+    Value, ValueExpr, Var, WitnessBinding, ordered_compare_error,
 };
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -95,7 +95,8 @@ pub enum CompileReason {
     /// An ordered comparison over a position whose declared kind the SQL
     /// cannot order by at compile time (`Any`, a collection).
     ArgumentKind { kind: PredicateArgKind },
-    /// A live view's value of a kind the renderer does not compute.
+    /// A live view's value computed in a kind the renderer does no
+    /// arithmetic in.
     ValueKind { kind: PredicateArgKind },
     /// A literal kind the fragment cannot render as a SQL constant.
     Literal { kind: &'static str },
@@ -132,7 +133,10 @@ impl std::fmt::Display for CompileReason {
                 "ordering over kind {kind} is outside the compiled fragment"
             ),
             CompileReason::ValueKind { kind } => {
-                write!(f, "a live view cannot compute a value of kind {kind}")
+                write!(
+                    f,
+                    "a live view cannot compute a value of kind {kind}, only show one a claim holds"
+                )
             }
             CompileReason::Literal { kind } => {
                 write!(f, "{kind} literals are outside the compiled fragment")
@@ -3954,11 +3958,17 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             construct: "decided_at",
         }),
         ValueExpr::Sum { value, body, seed } => {
-            if *seed != SumSeed::Decimal {
-                return Err(CompileReason::SumShape {
-                    detail: "non-decimal seed",
-                });
-            }
+            // What the kernel types the total as: a live view also sums
+            // amounts of the one unit the target declares.
+            let unit = match seed {
+                SumSeed::Decimal => None,
+                SumSeed::Quantity(unit) if ctx.computed_targets => Some(unit),
+                SumSeed::Quantity(_) | SumSeed::Duration => {
+                    return Err(CompileReason::SumShape {
+                        detail: "non-decimal seed",
+                    });
+                }
+            };
             let outside = std::mem::replace(&mut ctx.in_sum, true);
             let truth_call = std::mem::replace(&mut ctx.in_truth_call, false);
             let r = outside_consequent(ctx, |ctx| render_prop(body, env.clone(), ctx));
@@ -3994,21 +4004,27 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                             detail: format!("sum target unbound: {v}"),
                         });
                     };
-                    if col.kind != PredicateArgKind::Decimal {
-                        return Err(CompileReason::SumShape {
-                            detail: "target is not a decimal position",
-                        });
-                    }
-                    (
-                        decimal_sql(col),
-                        format!(
-                            "bool_or(({}.arguments -> {} ->> 'type') IS DISTINCT FROM 'decimal')",
-                            col.alias, col.position
+                    match (&col.kind, unit) {
+                        (PredicateArgKind::Decimal, None) => (
+                            decimal_sql(col),
+                            format!(
+                                "bool_or(({}.arguments -> {} ->> 'type') IS DISTINCT FROM 'decimal')",
+                                col.alias, col.position
+                            ),
+                            true,
                         ),
-                        true,
-                    )
+                        (PredicateArgKind::Quantity(declared), Some(unit)) if declared == unit => {
+                            let (amount, foreign) = arith::amount_in(col, unit);
+                            (amount, format!("bool_or({foreign})"), true)
+                        }
+                        _ => {
+                            return Err(CompileReason::SumShape {
+                                detail: "target is not a decimal position",
+                            });
+                        }
+                    }
                 }
-                ValueExpr::Term(Term::Literal(Value::Decimal(d))) => (
+                ValueExpr::Term(Term::Literal(Value::Decimal(d))) if unit.is_none() => (
                     format!("{}::numeric", quote_literal(&d.to_string())),
                     "false".to_string(),
                     false,
@@ -4018,7 +4034,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 ValueExpr::Arith { .. } | ValueExpr::Call { .. } | ValueExpr::Defined { .. }
                     if ctx.computed_targets =>
                 {
-                    let (amount, exact) = arith::row_target(value, &r.env, ctx)?;
+                    let (amount, exact) = arith::row_target(value, unit, &r.env, ctx)?;
                     rat = exact;
                     computed = true;
                     kind_report = ErrorReport::SumTarget;
@@ -4104,18 +4120,25 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 kind_report,
                 can_meet_foreign,
             }));
+            let carried = arith::unit_sql(unit.map(Unit::as_str));
+            let tagged = match unit {
+                _ if exact => format!("morpholog.rat_tagged_v1({kept}, {carried})"),
+                None => format!("jsonb_build_object('type', 'decimal', 'value', ({kept})::text)"),
+                Some(_) => format!(
+                    "jsonb_build_object('type', 'quantity', 'value', jsonb_build_object('amount', ({kept})::text, 'unit', {carried}))"
+                ),
+            };
             Ok(Operand {
                 key: None,
-                ordered: Ordered::Numeric {
-                    sql: kept.clone(),
-                    tagged: if exact {
-                        format!("morpholog.rat_tagged_v1({kept}, NULL::text)")
-                    } else {
-                        format!("jsonb_build_object('type', 'decimal', 'value', ({kept})::text)")
+                ordered: match unit {
+                    None => Ordered::Numeric {
+                        sql: kept.clone(),
+                        tagged,
                     },
+                    Some(_) => Ordered::Quantity { tagged },
                 },
-                dd: Some((kept, "NULL::text".to_string())),
-                static_unit: Some(None),
+                dd: Some((kept, carried)),
+                static_unit: Some(unit.map(|u| u.as_str().to_string())),
                 exact,
             })
         }

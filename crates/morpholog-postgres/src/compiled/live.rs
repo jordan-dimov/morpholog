@@ -16,9 +16,11 @@ use morpholog_core::{
     ValueExpr,
 };
 
+use super::arith::unit_sql;
 use super::{
-    Bound, CompileReason, Ctx, Env, ErrorReport, Pending, decimal_sql, from_list, lift,
-    nested_scope, outside_consequent, quote_literal, render_prop, seek_sql, value_sql,
+    Bound, ColRef, CompileReason, Ctx, Env, ErrorReport, Pending, Rendered, from_list, lift,
+    nested_scope, outside_consequent, quote_literal, render_claim, render_prop, seek_sql,
+    value_call_frame, value_sql,
 };
 use crate::sql_views::{column_sql_at, stored_kind_test};
 
@@ -80,6 +82,9 @@ pub(crate) fn compile_derived(
         quote_literal(model_hash)
     )];
     let mut key_columns = Vec::with_capacity(derived.keys.len());
+    // The conditions under which the row is not the kernel's, classed for
+    // the error column.
+    let mut failures: Vec<(String, &'static str)> = Vec::new();
     for (i, key) in derived.keys.iter().enumerate() {
         let Some(Bound::Col(col)) = domain.env.get(key) else {
             return Err(CompileReason::UnvalidatedShape {
@@ -107,6 +112,7 @@ pub(crate) fn compile_derived(
             && let Some(test) = stored_kind_test(kind, &qualifier, col.position)
         {
             column = format!("CASE WHEN {test} THEN {column} END");
+            failures.push((format!("(({test}) IS NOT TRUE)"), "value"));
             leads.push(column.clone());
         }
         seeks.push(seek_sql(col));
@@ -120,9 +126,8 @@ pub(crate) fn compile_derived(
 
     // Each value: its expression under the keys, its sums as LATERAL
     // items, and the conditions under which the kernel would raise on
-    // the row, classed for the error column.
+    // the row.
     let mut laterals: Vec<String> = Vec::new();
-    let mut failures: Vec<(String, &'static str)> = Vec::new();
     let mut value_columns = Vec::with_capacity(derived.values.len());
     for (j, value) in derived.values.iter().enumerate() {
         let position = derived.keys.len() + j;
@@ -195,12 +200,12 @@ struct LiveValue {
     failures: Vec<(String, &'static str)>,
 }
 
-/// A value of kind `kind` under the row's bindings. A decimal is any
-/// value the compiled fragment computes. A subject or a flag is a
-/// literal, a key, or an `if(...)` choosing between them. `if(...)` is a
-/// `CASE`: the kernel evaluates the test, then the chosen branch alone, so
-/// the test's ways of raising always count and each branch's only where
-/// that branch is chosen.
+/// A value of kind `kind` under the row's bindings: a bound value, a
+/// literal, a lookup, an extremum, a number the compiled fragment
+/// computes, a call to a figure's definition, or an `if(...)` choosing
+/// between them. `if(...)` is a `CASE`: the kernel evaluates the test,
+/// then the chosen branch alone, so the test's ways of raising always
+/// count and each branch's only where that branch is chosen.
 fn live_value(
     expr: &ValueExpr,
     kind: &PredicateArgKind,
@@ -267,36 +272,99 @@ fn live_value(
             failures,
         });
     }
-    if *kind == PredicateArgKind::Decimal {
-        return decimal_value(expr, env, ctx, laterals);
-    }
-    let refused = || {
-        if matches!(expr, ValueExpr::ValueOf { .. }) {
-            CompileReason::Construct {
-                construct: "value lookup",
-            }
-        } else {
-            CompileReason::ValueKind { kind: kind.clone() }
+    match expr {
+        // The body under the frame its arguments give, as the kernel
+        // evaluates it.
+        ValueExpr::Defined { name, args } => {
+            let (body, frame) = value_call_frame(name, args, env, ctx)?;
+            live_value(body, kind, &frame, ctx, laterals)
         }
-    };
-    if *kind != PredicateArgKind::Subject && *kind != PredicateArgKind::Bool {
+        ValueExpr::ValueOf {
+            predicate,
+            args,
+            extract,
+            default,
+        } => {
+            let claim = render_claim(predicate, args, env.clone(), ctx)?;
+            let lookup = lookup_value(&claim, predicate, *extract, kind, ctx, laterals)?;
+            let Some(default) = default else {
+                return Ok(lookup.or_nothing());
+            };
+            let default = live_value(default, kind, env, ctx, laterals)?;
+            Ok(lookup.or(default))
+        }
+        ValueExpr::Extremum { op, value, body } => {
+            extremum_value(*op, value, body, kind, env, ctx, laterals)
+        }
+        ValueExpr::Term(Term::Literal(value)) => literal_value(value, kind),
+        ValueExpr::Term(Term::Var(v)) => match env.get(v) {
+            Some(Bound::Lit(value)) => literal_value(value, kind),
+            Some(Bound::Col(col)) => {
+                // A value names only the row's keys, and the row already
+                // says when one of those is of another kind.
+                let (sql, _) = column_value(col, kind)?;
+                Ok(LiveValue {
+                    sql,
+                    failures: Vec::new(),
+                })
+            }
+            None => Err(CompileReason::UnvalidatedShape {
+                detail: format!("unbound variable in value position: {v}"),
+            }),
+        },
+        ValueExpr::Term(_)
+        | ValueExpr::Arith { .. }
+        | ValueExpr::Call { .. }
+        | ValueExpr::Sum { .. }
+        | ValueExpr::Cond { .. } => match kind {
+            PredicateArgKind::Decimal => computed_value(expr, None, env, ctx, laterals),
+            PredicateArgKind::Quantity(unit) => {
+                computed_value(expr, Some(unit.as_str()), env, ctx, laterals)
+            }
+            PredicateArgKind::Subject
+            | PredicateArgKind::Bool
+            | PredicateArgKind::Date
+            | PredicateArgKind::Timestamp
+            | PredicateArgKind::Duration
+            | PredicateArgKind::CalendarSpan
+            | PredicateArgKind::Collection
+            | PredicateArgKind::Any => Err(CompileReason::ValueKind { kind: kind.clone() }),
+        },
+    }
+}
+
+/// A stored value as a column of kind `kind`, NULL where it is of another
+/// kind, and the test for that. The kernel would give such a value as it
+/// is; the column has no way to.
+fn column_value(col: &ColRef, kind: &PredicateArgKind) -> Result<(String, String), CompileReason> {
+    let refused = || CompileReason::ValueKind { kind: kind.clone() };
+    if col.kind != *kind {
         return Err(refused());
     }
-    let sql = if let ValueExpr::Term(Term::Literal(Value::Subject(s))) = expr
-        && *kind == PredicateArgKind::Subject
-    {
-        format!("{}::text", quote_literal(s.as_str()))
-    } else if let ValueExpr::Term(Term::Literal(Value::Bool(b))) = expr
-        && *kind == PredicateArgKind::Bool
-    {
-        b.to_string()
-    } else if let ValueExpr::Term(Term::Var(v)) = expr
-        && let Some(Bound::Col(col)) = env.get(v)
-        && col.kind == *kind
-    {
-        column_sql_at(kind, &format!("{}.", col.alias), col.position).expr
-    } else {
-        return Err(refused());
+    let qualifier = format!("{}.", col.alias);
+    let held = stored_kind_test(kind, &qualifier, col.position).ok_or_else(refused)?;
+    let decoded = column_sql_at(kind, &qualifier, col.position).expr;
+    Ok((
+        format!("(CASE WHEN {held} THEN {decoded} END)"),
+        format!("(({held}) IS NOT TRUE)"),
+    ))
+}
+
+/// A literal as a column of kind `kind`.
+fn literal_value(value: &Value, kind: &PredicateArgKind) -> Result<LiveValue, CompileReason> {
+    let cast = |text: &str, sql_type: &str| format!("{}::{sql_type}", quote_literal(text));
+    let sql = match (value, kind) {
+        (Value::Subject(s), PredicateArgKind::Subject) => cast(s.as_str(), "text"),
+        (Value::Bool(b), PredicateArgKind::Bool) => b.to_string(),
+        (Value::Decimal(d), PredicateArgKind::Decimal) => cast(&d.to_string(), "numeric"),
+        (Value::Quantity { amount, unit }, PredicateArgKind::Quantity(declared))
+            if unit == declared =>
+        {
+            cast(&amount.to_string(), "numeric")
+        }
+        (Value::Date(d), PredicateArgKind::Date) => cast(&d.to_string(), "date"),
+        (Value::Timestamp(t), PredicateArgKind::Timestamp) => cast(&t.to_string(), "timestamptz"),
+        _ => return Err(CompileReason::ValueKind { kind: kind.clone() }),
     };
     Ok(LiveValue {
         sql,
@@ -304,25 +372,107 @@ fn live_value(
     })
 }
 
-/// A decimal value the compiled fragment computes, its sums as LATERAL
-/// items and its ways of raising as conditions on the row.
-fn decimal_value(
+/// `value P(...)`: how many claims match, as a LATERAL aggregate, with
+/// the field of the one that does.
+struct Lookup {
+    alias: String,
+}
+
+impl Lookup {
+    fn found(&self) -> Vec<(String, &'static str)> {
+        let l = &self.alias;
+        vec![
+            (format!("{l}.n > 1"), "lookup_many"),
+            (format!("({l}.n = 1 AND {l}.f)"), "value"),
+        ]
+    }
+
+    /// With no default, no claim is a failure.
+    fn or_nothing(self) -> LiveValue {
+        let mut failures = self.found();
+        failures.push((format!("{}.n = 0", self.alias), "lookup_none"));
+        LiveValue {
+            sql: format!("{}.v", self.alias),
+            failures,
+        }
+    }
+
+    /// The default is computed, and can fail, only where no claim matches.
+    fn or(self, default: LiveValue) -> LiveValue {
+        let none = format!("{}.n = 0", self.alias);
+        let mut failures = self.found();
+        failures.extend(
+            default
+                .failures
+                .into_iter()
+                .map(|(condition, class)| (format!("({none} AND {condition})"), class)),
+        );
+        LiveValue {
+            sql: format!(
+                "CASE WHEN {none} THEN {} ELSE {}.v END",
+                default.sql, self.alias
+            ),
+            failures,
+        }
+    }
+}
+
+fn lookup_value(
+    claim: &Rendered,
+    predicate: &PredicateName,
+    extract: usize,
+    kind: &PredicateArgKind,
+    ctx: &mut Ctx<'_>,
+    laterals: &mut Vec<String>,
+) -> Result<Lookup, CompileReason> {
+    let shape = || CompileReason::UnvalidatedShape {
+        detail: format!("a lookup of a field {predicate} does not have"),
+    };
+    let (found, _, _) = claim.from.first().ok_or_else(shape)?;
+    let declared = ctx
+        .decls
+        .get(predicate.as_str())
+        .and_then(|decl| decl.args.get(extract))
+        .ok_or_else(shape)?;
+    let (value, foreign) = column_value(
+        &ColRef {
+            alias: found.clone(),
+            predicate: predicate.clone(),
+            position: extract,
+            kind: declared.kind.clone(),
+        },
+        kind,
+    )?;
+    let alias = format!("l{}", ctx.counter);
+    ctx.counter += 1;
+    laterals.push(format!(
+        "LATERAL (SELECT (array_agg({value}))[1] AS v, count(*) AS n, COALESCE(bool_or({foreign}), false) AS f FROM {} WHERE {}) {alias}",
+        from_list(claim),
+        claim.conjunction()
+    ));
+    Ok(Lookup { alias })
+}
+
+/// A number the compiled fragment computes, its sums as LATERAL items and
+/// its ways of raising as conditions on the row. `unit` is the one the
+/// column is declared in: a result in another, or one with a unit where
+/// none is declared, is a failure, since the column shows the amount
+/// alone.
+fn computed_value(
     expr: &ValueExpr,
+    unit: Option<&str>,
     env: &Env,
     ctx: &mut Ctx<'_>,
     laterals: &mut Vec<String>,
 ) -> Result<LiveValue, CompileReason> {
-    if let ValueExpr::Extremum { op, value, body } = expr {
-        return extremum_value(*op, value, body, env, ctx, laterals);
-    }
     let start = ctx.pending.len();
     let outside = std::mem::replace(&mut ctx.materialise, true);
     let operand = value_sql(expr, env, ctx);
     ctx.materialise = outside;
     let operand = operand?;
-    let Some((amount, _unit)) = operand.dd else {
+    let Some((amount, carried)) = operand.dd else {
         return Err(CompileReason::ComparisonShape {
-            detail: "a derived value that is not a decimal amount",
+            detail: "a derived value that is not an amount",
         });
     };
     let mut failures = Vec::new();
@@ -344,6 +494,13 @@ fn decimal_value(
             }
         }
     }
+    let declared = unit_sql(unit);
+    if carried != declared {
+        failures.push((
+            format!("(({carried}) IS DISTINCT FROM {declared})"),
+            "value",
+        ));
+    }
     Ok(LiveValue {
         sql: format!("({amount})::numeric"),
         failures,
@@ -351,7 +508,7 @@ fn decimal_value(
 }
 
 /// `max(x | body)` or `min(x | body)` as a whole value line, or a branch
-/// of one: the extremum of a decimal position over the body's matches, as
+/// of one: the extremum of an ordered position over the body's matches, as
 /// a LATERAL aggregate. The kernel raises where the body does, where a
 /// target is of another kind, and where nothing matches, in that order,
 /// and the row names each. Inside arithmetic it stays refused.
@@ -359,10 +516,21 @@ fn extremum_value(
     op: ExtremumOp,
     value: &Term,
     body: &Prop,
+    kind: &PredicateArgKind,
     env: &Env,
     ctx: &mut Ctx<'_>,
     laterals: &mut Vec<String>,
 ) -> Result<LiveValue, CompileReason> {
+    if !matches!(
+        kind,
+        PredicateArgKind::Decimal
+            | PredicateArgKind::Quantity(_)
+            | PredicateArgKind::Date
+            | PredicateArgKind::Timestamp
+            | PredicateArgKind::Duration
+    ) {
+        return Err(CompileReason::ValueKind { kind: kind.clone() });
+    }
     let queued = ctx.pending.len();
     let r = outside_consequent(ctx, |ctx| render_prop(body, env.clone(), ctx))?;
     if ctx.pending.len() != queued {
@@ -382,32 +550,22 @@ fn extremum_value(
         });
     }
     let (target, kind_test) = match value {
-        Term::Var(v) => {
-            let Some(Bound::Col(col)) = r.env.get(v) else {
+        Term::Var(v) => match r.env.get(v) {
+            Some(Bound::Col(col)) => {
+                let (target, foreign) = column_value(col, kind)?;
+                (target, format!("bool_or({foreign})"))
+            }
+            Some(Bound::Lit(value)) => (literal_value(value, kind)?.sql, "false".to_string()),
+            None => {
                 return Err(CompileReason::UnvalidatedShape {
                     detail: format!("extremum target unbound: {v}"),
                 });
-            };
-            if col.kind != PredicateArgKind::Decimal {
-                return Err(CompileReason::ValueKind {
-                    kind: col.kind.clone(),
-                });
             }
-            (
-                decimal_sql(col),
-                format!(
-                    "bool_or(({}.arguments -> {} ->> 'type') IS DISTINCT FROM 'decimal')",
-                    col.alias, col.position
-                ),
-            )
-        }
-        Term::Literal(Value::Decimal(d)) => (
-            format!("{}::numeric", quote_literal(&d.to_string())),
-            "false".to_string(),
-        ),
-        Term::Literal(_) | Term::Actor | Term::DecidedAt | Term::Wildcard => {
+        },
+        Term::Literal(value) => (literal_value(value, kind)?.sql, "false".to_string()),
+        Term::Actor | Term::DecidedAt | Term::Wildcard => {
             return Err(CompileReason::Construct {
-                construct: "extremum of a target that is not a decimal",
+                construct: "extremum of a target that is not a value",
             });
         }
     };
@@ -430,7 +588,7 @@ fn extremum_value(
     failures.push((format!("{alias}.f"), "extremum_kind"));
     failures.push((format!("{alias}.n = 0"), "extremum_empty"));
     Ok(LiveValue {
-        sql: format!("({alias}.m)::numeric"),
+        sql: format!("{alias}.m"),
         failures,
     })
 }
