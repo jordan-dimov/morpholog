@@ -18,9 +18,9 @@ use morpholog_core::{
 
 use super::arith::unit_sql;
 use super::{
-    Bound, ColRef, CompileReason, Ctx, Env, ErrorReport, Pending, Rendered, from_list, lift,
-    nested_scope, outside_consequent, quote_literal, render_claim, render_prop, seek_sql,
-    value_call_frame, value_sql,
+    Bound, ColRef, CompileReason, Ctx, Env, ErrorReport, Pending, Rendered, ScopeDraft, from_list,
+    joined, lift, nested_scope, or_all, outside_consequent, quote_literal, render_claim,
+    render_prop, seek_sql, value_call_frame, value_sql, violated,
 };
 use crate::sql_views::{column_sql_at, stored_kind_test};
 
@@ -59,11 +59,7 @@ pub(crate) fn compile_derived(
     let domain = render_prop(&derived.domain, Env::new(), &mut ctx);
     ctx.in_domain = false;
     let domain = nested_scope(domain?)?;
-    if domain.has_errors() {
-        return Err(CompileReason::ComparisonShape {
-            detail: "a derived domain that can raise",
-        });
-    }
+    let undecided = undecided(&domain)?;
     if domain.disjoins {
         return Err(CompileReason::DisjunctionShape {
             detail: "a derived domain ending in `or`",
@@ -83,8 +79,9 @@ pub(crate) fn compile_derived(
     )];
     let mut key_columns = Vec::with_capacity(derived.keys.len());
     // The conditions under which the row is not the kernel's, classed for
-    // the error column.
+    // the error column. Where the row may not be one at all comes first.
     let mut failures: Vec<(String, &'static str)> = Vec::new();
+    failures.extend(undecided.iter().map(|u| (u.clone(), "domain")));
     for (i, key) in derived.keys.iter().enumerate() {
         let Some(Bound::Col(col)) = domain.env.get(key) else {
             return Err(CompileReason::UnvalidatedShape {
@@ -137,10 +134,14 @@ pub(crate) fn compile_derived(
             }
         })?;
         let rendered = live_value(&value.expr, declared, &domain.env, &mut ctx, &mut laterals)?;
-        let computed = if rendered.failures.is_empty() {
+        let own: Vec<&str> = undecided
+            .iter()
+            .chain(rendered.failures.iter().map(|(c, _)| c))
+            .map(String::as_str)
+            .collect();
+        let computed = if own.is_empty() {
             rendered.sql
         } else {
-            let own: Vec<&str> = rendered.failures.iter().map(|(c, _)| c.as_str()).collect();
             format!(
                 "CASE WHEN {} THEN NULL ELSE {} END",
                 own.join(" OR "),
@@ -176,12 +177,15 @@ pub(crate) fn compile_derived(
 
     let mut from = vec![from_list(&domain)];
     from.extend(laterals);
+    // A row the domain cannot decide stands for its key, so that a
+    // certain row of the same key does not hide it.
+    let first = undecided.map(|u| format!(", {u} DESC")).unwrap_or_default();
     let select = format!(
-        "SELECT DISTINCT ON ({distinct})\n    {columns}\nFROM {from}\nWHERE {where_}\nORDER BY {distinct}",
+        "SELECT DISTINCT ON ({distinct})\n    {columns}\nFROM {from}\nWHERE {where_}\nORDER BY {distinct}{first}",
         distinct = distinct.join(", "),
         columns = columns.join(",\n    "),
         from = from.join(", "),
-        where_ = domain.conjunction(),
+        where_ = joined(&violated(&domain, "true".to_string())),
     );
     // A synthetic call table's columns are no predicate's positions.
     let required = ctx
@@ -190,6 +194,34 @@ pub(crate) fn compile_derived(
         .filter(|(predicate, _)| !predicate.as_str().starts_with(super::CALL_TABLE_PREFIX))
         .collect();
     Ok(LiveDerived { select, required })
+}
+
+/// Whether the domain cannot decide a row the view keeps. `None` where
+/// nothing in the domain can raise.
+///
+/// The view keeps a row where the kernel, reading the conditions from the
+/// left, finds them all true, or raises before one is false. So a kept row
+/// on which anything raises is undecided, and the test is never NULL: a
+/// comparison is NULL only over a value that makes it raise.
+///
+/// The row must be there to say so. A claim joined after the condition
+/// that raises could have none to join, and the row would be lost, so
+/// such a domain is refused.
+fn undecided(domain: &Rendered) -> Result<Option<String>, CompileReason> {
+    if !domain.has_errors() {
+        return Ok(None);
+    }
+    if domain
+        .probes
+        .iter()
+        .any(|d| d.aliases() != domain.aliases())
+    {
+        return Err(CompileReason::ComparisonShape {
+            detail: "a derived domain that can raise before its last claim pattern",
+        });
+    }
+    let raises: Vec<String> = domain.probes.iter().map(ScopeDraft::any).collect();
+    Ok(Some(or_all(&raises)))
 }
 
 /// One value of a live row: its SQL, of the column's type, and the
