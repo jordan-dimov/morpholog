@@ -84,15 +84,25 @@ enum Probe {
     KernelErrorAgreed,
 }
 
-/// Stage once, judge three times, roll back. The caller applies the
-/// contract.
-async fn probe_raw(
+/// What a check of one staged candidate answered.
+pub(crate) type Answer = Result<Option<SqlViolation>, PgError>;
+
+/// One staged candidate, as the kernel judged it and as each set's full
+/// and case-bound checks did.
+pub(crate) struct Judged {
+    pub(crate) kernel: Result<Outcome, EvalError>,
+    pub(crate) sets: Vec<(Answer, Answer)>,
+}
+
+/// Stage once, let the kernel and every set judge, roll back. `None` when
+/// the body itself rejected.
+pub(crate) async fn judge(
     pool: &PgPool,
     prepared: &PreparedProgram,
-    sql_set: &CompiledInvariantSet,
+    sql_sets: &[&CompiledInvariantSet],
     transformation_name: &str,
     args: Vec<EvalValue>,
-) -> Result<Probe, ProbeFailure> {
+) -> Result<Option<Judged>, ProbeFailure> {
     let mut transition = Transition {
         transformation_name: transformation_name.into(),
         args,
@@ -132,7 +142,7 @@ async fn probe_raw(
         tx.rollback()
             .await
             .map_err(|e| ProbeFailure::Pg(classify(e)))?;
-        return Ok(Probe::BodyRejected);
+        return Ok(None);
     };
     let asserted = asserted.clone();
     let retracted = retracted.clone();
@@ -158,32 +168,53 @@ async fn probe_raw(
         admission: &admission,
         effective: &effective,
     };
-    let stage1 = sql_set
-        .first_violation(
-            &mut tx,
-            Stage::Full,
-            &asserted,
-            &retracted,
-            &steps,
-            &fallback,
-        )
-        .await;
-    let stage2 = sql_set
-        .first_violation(
-            &mut tx,
-            Stage::CaseBound,
-            &effective.asserted,
-            &effective.retracted,
-            &steps,
-            &fallback,
-        )
-        .await;
+    let mut sets = Vec::new();
+    for sql_set in sql_sets {
+        let full = sql_set
+            .first_violation(
+                &mut tx,
+                Stage::Full,
+                &asserted,
+                &retracted,
+                &steps,
+                &fallback,
+            )
+            .await;
+        let case_bound = sql_set
+            .first_violation(
+                &mut tx,
+                Stage::CaseBound,
+                &effective.asserted,
+                &effective.retracted,
+                &steps,
+                &fallback,
+            )
+            .await;
+        sets.push((full, case_bound));
+    }
 
     // Observationally inert: every probe rolls back, whatever it saw.
     tx.rollback()
         .await
         .map_err(|e| ProbeFailure::Pg(classify(e)))?;
+    Ok(Some(Judged { kernel, sets }))
+}
 
+/// [`judge`] over one set. The caller applies the contract.
+async fn probe_raw(
+    pool: &PgPool,
+    prepared: &PreparedProgram,
+    sql_set: &CompiledInvariantSet,
+    transformation_name: &str,
+    args: Vec<EvalValue>,
+) -> Result<Probe, ProbeFailure> {
+    let Some(Judged { kernel, sets }) =
+        judge(pool, prepared, &[sql_set], transformation_name, args).await?
+    else {
+        return Ok(Probe::BodyRejected);
+    };
+    let [(stage1, stage2)] = <[_; 1]>::try_from(sets)
+        .unwrap_or_else(|_| unreachable!("one set gives one pair of answers"));
     let kernel = match kernel {
         Ok(outcome) => outcome,
         Err(expected) => {
@@ -212,7 +243,8 @@ async fn probe_raw(
     })))
 }
 
-enum ProbeFailure {
+#[derive(Debug)]
+pub(crate) enum ProbeFailure {
     Pg(PgError),
     /// The body itself could not be evaluated; no compiled check runs.
     Kernel(EvalError),

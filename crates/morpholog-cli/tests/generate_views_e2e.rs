@@ -440,6 +440,11 @@ fn derived_live_refuses_a_definition_outside_the_fragment_by_name() {
             "sum(d | Order(order: order, found: d, ..))",
             "a live view cannot compute a value of kind Duration, only show one a claim holds",
         ),
+        (
+            "Duration",
+            "duration(PT1H)",
+            "a live view cannot compute a value of kind Duration, only show one a claim holds",
+        ),
     ] {
         let source = format!(
             "program p\n\npredicate Order(order: Subject, found: {declared})\n    \

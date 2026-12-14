@@ -1252,3 +1252,43 @@ fn a_binding_call_under_a_sum_is_refused() {
         "sum outside the compiled fragment: a defined call under a sum that binds a parameter"
     );
 }
+
+/// Which rules are asked for their extremes first: two patterns that can
+/// each match many claims for a key, and one ordering between them.
+#[test]
+fn only_a_rule_over_two_many_sided_patterns_has_extremes() {
+    for (rule, expected) in [
+        ("Bid(c, x) and Ask(c, y) implies x < y", true),
+        ("Bid(_, x) and Ask(_, y) implies x < y", true),
+        ("forall p in (Bid(c, x) and Ask(c, y)): x < y", true),
+        // A limit is one claim per key, so the pairs are no more than the bids.
+        ("Bid(c, x) and Limit(c, y) implies x < y", false),
+        ("Limit(c, y) and Ask(c, x) implies x < y", false),
+        // The pairs differ in more than the value ordered.
+        ("Bid(c, x) and Ask(c, y) and c != #a implies x < y", false),
+        ("Bid(c, x) and Ask(c, y) implies x < y and y < 9", false),
+        ("Bid(c, x) and Ask(c, y) implies x < y + 1", false),
+        ("Bid(c, x) and Ask(c, y) implies x = y", false),
+        ("Bid(c, x) implies x < 9", false),
+        ("Bid(c, x) and Ask(c, x) and Ask(c, y) implies x < y", false),
+    ] {
+        let source = format!(
+            "program p
+predicate Bid(c: Subject, x: Decimal)
+predicate Ask(c: Subject, y: Decimal)
+predicate Limit(c: Subject, y: Decimal)
+    unique by (c)
+invariant ordered:
+    {rule}
+transformation bid(c, x):
+    admit Bid(c, x)
+"
+        );
+        let Ok(program) = morpholog_surface::parse_program(&source) else {
+            panic!("does not parse: {rule}");
+        };
+        let set = compiled(&program);
+        let (_, narrowed) = set.without_extremes();
+        assert_eq!(narrowed == 1, expected, "{rule}");
+    }
+}
