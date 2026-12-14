@@ -222,12 +222,9 @@ pub(crate) async fn connect(url: &str) -> anyhow::Result<PgPool> {
 }
 
 pub(crate) async fn connect_unchecked(url: &str) -> anyhow::Result<PgPool> {
-    // `postgres:///mydb?port=N` means "that port's socket, as me" to every
-    // other Postgres tool; sqlx alone looks for the default port's socket.
-    let defaulted = morpholog_postgres::with_connection_defaults(url);
-    PgPool::connect(&defaulted)
+    PgPool::connect(&connection_url(url)?)
         .await
-        .map_err(|err| connect_failed(url, err))
+        .map_err(connect_failed)
 }
 
 /// `connect`, capped at one connection, for sessions. A lockstep session
@@ -235,26 +232,37 @@ pub(crate) async fn connect_unchecked(url: &str) -> anyhow::Result<PgPool> {
 /// hold a session open. Checked the same way, so a session on a database
 /// this binary cannot serve refuses before its ready line.
 pub(crate) async fn connect_single(url: &str) -> anyhow::Result<PgPool> {
-    let defaulted = morpholog_postgres::with_connection_defaults(url);
-    let pool = morpholog_postgres::single_connection_pool(&defaulted)
+    let pool = morpholog_postgres::single_connection_pool(&connection_url(url)?)
         .await
-        .map_err(|err| connect_failed(url, err))?;
+        .map_err(connect_failed)?;
     morpholog_postgres::require_current_schema(&pool).await?;
     Ok(pool)
 }
 
+/// The URL as given, with what sqlx leaves out filled in: to every other
+/// Postgres tool `postgres:///mydb?port=N` means "that port's socket, as
+/// me". A value that is not a URL never reaches the driver. It may be a
+/// password, or hold one: sqlx takes `ops:secret@host/db` for a database
+/// called `secret@host/db`, and the server's error prints it.
+pub(crate) fn connection_url(url: &str) -> anyhow::Result<String> {
+    if !url.contains("://") {
+        return Err(anyhow::Error::new(ConnectFailed { source: None }));
+    }
+    Ok(morpholog_postgres::with_connection_defaults(url))
+}
+
 /// The connection itself failed, before any query. Its own type, so a
 /// command can tell it from every later failure without reading prose.
+/// With no source, the value given was not a URL.
 #[derive(Debug)]
 pub(crate) struct ConnectFailed {
-    source: Box<dyn std::error::Error + Send + Sync>,
-    not_a_url: bool,
+    source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
 impl std::fmt::Display for ConnectFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("failed to connect to PostgreSQL")?;
-        if self.not_a_url {
+        if self.source.is_none() {
             f.write_str(
                 " (the value is not a URL, as a bare database name is not: \
                  give one such as `postgres:///DBNAME`)",
@@ -266,19 +274,15 @@ impl std::fmt::Display for ConnectFailed {
 
 impl std::error::Error for ConnectFailed {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&*self.source)
+        self.source.as_deref().map(|source| source as _)
     }
 }
 
-/// `url` is the value as given, and is never echoed: a value that is not
-/// a URL may be a password set in the wrong place.
 pub(crate) fn connect_failed(
-    url: &str,
     err: impl Into<Box<dyn std::error::Error + Send + Sync>>,
 ) -> anyhow::Error {
     anyhow::Error::new(ConnectFailed {
-        source: err.into(),
-        not_a_url: !url.contains("://"),
+        source: Some(err.into()),
     })
 }
 
