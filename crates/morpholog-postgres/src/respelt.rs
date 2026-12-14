@@ -7,6 +7,9 @@
 //! table kept it, and a table that differs from it in any claim, spelling
 //! or admitter is refused rather than repaired: something other than this
 //! defect is wrong with it, and a merge would hide that.
+//!
+//! A table that holds no claim twice is left as it is, uncompared: to
+//! check it against the log is the verifier's work, not the migration's.
 
 use morpholog_core::ClaimInstance;
 use sqlx::{Acquire as _, PgConnection, PgPool, Postgres, Transaction};

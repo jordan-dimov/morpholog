@@ -1144,4 +1144,20 @@ mod tests {
         assert!(spelt_alike(&only_in_claims_table[0], &price("1")));
         assert!(spelt_alike(&only_in_replay[0], &price("1.0")));
     }
+
+    /// What a row did is spelt as what it proposed: the commit wrote both
+    /// from the same claims.
+    #[test]
+    fn operations_in_other_digits_do_not_follow_the_proposal() {
+        let act = AuditRow {
+            asserted_claims: vec![price("1.0")],
+            ..row(1, "set_price")
+        };
+        let follows = |spelt| {
+            let operation = Operation::new(Ins, &price(spelt));
+            follows_the_proposal(&act, &[operation]).unwrap()
+        };
+        assert!(follows("1.0"));
+        assert!(!follows("1"));
+    }
 }
