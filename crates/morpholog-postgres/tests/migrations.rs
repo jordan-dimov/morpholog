@@ -977,7 +977,7 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
         .expect("the database at 35 migrates");
     assert_eq!(
         report.applied.iter().map(|m| m.version).collect::<Vec<_>>(),
-        vec![36]
+        (36..=morpholog_postgres::head_version()).collect::<Vec<_>>()
     );
     let language: String = sqlx::query_scalar(
         "SELECT lanname::text FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang \

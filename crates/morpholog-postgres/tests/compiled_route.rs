@@ -1188,7 +1188,7 @@ async fn both_routes_bound_the_antecedent_to_the_touched_cases() {
         );
         assert!(
             outcomes[0].contains(&format!(
-                "var: Var(\"v\"), value: Subject(Subject(\"{first}\"))"
+                "var: Var(\"v\"), index: None, value: Subject(Subject(\"{first}\"))"
             )),
             "the earliest case is the witness: {outcomes:?}"
         );

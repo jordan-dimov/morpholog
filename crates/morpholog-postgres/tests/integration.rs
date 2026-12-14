@@ -1776,7 +1776,7 @@ async fn an_intent_repeated_in_one_act_is_refused_and_nothing_is_kept() {
     };
     assert_eq!(
         reason,
-        "emit failed: Ping('p') repeats an intent this act already emits"
+        "emit failed: Ping(#p) repeats an intent this act already emits"
     );
     assert_eq!(rule, None);
     assert!(list_audit_rows(&pool).await.unwrap().is_empty());

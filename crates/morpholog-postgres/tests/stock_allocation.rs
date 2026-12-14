@@ -267,6 +267,9 @@ async fn by_the_kernel(
                 | morpholog_core::RejectionReason::BindNone { name, witness, .. } => {
                     format!("{} at {:?}", name.as_ref().unwrap(), at(witness))
                 }
+                repeated @ morpholog_core::RejectionReason::RepeatedIntent { .. } => {
+                    unreachable!("the example repeats no intent: {repeated:?}")
+                }
             };
             decision(format!("rejected by {rule}"), &[], &[], &[], &trace)
         }

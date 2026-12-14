@@ -1425,4 +1425,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (33, 'index_positions'),
     (34, 'exact_fractions'),
     (35, 'timestamp_nanos_calendar'),
-    (36, 'function_bodies');
+    (36, 'function_bodies'),
+    (37, 'repeated_intent_refusals');
