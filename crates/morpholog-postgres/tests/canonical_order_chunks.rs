@@ -251,7 +251,7 @@ async fn the_byte_cap_is_the_arrays_exact_size() {
 /// PostgreSQL computes it, over every kind of value and the characters
 /// its JSON output escapes.
 #[tokio::test]
-async fn the_verifiers_claim_key_is_the_tables() {
+async fn the_verifiers_claim_key_is_the_databases() {
     let pool = test_pool().await;
     reset_db(&pool).await;
     let shapes: Vec<Vec<EvalValue>> = [
@@ -277,7 +277,8 @@ async fn the_verifiers_claim_key_is_the_tables() {
         .collect();
     common::seed_claims(&pool, &claims).await;
     let stored: Vec<(String, serde_json::Value, Vec<u8>)> = sqlx::query_as(
-        "SELECT predicate_name, arguments, arguments_hash FROM morpholog.claims ORDER BY predicate_name",
+        "SELECT predicate_name, arguments, morpholog.claim_digest(arguments)
+         FROM morpholog.claims ORDER BY predicate_name",
     )
     .fetch_all(&pool)
     .await

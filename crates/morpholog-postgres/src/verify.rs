@@ -5,12 +5,13 @@ use crate::checkpoints::TreeVerification;
 use crate::claims::ClaimRead;
 use crate::error::{PgError, classify, classify_checked_query};
 use crate::history::{
-    HistoryCheck, HistoryVerdict, LegacyDisagreement, ReplayConflict, sort_key, sorted,
+    HistoryCheck, HistoryVerdict, LegacyDisagreement, ReplayConflict, RespeltClaim, sort_key,
+    sorted,
 };
 use crate::propose::{
     REJECTION_KIND_BIND, REJECTION_KIND_EMIT, REJECTION_KIND_INVARIANT, REJECTION_KIND_REQUIRE,
 };
-use crate::replay::{EffectKind, RowEffect, Upkeep};
+use crate::replay::{EffectKind, Replay, RowEffect, Upkeep};
 use crate::role_rebindings::RoleRebindings;
 use crate::txn::{TxIsolation, begin_isolated_tx};
 use crate::witnesses::WitnessesReport;
@@ -43,6 +44,18 @@ pub enum VerifyOutcome {
         /// Currently-admitted claims confirmed.
         claims: usize,
     },
+    /// Replay reproduces the claims table, and the history held a claim in
+    /// two spellings on the way: a defect of the binaries before semantics
+    /// version 11, not tampering. While both were held, a rule checked in
+    /// SQL counted the claim twice, so a decision in that time may be
+    /// wrong. It does not pass: `rehearse` names what would be decided
+    /// otherwise, and the rules the record breaks now.
+    Respelt {
+        transitions: i64,
+        claims: usize,
+        /// In log order, whether or not the claim is still admitted.
+        respelt: Vec<RespeltClaim>,
+    },
     /// Everything holds except the legacy history, written before the log
     /// had one order: replayed from what it proposed, it does not reach
     /// the baseline the activation record names. Overlapping writers
@@ -58,6 +71,9 @@ pub enum VerifyOutcome {
         /// Claims the legacy replay holds, each with its admitter, that the
         /// baseline does not hold with the same admitter.
         legacy_only_in_replay: Vec<ClaimRead>,
+        /// As [`VerifyOutcome::Respelt`] lists them, when there are any.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        respelt: Vec<RespeltClaim>,
     },
     /// The two records disagree, or the log contradicts itself.
     Divergent {
@@ -70,6 +86,10 @@ pub enum VerifyOutcome {
         /// Rows whose record contradicts the history before them or the
         /// claims table, in log order.
         conflicts: Vec<ReplayConflict>,
+        /// As [`VerifyOutcome::Respelt`] lists them, when there are any:
+        /// known, and not what makes the records disagree.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        respelt: Vec<RespeltClaim>,
     },
 }
 
@@ -84,7 +104,9 @@ impl VerifyOutcome {
             transitions,
             admitted_by,
             legacy_disagreement,
+            respelt,
             mut conflicts,
+            ..
         } = history;
         let mut only_in_claims_table = Vec::new();
         let mut only_in_replay = Vec::new();
@@ -120,6 +142,7 @@ impl VerifyOutcome {
                 only_in_claims_table,
                 only_in_replay,
                 conflicts,
+                respelt,
             };
         }
         let claims = admitted_by.len();
@@ -132,6 +155,12 @@ impl VerifyOutcome {
                 claims,
                 legacy_only_in_baseline: only_in_baseline,
                 legacy_only_in_replay: only_in_replay,
+                respelt,
+            },
+            None if !respelt.is_empty() => VerifyOutcome::Respelt {
+                transitions,
+                claims,
+                respelt,
             },
             None => VerifyOutcome::Consistent {
                 transitions,
@@ -377,7 +406,9 @@ pub async fn coverage_replay(
     let mut tx = begin_isolated_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
     let mut tracker = CoverageTracker::new(program);
     let needs_pre = tracker.needs_pre_state();
-    let mut replay = State::default();
+    // The ordinary upkeep: this fold copies its state after a row when a
+    // rule reads the previous one.
+    let mut replay = Replay::new(Upkeep::Ordinary);
     // The previous transition's state, kept only when some antecedent uses
     // pre(...). Otherwise, and before the first transition, it is empty,
     // never absent, so pre(...) evaluates rather than errors.
@@ -390,6 +421,7 @@ pub async fn coverage_replay(
             break;
         }
         for row in rows {
+            let semantics_version = row.semantics_version();
             let ReplayRow {
                 transition_id,
                 transformation_name,
@@ -416,13 +448,11 @@ pub async fn coverage_replay(
                 .chain(asserted.iter())
                 .map(|c| c.predicate.clone())
                 .collect();
-            RowEffect {
+            replay.apply(&RowEffect {
                 transition_id,
+                semantics_version,
                 kind,
-            }
-            // The ordinary upkeep: this fold copies its state after a row
-            // when a rule reads the previous one.
-            .apply_to(&mut replay, Upkeep::Ordinary);
+            });
             if activation {
                 continue;
             }
@@ -430,7 +460,7 @@ pub async fn coverage_replay(
             // the transition still counts.
             tracker
                 .observe(
-                    &replay,
+                    replay.state(),
                     &pre_state,
                     &delta,
                     &transition_id.to_string(),
@@ -438,7 +468,7 @@ pub async fn coverage_replay(
                 )
                 .map_err(PgError::Kernel)?;
             if needs_pre {
-                pre_state = replay.clone();
+                pre_state = replay.state().clone();
             }
         }
     }
@@ -675,12 +705,19 @@ mod tests {
             only_in_claims_table: Vec::new(),
             only_in_replay: Vec::new(),
             conflicts: Vec::new(),
+            respelt: Vec::new(),
         };
         let indeterminate = VerifyOutcome::Indeterminate {
             transitions: 1,
             claims: 1,
             legacy_only_in_baseline: Vec::new(),
             legacy_only_in_replay: Vec::new(),
+            respelt: Vec::new(),
+        };
+        let respelt = VerifyOutcome::Respelt {
+            transitions: 1,
+            claims: 1,
+            respelt: Vec::new(),
         };
         let broken = TreeVerification::ChainBroken {
             detail: "a prev link is broken".to_string(),
@@ -692,6 +729,7 @@ mod tests {
         for failing in [
             report(divergent, intact(), None, None),
             report(indeterminate, intact(), None, None),
+            report(respelt, intact(), None, None),
             report(consistent(), broken, None, None),
             report(consistent(), intact(), Some(tampered_views), None),
             report(consistent(), intact(), None, Some(WitnessStanding::Invalid)),

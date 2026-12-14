@@ -11,13 +11,13 @@ use crate::audit_pages::AuditPages;
 use crate::checkpoints::{Checkpoint, TreeVerification};
 use crate::error::{PgError, classify};
 use crate::pack::{EvidencePack, verify_pack};
-use crate::replay::Upkeep;
+use crate::replay::{Replay, Upkeep};
 use crate::txn::{TxIsolation, begin_isolated_tx};
 use jiff::Timestamp;
 use morpholog_core::{
     BatchScore, CandidateScore, CandidateScorer, CaseOutcome, CaseResult, EvalError,
-    SCORE_FORMAT_VERSION, SCORE_SEMANTICS, ScoreError, SplitBoundaryReport, State,
-    ValidatedProgram, effective_delta,
+    SCORE_FORMAT_VERSION, SCORE_SEMANTICS, ScoreError, SplitBoundaryReport, ValidatedProgram,
+    effective_delta,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -77,7 +77,7 @@ fn build_scorer<'p>(program: &ValidatedProgram<'p>) -> Result<CandidateScorer<'p
 /// the replayed state and let the scorer observe the result. The live and
 /// offline drivers share this fold, so their scores cannot diverge.
 fn fold_rows<'a>(
-    replay: &mut State,
+    replay: &mut Replay,
     scorer: &mut CandidateScorer,
     rows: impl IntoIterator<Item = &'a AuditRow>,
     split: &mut Option<PendingSplit>,
@@ -92,12 +92,13 @@ fn fold_rows<'a>(
         // Read the effective delta before the state advances in place,
         // so no per-row snapshot is needed.
         if row.is_control() {
-            row.effect().apply_to(replay, Upkeep::Replay);
+            replay.apply(&row.effect());
             continue;
         }
-        let effective = effective_delta(replay, &row.asserted_claims, &row.retracted_claims);
-        row.effect().apply_to(replay, Upkeep::Replay);
-        scorer.observe_transition(replay, &effective, &row.transition_id.to_string())?;
+        let effective =
+            effective_delta(replay.state(), &row.asserted_claims, &row.retracted_claims);
+        replay.apply(&row.effect());
+        scorer.observe_transition(replay.state(), &effective, &row.transition_id.to_string())?;
     }
     Ok(())
 }
@@ -126,7 +127,7 @@ pub async fn score_candidate(
         }
         None => None,
     };
-    let mut replay = State::default();
+    let mut replay = Replay::new(Upkeep::Replay);
 
     let mut pages = AuditPages::new(None);
     loop {
@@ -197,7 +198,7 @@ pub fn score_candidate_against_pack(
         None => None,
     };
 
-    let mut replay = State::default();
+    let mut replay = Replay::new(Upkeep::Replay);
     fold_rows(&mut replay, &mut scorer, rows, &mut pending)?;
     if let Some(p) = pending.take() {
         scorer.mark_split(p.report);

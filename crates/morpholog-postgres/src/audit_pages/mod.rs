@@ -72,9 +72,15 @@ pub(crate) struct ReplayRow {
     pub(crate) audit_order: i64,
     pub(crate) act_ordinal: i32,
     pub(crate) operations: Option<serde_json::Value>,
+    pub(crate) semantics_version: Option<i64>,
 }
 
 impl ReplayRow {
+    pub(crate) fn semantics_version(&self) -> Option<u32> {
+        self.semantics_version
+            .map(|v| u32::try_from(v).unwrap_or(u32::MAX))
+    }
+
     pub(crate) fn position(&self) -> AuditPosition {
         AuditPosition {
             audit_order: self.audit_order.cast_unsigned(),
@@ -209,10 +215,10 @@ async fn replay_page(
                 ReplayRow,
                 "SELECT transition_id, transformation_name,
                         asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal,
-                        operations
+                        operations, semantics_version
                   FROM (SELECT transition_id, transformation_name,
                                asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal,
-                               operations,
+                               operations, semantics_version,
                                sum((transformation_name = $2)::int) OVER w AS chunks
                         FROM morpholog.audit
                         WINDOW w AS (ORDER BY audit_order, act_ordinal, committed_at, transition_id
@@ -240,10 +246,10 @@ async fn replay_page(
                 ReplayRow,
                 "SELECT transition_id, transformation_name,
                         asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal,
-                        operations
+                        operations, semantics_version
                   FROM (SELECT transition_id, transformation_name,
                                asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal,
-                               operations,
+                               operations, semantics_version,
                                sum((transformation_name = $6)::int) OVER w AS chunks
                         FROM morpholog.audit
                         WHERE (audit_order, act_ordinal, committed_at, transition_id) > ($4, $5, $2, $3)
@@ -276,10 +282,10 @@ async fn replay_page(
                 ReplayRow,
                 "SELECT transition_id, transformation_name,
                         asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal,
-                        operations
+                        operations, semantics_version
                   FROM (SELECT transition_id, transformation_name,
                                asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal,
-                               operations,
+                               operations, semantics_version,
                                sum((transformation_name = $6)::int) OVER w AS chunks
                         FROM morpholog.audit
                         WHERE (audit_order, act_ordinal, committed_at, transition_id) <= ($4, $5, $2, $3)
@@ -317,10 +323,10 @@ async fn replay_page(
                 ReplayRow,
                 "SELECT transition_id, transformation_name,
                         asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal,
-                        operations
+                        operations, semantics_version
                   FROM (SELECT transition_id, transformation_name,
                                asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal,
-                               operations,
+                               operations, semantics_version,
                                sum((transformation_name = $10)::int) OVER w AS chunks
                         FROM morpholog.audit
                         WHERE (audit_order, act_ordinal, committed_at, transition_id) > ($6, $7, $2, $3)

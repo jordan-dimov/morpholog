@@ -19,7 +19,7 @@ use crate::claim_key::arguments_hash;
 
 use jiff::Timestamp;
 use morpholog_core::{ClaimInstance, PredicateName};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
@@ -28,7 +28,7 @@ use crate::attestation::AuditAttestation;
 use crate::audit::{AuditRow, Operation, OperationKind};
 use crate::claims::ClaimRead;
 use crate::merkle::{Digest, Frontier, Hash, audit_leaf_hash};
-use crate::replay::EffectKind;
+use crate::replay::{Change, EffectKind, Spellings, Step};
 
 /// A row whose record contradicts the history before it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -276,10 +276,13 @@ impl ActivationFold {
 pub(crate) struct HistoryCheck {
     /// The replayed claims, each with the transition that admitted it.
     admitted_by: HashMap<ClaimInstance, Uuid>,
+    spellings: Spellings,
+    respelt: Vec<RespeltClaim>,
+    reported: HashSet<String>,
     legacy: Frontier,
     /// The activation once its first row is met, and the legacy replay
     /// as it stood then.
-    activation: Option<(ActivationFold, HashMap<ClaimInstance, Uuid>)>,
+    activation: Option<(ActivationFold, HashSet<(ClaimInstance, Uuid)>)>,
     /// Ordered rows have begun: after the record, or without one.
     activated: bool,
     /// The missing activation was reported once.
@@ -301,10 +304,23 @@ pub(crate) struct LegacyDisagreement {
     pub(crate) only_in_replay: Vec<ClaimRead>,
 }
 
+/// One claim the table kept twice, because a figure in it was written two
+/// ways: the spelling held first, and the one kept beside it. Rows decided
+/// before semantics version 11 could do this (#995). Each names the
+/// transition that admitted it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RespeltClaim {
+    pub first: ClaimRead,
+    pub again: ClaimRead,
+}
+
 pub(crate) struct HistoryVerdict {
     pub(crate) transitions: i64,
     pub(crate) admitted_by: HashMap<ClaimInstance, Uuid>,
     pub(crate) legacy_disagreement: Option<LegacyDisagreement>,
+    pub(crate) respelt: Vec<RespeltClaim>,
+    /// The spellings still held at the end beside those in `admitted_by`.
+    pub(crate) beside: Vec<(ClaimInstance, Uuid)>,
     pub(crate) conflicts: Vec<ReplayConflict>,
 }
 
@@ -324,17 +340,17 @@ impl HistoryCheck {
             EffectKind::Baseline { .. } | EffectKind::Activation { .. } => {
                 let leaf = audit_leaf_hash(row)?;
                 let (fold, replayed) = self.activation.get_or_insert_with(|| {
-                    (
-                        ActivationFold::begin(&self.legacy),
-                        std::mem::take(&mut self.admitted_by),
-                    )
+                    let replayed = kept(&self.admitted_by, &self.spellings);
+                    self.admitted_by.clear();
+                    (ActivationFold::begin(&self.legacy), replayed)
                 });
                 faults.extend(fold.push(row, leaf)?);
                 if matches!(effect.kind, EffectKind::Activation { .. }) {
                     // The chunks before the record left the baseline, each
                     // claim with its own admitter, in `admitted_by`.
-                    let only_in_baseline = unmatched(&self.admitted_by, replayed);
-                    let only_in_replay = unmatched(replayed, &self.admitted_by);
+                    let baseline = kept(&self.admitted_by, &self.spellings);
+                    let only_in_baseline = unmatched(&baseline, replayed);
+                    let only_in_replay = unmatched(replayed, &baseline);
                     if !only_in_baseline.is_empty() || !only_in_replay.is_empty() {
                         self.legacy_disagreement = Some(LegacyDisagreement {
                             only_in_baseline,
@@ -363,40 +379,40 @@ impl HistoryCheck {
                 if !follows_the_proposal(row, operations)? {
                     faults.push("the operations do not follow the claims it proposed".into());
                 }
-                // Presence as the row's own earlier operations left it.
-                let mut moved: HashMap<ClaimInstance, bool> = HashMap::new();
-                for op in operations {
-                    let claim = op.claim();
-                    let present = moved
-                        .get(&claim)
-                        .copied()
-                        .unwrap_or_else(|| self.admitted_by.contains_key(&claim));
-                    match op.op {
-                        OperationKind::Del => moved.insert(claim.clone(), false),
-                        OperationKind::Ins => moved.insert(claim.clone(), true),
-                        OperationKind::Noop => None,
-                    };
-                    let fault = match op.op {
-                        _ if op.asserted_in.is_some() => Some(
-                            "names the transition that admitted it, which only the baseline may",
-                        ),
-                        OperationKind::Del if !present => Some("finds no such claim"),
-                        OperationKind::Ins if present => Some("finds the claim already present"),
-                        _ => None,
-                    };
-                    if let Some(fault) = fault {
-                        faults.push(format!(
-                            "{} {} {} {fault}",
-                            op_name(op.op),
-                            claim.predicate,
-                            serde_json::to_string(&claim.args)?
-                        ));
-                    }
+                for op in operations.iter().filter(|op| op.asserted_in.is_some()) {
+                    faults.push(format!(
+                        "{} names the transition that admitted it, which only the baseline may",
+                        rendered(op.op, &op.claim())
+                    ));
                 }
             }
         }
         faults.extend(self.chronology.observe(row));
-        effect.apply_to_provenance(&mut self.admitted_by);
+        let ordered = matches!(effect.kind, EffectKind::Ordered { .. });
+        let mut respelt = Vec::new();
+        effect.apply_noting(
+            &mut self.admitted_by,
+            &mut self.spellings,
+            |change, step| match (change, step) {
+                (_, Step::Respelt(found)) => respelt.push(found),
+                (Change::Admit(claim, _), Step::AlreadyHeld) if ordered => faults.push(format!(
+                    "{} finds the claim already present",
+                    rendered(OperationKind::Ins, claim)
+                )),
+                (Change::Retract(claim), Step::NotHeld) if ordered => faults.push(format!(
+                    "{} finds no such claim",
+                    rendered(OperationKind::Del, claim)
+                )),
+                _ => {}
+            },
+        );
+        for found in respelt {
+            // The baseline holds again what the legacy rows before it did.
+            // By text: two spellings from one act are equal claims.
+            if self.reported.insert(serde_json::to_string(&found.again)?) {
+                self.respelt.push(found);
+            }
+        }
         self.conflicts
             .extend(faults.into_iter().map(|detail| ReplayConflict {
                 transition_id: row.transition_id,
@@ -418,19 +434,33 @@ impl HistoryCheck {
             transitions: self.transitions,
             admitted_by: self.admitted_by,
             legacy_disagreement: self.legacy_disagreement,
+            respelt: self.respelt,
+            beside: self.spellings.beside().cloned().collect(),
             conflicts: self.conflicts,
         }
     }
 }
 
+/// What the table kept at this point of the replay: every claim, in each
+/// spelling it was held in, with that spelling's admitter.
+fn kept(
+    admitted_by: &HashMap<ClaimInstance, Uuid>,
+    spellings: &Spellings,
+) -> HashSet<(ClaimInstance, Uuid)> {
+    admitted_by
+        .iter()
+        .map(|(claim, by)| (claim.clone(), *by))
+        .chain(spellings.beside().cloned())
+        .collect()
+}
+
 /// The claims of `side` that `other` does not hold with the same admitter.
 fn unmatched(
-    side: &HashMap<ClaimInstance, Uuid>,
-    other: &HashMap<ClaimInstance, Uuid>,
+    side: &HashSet<(ClaimInstance, Uuid)>,
+    other: &HashSet<(ClaimInstance, Uuid)>,
 ) -> Vec<ClaimRead> {
     let mut reads: Vec<ClaimRead> = side
-        .iter()
-        .filter(|(claim, by)| other.get(*claim) != Some(*by))
+        .difference(other)
         .map(|(claim, by)| ClaimRead {
             claim: claim.clone(),
             asserted_in: *by,
@@ -463,6 +493,15 @@ fn follows_the_proposal(
                     && op.args == claim.args
                     && (op.op == OperationKind::Del) == deletes
             }))
+}
+
+fn rendered(op: OperationKind, claim: &ClaimInstance) -> String {
+    format!(
+        "{} {} {}",
+        op_name(op),
+        claim.predicate,
+        serde_json::to_string(&claim.args).unwrap_or_default()
+    )
 }
 
 fn op_name(op: OperationKind) -> &'static str {
@@ -858,5 +897,233 @@ mod tests {
             .expect("X was replayed, not kept");
         assert_eq!(disagreement.only_in_replay.len(), 1);
         assert!(disagreement.only_in_baseline.is_empty());
+    }
+
+    fn price(spelt: &str) -> ClaimInstance {
+        ClaimInstance {
+            predicate: "Price".into(),
+            args: vec![EvalValue::Decimal(spelt.parse().unwrap())],
+        }
+    }
+
+    /// What the verifier makes of acts after a record that activated an
+    /// empty table: each a semantics version and its operations, with ids
+    /// from 10.
+    fn acts(acts: &[(u32, &[(OperationKind, &str)])]) -> HistoryVerdict {
+        let activation = record(&[], &[], 2);
+        let start = activation.ordered_at.unwrap();
+        let mut check = HistoryCheck::default();
+        check.push(&activation).unwrap();
+        for (i, (semantics, operations)) in acts.iter().enumerate() {
+            let n = u32::try_from(i).unwrap();
+            let on = |kind| {
+                let mut claims = Vec::new();
+                for (op, spelt) in *operations {
+                    if *op == kind {
+                        claims.push(price(spelt));
+                    }
+                }
+                claims
+            };
+            let at = start + jiff::SignedDuration::from_secs(i64::from(n) + 1);
+            check
+                .push(&AuditRow {
+                    semantics_version: Some(*semantics),
+                    asserted_claims: on(OperationKind::Ins),
+                    retracted_claims: on(OperationKind::Del),
+                    operations: Some(
+                        operations
+                            .iter()
+                            .map(|(op, spelt)| Operation::new(*op, &price(spelt)))
+                            .collect(),
+                    ),
+                    transition_id: Uuid::from_u128(10 + u128::from(n)),
+                    transformation_name: "set_price".into(),
+                    attestation: Some(AuditAttestation::Gateway {
+                        authenticated_by: "w".into(),
+                        authenticated_by_oid: None,
+                    }),
+                    arguments: Vec::new(),
+                    parameters: Some(Vec::new()),
+                    audit_order: Some(2 + u64::from(n)),
+                    act_ordinal: Some(0),
+                    ordered_at: Some(at),
+                    ..activation.clone()
+                })
+                .unwrap();
+        }
+        check.finish()
+    }
+
+    /// The spellings held at the end, the first held first, each with its
+    /// admitter; and each pair reported.
+    fn held(verdict: &HistoryVerdict) -> (Vec<(String, u128)>, Vec<(String, String)>) {
+        let text = |claim: &ClaimInstance| match &claim.args[0] {
+            EvalValue::Decimal(d) => d.to_string(),
+            other => panic!("{other:?}"),
+        };
+        (
+            verdict
+                .admitted_by
+                .iter()
+                .chain(verdict.beside.iter().map(|(claim, by)| (claim, by)))
+                .map(|(claim, by)| (text(claim), by.as_u128()))
+                .collect(),
+            verdict
+                .respelt
+                .iter()
+                .map(|r| (text(&r.first.claim), text(&r.again.claim)))
+                .collect(),
+        )
+    }
+
+    fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
+            .collect()
+    }
+
+    use OperationKind::{Del, Ins};
+
+    /// Rows from before version 11 are read as their table kept them, and
+    /// a later one merges what is left.
+    #[test]
+    fn an_old_row_is_read_by_spelling_and_a_new_one_by_value() {
+        // Dropping one spelling leaves the other. `1` is equal to it, so a
+        // replay by value would say the claim is gone.
+        let one_left = acts(&[(9, &[(Ins, "1")]), (9, &[(Ins, "1.0")]), (9, &[(Del, "1")])]);
+        assert!(one_left.conflicts.is_empty(), "{:?}", one_left.conflicts);
+        assert_eq!(
+            held(&one_left),
+            (vec![("1.0".into(), 11)], owned(&[("1", "1.0")]))
+        );
+
+        // Both gone, and two more: the first of those is the one held first.
+        let again: &[(u32, &[(OperationKind, &str)])] = &[
+            (9, &[(Ins, "1.00")]),
+            (9, &[(Ins, "1.0")]),
+            (9, &[(Del, "1.00"), (Del, "1.0")]),
+            (9, &[(Ins, "1.000")]),
+            (9, &[(Ins, "1")]),
+        ];
+        let reported = owned(&[("1.00", "1.0"), ("1.000", "1")]);
+        let before = acts(again);
+        assert!(before.conflicts.is_empty(), "{:?}", before.conflicts);
+        assert_eq!(
+            held(&before),
+            (
+                vec![("1.000".into(), 13), ("1".into(), 14)],
+                reported.clone()
+            )
+        );
+
+        // A first act at version 11 drops the claim by the other spelling.
+        let mut after = again.to_vec();
+        after.push((11, &[(Del, "1")]));
+        let after = acts(&after);
+        assert!(after.conflicts.is_empty(), "{:?}", after.conflicts);
+        assert_eq!(held(&after), (vec![], reported));
+
+        // Two spellings from one act are both reported.
+        let in_one = acts(&[(9, &[(Ins, "1"), (Ins, "1.0"), (Ins, "1.00")])]);
+        assert_eq!(held(&in_one).1, owned(&[("1", "1.0"), ("1", "1.00")]));
+
+        // Held twice and dropped whole within the act that respelt it.
+        let passing = acts(&[
+            (9, &[(Ins, "1")]),
+            (9, &[(Ins, "1.0"), (Del, "1"), (Del, "1.0")]),
+        ]);
+        assert!(passing.conflicts.is_empty(), "{:?}", passing.conflicts);
+        assert_eq!(held(&passing), (vec![], owned(&[("1", "1.0")])));
+    }
+
+    /// Reading by spelling forgives the one defect and nothing beside it.
+    #[test]
+    fn reading_by_spelling_is_as_strict_as_the_old_table() {
+        let faults = |history: &[(u32, &[(OperationKind, &str)])], fault: &str| {
+            let found: Vec<String> = acts(history)
+                .conflicts
+                .into_iter()
+                .map(|c| c.detail)
+                .collect();
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_names(&found, fault);
+        };
+        faults(
+            &[(9, &[(Ins, "1")]), (9, &[(Ins, "1")])],
+            "\"1\"}] finds the claim already",
+        );
+        faults(
+            &[
+                (9, &[(Ins, "1")]),
+                (9, &[(Ins, "1.0")]),
+                (9, &[(Ins, "1.0")]),
+            ],
+            "\"1.0\"}] finds the claim already",
+        );
+        faults(
+            &[(9, &[(Ins, "1")]), (9, &[(Del, "1.0")])],
+            "\"1.0\"}] finds no such claim",
+        );
+        // By value there is one claim, however it is written.
+        faults(
+            &[(11, &[(Ins, "1")]), (11, &[(Ins, "1.0")])],
+            "\"1.0\"}] finds the claim already",
+        );
+        // An older version named after a row at 11 changes nothing.
+        faults(
+            &[
+                (9, &[(Ins, "2")]),
+                (11, &[(Ins, "1")]),
+                (9, &[(Ins, "1.0")]),
+            ],
+            "\"1.0\"}] finds the claim already",
+        );
+    }
+
+    /// A baseline lists the table by key, so it says which spelling came
+    /// first by the admitters, and reports no pair the legacy rows did.
+    #[test]
+    fn a_claim_held_twice_crosses_the_activation() {
+        let legacy: Vec<AuditRow> = [(1, "1"), (2, "1.0"), (3, "1.00")]
+            .into_iter()
+            .map(|(n, spelt)| AuditRow {
+                asserted_claims: vec![price(spelt)],
+                ..row(n, "set_price")
+            })
+            .collect();
+        let mut operations: Vec<Operation> = legacy
+            .iter()
+            .map(|row| Operation {
+                asserted_in: Some(row.transition_id),
+                ..Operation::new(Ins, &row.asserted_claims[0])
+            })
+            .collect();
+        operations.sort_by_key(|op| arguments_hash(&op.args).unwrap());
+        assert_ne!(
+            operations[0].asserted_in,
+            Some(Uuid::from_u128(1)),
+            "the key's order is not the order of admission here"
+        );
+        let chunk = AuditRow {
+            operations: Some(operations),
+            ..control(4, BASELINE, 0, legacy[0].committed_at)
+        };
+        let activation = record(&legacy, std::slice::from_ref(&chunk), 5);
+        let mut check = HistoryCheck::default();
+        for row in legacy.iter().chain([&chunk, &activation]) {
+            check.push(row).unwrap();
+        }
+        let verdict = check.finish();
+        assert!(verdict.conflicts.is_empty(), "{:?}", verdict.conflicts);
+        assert!(verdict.legacy_disagreement.is_none());
+        assert_eq!(
+            held(&verdict),
+            (
+                vec![("1".into(), 1), ("1.0".into(), 2), ("1.00".into(), 3)],
+                owned(&[("1", "1.0"), ("1", "1.00")])
+            )
+        );
     }
 }

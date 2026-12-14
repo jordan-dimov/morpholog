@@ -13,18 +13,20 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::admission::{EffectiveDelta, effective_delta};
+use crate::admission::{Admission, EffectiveDelta, effective_delta};
 use crate::coverage::RefusalKind;
+use crate::derive::{Diagnosis, eval_invariant_over, invariant_witness_over};
 use crate::eval::EvalError;
-use crate::ir::{Subject, TransformationName};
+use crate::fold::mentions_pre;
+use crate::ir::{Invariant, Subject, TransformationName};
 use crate::prepared::PreparedProgram;
 use crate::propose::{Compared, Decided, RejectionReason, Transition, WitnessBinding};
-use crate::state::{ClaimInstance, IntentInstance, State};
+use crate::state::{ClaimInstance, IntentInstance, State, StateRef};
 use crate::{EvalValue, SEMANTICS_VERSION};
 
 /// Bumped when the report shape changes incompatibly. New optional
 /// fields do not bump it.
-pub const REHEARSAL_FORMAT_VERSION: u32 = 2;
+pub const REHEARSAL_FORMAT_VERSION: u32 = 3;
 /// What each row was decided against: the recorded deltas applied in
 /// canonical audit order, which for a serial history is the state the
 /// proposal saw.
@@ -64,6 +66,34 @@ pub struct RehearsalReport {
     pub refusals: Vec<RuleRefusals>,
     /// Every row not decided the same way, in canonical order.
     pub differences: Vec<RowReport>,
+    pub final_record: FinalRecord,
+}
+
+/// The state the rows build, judged whole. A proposal is checked over the
+/// cases it touches, so a case broken earlier can stand unnoticed; this is
+/// the one answer about the record as it stands.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct FinalRecord {
+    /// The candidate's rules it does not satisfy, in programme order.
+    pub broken: Vec<BrokenRule>,
+    /// Rules that read `pre(...)`: they judge a change, not a state.
+    pub not_judged: Vec<String>,
+}
+
+/// A rule the final state breaks, with one case that breaks it.
+#[derive(Debug, Clone, Serialize)]
+pub struct BrokenRule {
+    pub rule: String,
+    /// Absent when the kernel could pin the failure to no bindings.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub witness: Vec<WitnessBinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compared: Option<Compared>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub compared_branches: Vec<Compared>,
+    /// The kernel's error, when the rule could not be evaluated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -310,7 +340,9 @@ impl<'p> Rehearsal<'p> {
         }
     }
 
-    pub fn into_report(self) -> RehearsalReport {
+    /// The report, with `end`, the state after the last row, judged whole.
+    pub fn into_report(self, end: &State) -> RehearsalReport {
+        let final_record = self.judge(end);
         let program = self.program.validated();
         let program = program.as_program();
         RehearsalReport {
@@ -332,8 +364,47 @@ impl<'p> Rehearsal<'p> {
                 })
                 .collect(),
             differences: self.differences,
+            final_record,
         }
     }
+
+    fn judge(&self, end: &State) -> FinalRecord {
+        let admission = self.program.admission();
+        let mut judged = FinalRecord::default();
+        for invariant in admission.invariants() {
+            if mentions_pre(&invariant.body) {
+                judged.not_judged.push(invariant.name.to_string());
+                continue;
+            }
+            let found = violation(invariant, end, &admission);
+            let error = found.as_ref().err().map(ToString::to_string);
+            let Some(diagnosis) = found.unwrap_or_else(|_| Some(Diagnosis::default())) else {
+                continue;
+            };
+            judged.broken.push(BrokenRule {
+                rule: invariant.name.to_string(),
+                witness: diagnosis.witness,
+                compared: diagnosis.compared,
+                compared_branches: diagnosis.compared_branches,
+                error,
+            });
+        }
+        judged
+    }
+}
+
+/// Where `state` breaks `invariant`, if anywhere.
+fn violation(
+    invariant: &Invariant,
+    state: &State,
+    admission: &Admission<'_>,
+) -> Result<Option<Diagnosis>, EvalError> {
+    let (view, definitions) = (StateRef::Owned(state), admission.definitions());
+    let numbering = admission.numbering();
+    if eval_invariant_over(invariant, view, None, definitions, numbering)? {
+        return Ok(None);
+    }
+    invariant_witness_over(invariant, view, None, definitions, numbering).map(Some)
 }
 
 /// The first refusing rule, as `propose` stops there.
@@ -493,7 +564,7 @@ mod tests {
                 committed_at: jiff::Timestamp::UNIX_EPOCH,
             },
         );
-        let report = rehearsal.into_report();
+        let report = rehearsal.into_report(&pre);
         assert_eq!(report.contract, REHEARSAL_CONTRACT);
         assert_eq!(report.totals.same, 1);
         assert_eq!(report.totals.would_reject, 1);
@@ -551,7 +622,7 @@ mod tests {
                 committed_at: jiff::Timestamp::UNIX_EPOCH,
             },
         );
-        let report = rehearsal.into_report();
+        let report = rehearsal.into_report(&State::default());
         assert_eq!(report.totals.same, 1, "{:?}", report.differences);
     }
 
@@ -601,7 +672,7 @@ mod tests {
                 },
             );
         }
-        let report = rehearsal.into_report();
+        let report = rehearsal.into_report(&pre);
         let because: Vec<Unreplayable> = report
             .differences
             .iter()
@@ -682,7 +753,7 @@ mod tests {
                 committed_at: jiff::Timestamp::UNIX_EPOCH,
             },
         );
-        let report = rehearsal.into_report();
+        let report = rehearsal.into_report(&pre);
         assert_eq!((report.totals.same, report.totals.unreplayable), (1, 1));
         assert!(
             matches!(&report.differences[0].class, RowClass::Unreplayable { reason, .. } if reason.contains("records no draws")),

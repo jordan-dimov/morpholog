@@ -176,7 +176,7 @@ fn a_rehearsal_behind_unrelated_state_clones_nothing_and_rebuilds_nothing() {
     );
     let after = crate::tally::snapshot();
 
-    let report = rehearsal.into_report();
+    let report = rehearsal.into_report(&state);
     assert_eq!(
         (
             report.totals.same,

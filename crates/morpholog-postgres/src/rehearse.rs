@@ -8,7 +8,7 @@ use crate::checkpoints::{Checkpoint, TreeVerification};
 use crate::clock::{self, Span};
 use crate::error::{PgError, classify};
 use crate::pack::{EvidencePack, verify_pack};
-use crate::replay::Upkeep;
+use crate::replay::{Replay, Upkeep};
 use crate::txn::{TxIsolation, begin_isolated_tx};
 use morpholog_core::{PreparedProgram, RecordedProposal, Rehearsal, RehearsalReport, State};
 use sqlx::PgPool;
@@ -25,20 +25,19 @@ pub struct RehearsalProgress {
 const PROGRESS_CHUNK: usize = 1_000;
 
 fn rehearse_rows<'a>(
-    replay: &mut State,
+    replay: &mut Replay,
     rehearsal: &mut Rehearsal<'_>,
     rows: impl IntoIterator<Item = &'a AuditRow>,
-    upkeep: Upkeep,
 ) {
     for row in rows {
         if row.is_control() {
-            advance(replay, row, upkeep);
+            advance(replay, row);
             continue;
         }
         let deciding = clock::start();
         let transition_id = row.transition_id.to_string();
         rehearsal.observe(
-            replay,
+            replay.state(),
             &RecordedProposal {
                 transition_id: &transition_id,
                 transformation: row.transformation_name.as_str(),
@@ -54,22 +53,26 @@ fn rehearse_rows<'a>(
             },
         );
         clock::stop(Span::Decide, deciding);
-        advance(replay, row, upkeep);
+        advance(replay, row);
     }
 }
 
-fn advance(replay: &mut State, row: &AuditRow, upkeep: Upkeep) {
+fn advance(replay: &mut Replay, row: &AuditRow) {
     let advancing = clock::start();
-    row.effect().apply_to(replay, upkeep);
+    replay.apply(&row.effect());
     clock::stop(Span::Advance, advancing);
 }
 
 /// The fold's step after each decision: the replay state advanced by the
 /// row's recorded effect, whatever the candidate decided. Public for a
-/// measurement that times the decisions apart from this step.
+/// measurement that times the decisions apart from this step, over a
+/// record that keeps no claim in two spellings.
 #[doc(hidden)]
 pub fn advance_recorded(replay: &mut State, row: &AuditRow) {
-    row.effect().apply_to(replay, Upkeep::Replay);
+    let mut step = Replay::new(Upkeep::Replay);
+    std::mem::swap(&mut step.live.state, replay);
+    step.apply(&row.effect());
+    std::mem::swap(&mut step.live.state, replay);
 }
 
 /// Rehearse a candidate over the full committed audit log, read in one
@@ -88,7 +91,7 @@ pub async fn rehearse_candidate(
         .map_err(classify)?
         .count;
     let total = u64::try_from(rows).unwrap_or(0);
-    let mut replay = State::default();
+    let mut replay = Replay::new(Upkeep::Replay);
     let mut pages = AuditPages::new(None);
     let mut done = 0u64;
     loop {
@@ -96,12 +99,12 @@ pub async fn rehearse_candidate(
         if page.is_empty() {
             break;
         }
-        rehearse_rows(&mut replay, &mut rehearsal, &page, Upkeep::Replay);
+        rehearse_rows(&mut replay, &mut rehearsal, &page);
         done += page.len() as u64;
         on_progress(RehearsalProgress { done, total });
     }
     tx.commit().await.map_err(classify)?;
-    Ok(rehearsal.into_report())
+    Ok(rehearsal.into_report(replay.state()))
 }
 
 /// Rehearse a candidate offline over a complete-prefix evidence pack,
@@ -140,21 +143,16 @@ pub fn rehearse_recorded(
     on_progress: &mut dyn FnMut(RehearsalProgress),
 ) -> RehearsalReport {
     let mut rehearsal = Rehearsal::new(program);
-    let mut replay = State::default();
+    let mut replay = Replay::new(Upkeep::Replay);
     let total = rows.len() as u64;
     for (done, chunk) in rows.chunks(PROGRESS_CHUNK).enumerate() {
-        rehearse_rows(
-            &mut replay,
-            &mut rehearsal,
-            chunk.iter().copied(),
-            Upkeep::Replay,
-        );
+        rehearse_rows(&mut replay, &mut rehearsal, chunk.iter().copied());
         on_progress(RehearsalProgress {
             done: ((done + 1) * PROGRESS_CHUNK).min(rows.len()) as u64,
             total,
         });
     }
-    rehearsal.into_report()
+    rehearsal.into_report(replay.state())
 }
 
 #[cfg(test)]
@@ -305,28 +303,26 @@ mod tests {
             ));
         }
 
-        let mut ordinary = State::default();
-        let mut replayed = State::default();
+        let mut ordinary = Replay::new(Upkeep::Ordinary);
+        let mut replayed = Replay::new(Upkeep::Replay);
         let mut ordinary_rehearsal = Rehearsal::new(&prepared);
         let mut replay_rehearsal = Rehearsal::new(&prepared);
         let (mut ordinary_rebuilds, mut replay_rebuilds) = (0, 0);
         let rebuilds = || morpholog_core::tally::snapshot()[2];
         for (n, row) in rows.iter().enumerate() {
             let before = rebuilds();
-            rehearse_rows(
-                &mut ordinary,
-                &mut ordinary_rehearsal,
-                [row],
-                Upkeep::Ordinary,
-            );
+            rehearse_rows(&mut ordinary, &mut ordinary_rehearsal, [row]);
             ordinary_rebuilds += rebuilds() - before;
             let before = rebuilds();
-            rehearse_rows(&mut replayed, &mut replay_rehearsal, [row], Upkeep::Replay);
+            rehearse_rows(&mut replayed, &mut replay_rehearsal, [row]);
             replay_rebuilds += rebuilds() - before;
-            assert!(ordinary == replayed, "the states part after row {n}");
+            assert!(
+                ordinary.state() == replayed.state(),
+                "the states part after row {n}"
+            );
         }
-        let ordinary_report = ordinary_rehearsal.into_report();
-        let replay_report = replay_rehearsal.into_report();
+        let ordinary_report = ordinary_rehearsal.into_report(ordinary.state());
+        let replay_report = replay_rehearsal.into_report(replayed.state());
         assert_eq!(
             serde_json::to_value(&ordinary_report).unwrap(),
             serde_json::to_value(&replay_report).unwrap(),

@@ -1,9 +1,9 @@
 {
-  "rehearsal_format_version": 2,
+  "rehearsal_format_version": 3,
   "contract": "canonical_audit_prefix_v1",
   "program": "candidate",
   "program_hash": "sha256:e27802aee5ee725a44571267e237fc7c7d120980f32538cca546ba994490d852",
-  "semantics_version": 10,
+  "semantics_version": 11,
   "transitions_replayed": 5,
   "totals": {
     "same": 1,
@@ -143,5 +143,47 @@
       "because": "no_such_act",
       "reason": "the candidate has no transformation `vanished`"
     }
-  ]
+  ],
+  "final_record": {
+    "broken": [
+      {
+        "rule": "position_within_limit",
+        "witness": [
+          {
+            "var": "book",
+            "value": {
+              "type": "subject",
+              "value": "A"
+            }
+          },
+          {
+            "var": "cap",
+            "value": {
+              "type": "decimal",
+              "value": "10"
+            }
+          },
+          {
+            "var": "qty",
+            "value": {
+              "type": "decimal",
+              "value": "50"
+            }
+          }
+        ],
+        "compared": {
+          "op": "<=",
+          "left": {
+            "type": "decimal",
+            "value": "50"
+          },
+          "right": {
+            "type": "decimal",
+            "value": "10"
+          }
+        }
+      }
+    ],
+    "not_judged": []
+  }
 }

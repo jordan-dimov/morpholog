@@ -755,17 +755,27 @@ impl State {
         }
     }
 
-    /// Whether an exact copy of `claim` is admitted.
+    /// Whether a claim equal to `claim` is admitted.
     pub(crate) fn contains(&self, claim: &ClaimInstance) -> bool {
+        self.held(claim).is_some()
+    }
+
+    /// The admitted claim equal to `claim`, as it was written: its figures
+    /// may have other trailing zeros.
+    pub fn held(&self, claim: &ClaimInstance) -> Option<&ClaimInstance> {
         self.base
             .candidates_for(claim)
             .iter()
-            .any(|&i| !self.dead_base.contains(&i) && self.base.claims[i] == *claim)
-            || self
-                .overlay
-                .candidates_for(claim)
-                .iter()
-                .any(|&i| !self.dead_overlay[i] && self.overlay.claims[i] == *claim)
+            .filter(|i| !self.dead_base.contains(i))
+            .map(|&i| &self.base.claims[i])
+            .chain(
+                self.overlay
+                    .candidates_for(claim)
+                    .iter()
+                    .filter(|&&i| !self.dead_overlay[i])
+                    .map(|&i| &self.overlay.claims[i]),
+            )
+            .find(|held| **held == *claim)
     }
 
     /// All admitted claims in logical order. Read-only.

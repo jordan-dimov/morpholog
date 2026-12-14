@@ -23,7 +23,8 @@ pub async fn reset_database(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
 
 /// [`reset_database`] as a database stood before the canonical order:
 /// the ordering trigger off, so a test can write the rows an older binary
-/// wrote. [`activate`] then does what the migration does.
+/// wrote, and claims keyed by their text, which the baseline's order
+/// follows. [`activate`] then does what the migration does.
 pub async fn reset_before_activation(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
     use crate::error::classify;
     let mut tx = pool.begin().await.map_err(classify)?;
@@ -35,11 +36,27 @@ pub async fn reset_before_activation(pool: &sqlx::PgPool) -> Result<(), crate::P
         .execute(&mut *tx)
         .await
         .map_err(classify)?;
+    sqlx::raw_sql(KEYED_BY_TEXT)
+        .execute(&mut *tx)
+        .await
+        .map_err(classify)?;
     tx.commit().await.map_err(classify)
 }
 
+/// Key the claims table by the arguments' text until the next reset, as
+/// before migration 38: a claim can be held twice, and a row no codec
+/// writes can be stored.
+pub async fn key_claims_by_text(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
+    sqlx::raw_sql(KEYED_BY_TEXT)
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(crate::error::classify)
+}
+
 /// Turn the ordering trigger back on and write the activation over
-/// the rows already in the log, as migration 27 does.
+/// the rows already in the log, as migration 27 does, then key claims by
+/// value, as migration 38 does.
 pub async fn activate(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
     use crate::error::classify;
     let mut tx = pool.begin().await.map_err(classify)?;
@@ -55,8 +72,21 @@ pub async fn activate(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
     .await
     .map_err(classify)?;
     crate::activation::write_activation_record(&mut tx).await?;
+    crate::respelt::merge(&mut tx).await?;
+    sqlx::raw_sql(
+        "ALTER TABLE morpholog.claims
+             ALTER COLUMN arguments_hash SET EXPRESSION AS (morpholog.claim_key_v1(arguments))",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(classify)?;
     tx.commit().await.map_err(classify)
 }
+
+/// The claims table's key as it was before migration 38, which keeps a
+/// claim once for each spelling.
+const KEYED_BY_TEXT: &str = "ALTER TABLE morpholog.claims
+    ALTER COLUMN arguments_hash SET EXPRESSION AS (morpholog.claim_digest(arguments))";
 
 const RESET_SQL: &str = "DO $$
 DECLARE
@@ -69,6 +99,15 @@ BEGIN
     ALTER SEQUENCE morpholog.audit_order_seq RESTART;
     ALTER SEQUENCE morpholog.audit_ordered_at_us RESTART;
     ALTER TABLE morpholog.audit ENABLE TRIGGER audit_order;
+    -- A test may have put the key back as it was before migration 38.
+    IF NOT EXISTS (SELECT 1 FROM pg_attrdef d JOIN pg_attribute a
+                     ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+                    WHERE d.adrelid = 'morpholog.claims'::regclass
+                      AND a.attname = 'arguments_hash'
+                      AND pg_get_expr(d.adbin, d.adrelid) LIKE '%claim_key_v1%') THEN
+        ALTER TABLE morpholog.claims
+            ALTER COLUMN arguments_hash SET EXPRESSION AS (morpholog.claim_key_v1(arguments));
+    END IF;
     DELETE FROM morpholog.deployment_identity;
     INSERT INTO morpholog.deployment_identity DEFAULT VALUES;
     -- The managed indexes go with their registry, so a test starts from the
@@ -154,25 +193,17 @@ pub async fn read_claims_at_replayed(
     transition_id: uuid::Uuid,
     predicates: Option<&[String]>,
 ) -> Result<Vec<crate::ClaimRead>, crate::PgError> {
-    let mut asserted_in = std::collections::HashMap::new();
     let mut conn = pool.acquire().await.map_err(crate::error::classify)?;
-    let state = crate::as_of::reconstruct_from(
+    let replay = crate::as_of::reconstruct_from(
         &mut conn,
         crate::as_of::Start::Beginning,
         transition_id,
         predicates,
-        Some(&mut asserted_in),
+        true,
         None,
     )
     .await?;
-    Ok(state
-        .claims()
-        .iter()
-        .map(|claim| crate::ClaimRead {
-            claim: claim.clone(),
-            asserted_in: asserted_in[claim],
-        })
-        .collect())
+    Ok(crate::as_of::with_asserted_in(&replay.live))
 }
 
 /// The nearest snapshot at or before `transition_id`, as an as-of read
@@ -190,15 +221,7 @@ pub async fn nearest_snapshot_pausing(
     let scope: std::collections::HashSet<&str> = predicates.iter().copied().collect();
     let found = crate::snapshots::nearest_pausing(&mut conn, target, Some(&scope), between).await?;
     Ok(found.map(|snapshot| {
-        let claims = snapshot
-            .state
-            .claims()
-            .iter()
-            .map(|claim| crate::ClaimRead {
-                claim: claim.clone(),
-                asserted_in: snapshot.asserted_in[claim],
-            })
-            .collect();
+        let claims = crate::as_of::with_asserted_in(&snapshot.replay.live);
         (snapshot.position.transition_id, claims)
     }))
 }

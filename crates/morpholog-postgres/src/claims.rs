@@ -14,7 +14,7 @@ use uuid::Uuid;
 /// At the head this is the `claims` table's own column, which no audit
 /// leaf covers. Read as of a transition, it is taken from the audit
 /// replay instead.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClaimRead {
     #[serde(flatten)]
     pub claim: ClaimInstance,

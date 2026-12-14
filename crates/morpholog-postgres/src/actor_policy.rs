@@ -216,7 +216,7 @@ pub(crate) async fn authorise(
                      AND EXISTS (
                          SELECT 1 FROM morpholog.claims k
                          WHERE k.predicate_name = $3
-                           AND k.arguments_hash = morpholog.claim_digest(
+                           AND k.arguments_hash = morpholog.claim_key_v1(
                                    jsonb_build_array($4::jsonb, g.arguments -> 0))
                            AND k.arguments = jsonb_build_array($4::jsonb, g.arguments -> 0))
                ) AS "by_kind!""#,
@@ -262,7 +262,7 @@ async fn claim_held(
         r#"SELECT EXISTS (
                SELECT 1 FROM morpholog.claims
                WHERE predicate_name = $1
-                 AND arguments_hash = morpholog.claim_digest($2::jsonb)
+                 AND arguments_hash = morpholog.claim_key_v1($2::jsonb)
                  AND arguments = $2
            ) AS "held!""#,
         predicate,

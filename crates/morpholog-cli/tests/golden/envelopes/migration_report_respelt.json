@@ -1,0 +1,48 @@
+{
+  "applied": [
+    {
+      "name": "a_migration_after_the_baseline",
+      "version": 24
+    },
+    {
+      "name": "another_after_it",
+      "version": 25
+    }
+  ],
+  "binary_version": 25,
+  "pending": [],
+  "recorded_version_after": 25,
+  "recorded_version_before": 23,
+  "respelt": [
+    {
+      "again": {
+        "args": [
+          {
+            "type": "subject",
+            "value": "TTF"
+          },
+          {
+            "type": "decimal",
+            "value": "1"
+          }
+        ],
+        "asserted_in": "01900000-0000-7000-8000-000000000002",
+        "predicate": "Price"
+      },
+      "first": {
+        "args": [
+          {
+            "type": "subject",
+            "value": "TTF"
+          },
+          {
+            "type": "decimal",
+            "value": "1.00"
+          }
+        ],
+        "asserted_in": "01900000-0000-7000-8000-000000000001",
+        "predicate": "Price"
+      }
+    }
+  ]
+}

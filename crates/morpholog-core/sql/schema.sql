@@ -76,15 +76,14 @@ CREATE TABLE deployment_identity (
 );
 INSERT INTO deployment_identity DEFAULT VALUES;
 
--- The digest a claim is keyed by. Keying on the whole argument array
--- put a silent ceiling on argument size: a btree index row may not
--- exceed 2704 bytes, so a long enough argument (an embedder's free-text
--- statement) was refused by the index, never by a rule. The digest of
--- the canonical jsonb text is fixed-width, and it agrees with jsonb
--- equality for every lawfully encoded argument: the codec writes
--- decimals as strings, so jsonb's numeric normalisation (1 = 1.0) never
--- applies. SHA-256 collision resistance is assumed, as the audit tree
--- already assumes it.
+-- The digest keys are built from. Keying on the value itself put a
+-- silent ceiling on argument size: a btree index row may not exceed 2704
+-- bytes, so a long enough argument (an embedder's free-text statement)
+-- was refused by the index, never by a rule. The digest of the canonical
+-- jsonb text is fixed-width. It follows the text, so two spellings of one
+-- figure have two digests: take it of a value_key_v1, where they have
+-- one. SHA-256 collision resistance is assumed, as the audit tree already
+-- assumes it.
 --
 -- IMMUTABLE although convert_to is marked stable: its only hidden input
 -- is the database encoding, fixed for the database's life. The plain
@@ -738,15 +737,31 @@ $$;
 
 COMMENT ON FUNCTION value_key_v1(jsonb) IS 'morpholog value key v1';
 
+-- The key of a claim's arguments: two claims of one predicate have one key
+-- exactly when the kernel says they are equal, so a figure written `1` and
+-- `1.0` is one claim. The arguments are keyed as the collection they are:
+-- value_key_v1 reads a kind from a value's tag, and gives a bare array
+-- back as it was written.
+CREATE FUNCTION claim_key_v1(args jsonb) RETURNS bytea
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+BEGIN
+    RETURN morpholog.claim_digest(morpholog.value_key_v1(
+        pg_catalog.jsonb_build_object('type', 'collection', 'value', args)));
+END
+$$;
+COMMENT ON FUNCTION claim_key_v1(jsonb) IS 'morpholog claim key v1';
+
 -- Admitted state. Each row is one admitted claim.
 -- The primary key enforces set semantics: assert C where C is
 -- already present is a no-op; retract C where C is missing fails.
--- Identity is (predicate_name, arguments); the key is its fixed-width
--- form, a digest of the arguments - see claim_digest.
+-- Identity is the predicate and the arguments by value; arguments_hash is
+-- its fixed-width form - see claim_key_v1. The arguments keep the digits
+-- they were first written with.
 CREATE TABLE claims (
     predicate_name  text        NOT NULL,
     arguments       jsonb       NOT NULL CHECK (jsonb_typeof(arguments) = 'array'),
-    arguments_hash  bytea       NOT NULL GENERATED ALWAYS AS (claim_digest(arguments)) STORED,
+    arguments_hash  bytea       NOT NULL GENERATED ALWAYS AS (claim_key_v1(arguments)) STORED,
     asserted_in     uuid        NOT NULL,
     asserted_at     timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (predicate_name, arguments_hash)
@@ -1426,4 +1441,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (34, 'exact_fractions'),
     (35, 'timestamp_nanos_calendar'),
     (36, 'function_bodies'),
-    (37, 'repeated_intent_refusals');
+    (37, 'repeated_intent_refusals'),
+    (38, 'claim_key');

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT transition_id, transformation_name,\n                        asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal,\n                        operations\n                  FROM (SELECT transition_id, transformation_name,\n                               asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal,\n                               operations,\n                               sum((transformation_name = $10)::int) OVER w AS chunks\n                        FROM morpholog.audit\n                        WHERE (audit_order, act_ordinal, committed_at, transition_id) > ($6, $7, $2, $3)\n                          AND (audit_order, act_ordinal, committed_at, transition_id) <= ($8, $9, $4, $5)\n                        WINDOW w AS (ORDER BY audit_order, act_ordinal, committed_at, transition_id\n                                     ROWS UNBOUNDED PRECEDING)\n                        ORDER BY audit_order, act_ordinal, committed_at, transition_id\n                        LIMIT $1) s\n                  WHERE chunks <= 1\n                  ORDER BY audit_order, act_ordinal, committed_at, transition_id",
+  "query": "SELECT transition_id, transformation_name,\n                        asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal,\n                        operations, semantics_version\n                  FROM (SELECT transition_id, transformation_name,\n                               asserted_claims, retracted_claims, committed_at, audit_order, act_ordinal,\n                               operations, semantics_version,\n                               sum((transformation_name = $6)::int) OVER w AS chunks\n                        FROM morpholog.audit\n                        WHERE (audit_order, act_ordinal, committed_at, transition_id) <= ($4, $5, $2, $3)\n                        WINDOW w AS (ORDER BY audit_order, act_ordinal, committed_at, transition_id\n                                     ROWS UNBOUNDED PRECEDING)\n                        ORDER BY audit_order, act_ordinal, committed_at, transition_id\n                        LIMIT $1) s\n                  WHERE chunks <= 1\n                  ORDER BY audit_order, act_ordinal, committed_at, transition_id",
   "describe": {
     "columns": [
       {
@@ -90,6 +90,17 @@
             "name": "operations"
           }
         }
+      },
+      {
+        "ordinal": 8,
+        "name": "semantics_version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "morpholog.audit",
+            "name": "semantics_version"
+          }
+        }
       }
     ],
     "parameters": {
@@ -97,10 +108,6 @@
         "Int8",
         "Timestamptz",
         "Uuid",
-        "Timestamptz",
-        "Uuid",
-        "Int8",
-        "Int4",
         "Int8",
         "Int4",
         "Text"
@@ -114,8 +121,9 @@
       false,
       false,
       false,
+      true,
       true
     ]
   },
-  "hash": "ae36c0c09e4f6cdd2fb8fb609d99d20f63faf76cf50f4f31210184822da49c71"
+  "hash": "26f9573e4b62cc8571b06ed22a14d001486ae4142130ea0c2afe3f03e12559a9"
 }

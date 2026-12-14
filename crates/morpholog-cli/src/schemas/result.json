@@ -193,6 +193,16 @@
         "asserted_in": { "type": "string", "format": "uuid" }
       }
     },
+    "respelt_claim": {
+      "description": "One claim the table kept twice, because a figure in it was written two ways, as `1` and as `1.0`: the spelling held first, and the one kept beside it. Rows decided before semantics version 11 could do this. Each names the transition that admitted it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["first", "again"],
+      "properties": {
+        "first": { "$ref": "#/$defs/claim_read" },
+        "again": { "$ref": "#/$defs/claim_read" }
+      }
+    },
     "named_claim_read": {
       "type": "object",
       "additionalProperties": false,
@@ -1333,7 +1343,7 @@
       "description": "Every committed proposal re-decided under a candidate programme, each against the state the audit rows before it build in canonical order (the contract names this; it is not the snapshot the proposal saw under concurrent writers). The log holds admitted history only: this says what the candidate would have refused, never what demand there was.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["rehearsal_format_version", "contract", "program", "program_hash", "semantics_version", "transitions_replayed", "totals", "refusals", "differences"],
+      "required": ["rehearsal_format_version", "contract", "program", "program_hash", "semantics_version", "transitions_replayed", "totals", "refusals", "differences", "final_record"],
       "properties": {
         "rehearsal_format_version": { "type": "integer", "minimum": 1 },
         "contract": { "const": "canonical_audit_prefix_v1" },
@@ -1365,7 +1375,32 @@
           }
         },
         "refusals": { "type": "array", "items": { "$ref": "#/$defs/rule_refusals" } },
-        "differences": { "type": "array", "items": { "$ref": "#/$defs/rehearsal_row" } }
+        "differences": { "type": "array", "items": { "$ref": "#/$defs/rehearsal_row" } },
+        "final_record": { "$ref": "#/$defs/final_record" }
+      }
+    },
+    "final_record": {
+      "description": "The record as its last row leaves it, judged whole: the candidate's rules it breaks, in programme order, each with one case. A proposal is checked over the cases it touches, so a case broken earlier can stand unnoticed. `not_judged` names the rules that read `pre(...)`, which judge a change and not a record.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["broken", "not_judged"],
+      "properties": {
+        "broken": { "type": "array", "items": { "$ref": "#/$defs/broken_rule" } },
+        "not_judged": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "broken_rule": {
+      "description": "One rule the record breaks. `witness` is absent when the failure could be pinned to no bindings; `error` is the kernel's error when the rule could not be evaluated over the record.",
+      "type": "object",
+      "additionalProperties": false,
+      "not": { "description": "A failure blames one comparison or reports every branch of an `or`, never both.", "required": ["compared", "compared_branches"] },
+      "required": ["rule"],
+      "properties": {
+        "rule": { "type": "string" },
+        "witness": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/witness_binding" } },
+        "compared": { "$ref": "#/$defs/compared" },
+        "compared_branches": { "$ref": "#/$defs/compared_branches" },
+        "error": { "type": "string" }
       }
     },
     "rule_refusals": {
@@ -1680,6 +1715,12 @@
             "recorded": { "type": "integer" },
             "upgrade_with": { "type": "string" }
           }
+        },
+        "respelt": {
+          "description": "Claims the table held twice: while migration 38 is pending, what it would merge; after it ran, what it merged. `first` is the spelling kept. Absent when there are none.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/respelt_claim" }
         },
         "activation_preflight": {
           "type": "object",
@@ -2025,7 +2066,20 @@
             "transitions": { "type": "integer" },
             "claims": { "type": "integer" },
             "legacy_only_in_baseline": { "type": "array", "items": { "$ref": "#/$defs/claim_read" } },
-            "legacy_only_in_replay": { "type": "array", "items": { "$ref": "#/$defs/claim_read" } }
+            "legacy_only_in_replay": { "type": "array", "items": { "$ref": "#/$defs/claim_read" } },
+            "respelt": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/respelt_claim" } }
+          }
+        },
+        {
+          "description": "Replay reproduces the claims table, and the history held a claim in two spellings on the way: a defect of the binaries before semantics version 11, not tampering. A rule checked in SQL counted such a claim twice, so a decision made while both were held may be wrong. It does not pass.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "transitions", "claims", "respelt"],
+          "properties": {
+            "status": { "const": "respelt" },
+            "transitions": { "type": "integer" },
+            "claims": { "type": "integer" },
+            "respelt": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/respelt_claim" } }
           }
         },
         {
@@ -2047,7 +2101,8 @@
                   "detail": { "type": "string" }
                 }
               }
-            }
+            },
+            "respelt": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/respelt_claim" } }
           }
         }
       ]

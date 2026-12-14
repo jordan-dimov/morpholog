@@ -103,6 +103,7 @@ fn conflicts(outcome: VerifyOutcome) -> Vec<(Uuid, String)> {
             only_in_claims_table,
             only_in_replay,
             conflicts,
+            respelt: _,
         } if only_in_claims_table.is_empty() && only_in_replay.is_empty() => conflicts
             .into_iter()
             .map(|c| (c.transition_id, c.detail))
@@ -132,6 +133,7 @@ async fn legacy_uncertainty_survives_later_transitions() {
             claims,
             legacy_only_in_baseline,
             legacy_only_in_replay,
+            respelt: _,
         } => {
             assert_eq!(transitions, rows);
             assert_eq!(legacy_only_in_replay, vec![read(x("a"), no_op)]);
@@ -179,6 +181,7 @@ async fn legacy_uncertainty_includes_who_admitted_a_claim() {
         VerifyOutcome::Indeterminate {
             legacy_only_in_baseline,
             legacy_only_in_replay,
+            respelt: _,
             ..
         } => {
             assert_eq!(legacy_only_in_baseline, vec![read(x("a"), readmit)]);

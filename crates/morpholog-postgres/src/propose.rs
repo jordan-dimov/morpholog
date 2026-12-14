@@ -1685,7 +1685,7 @@ pub(crate) async fn write_claim_delta(
         let result = sqlx::query!(
             "DELETE FROM morpholog.claims
              WHERE predicate_name = $1
-               AND arguments_hash = morpholog.claim_digest($2)
+               AND arguments_hash = morpholog.claim_key_v1($2)
                AND arguments = $2",
             claim.predicate.as_str(),
             args_json,

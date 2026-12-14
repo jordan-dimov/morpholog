@@ -8,7 +8,7 @@
 use anyhow::Context;
 use morpholog_postgres::{
     LockPolicy, MigrateMode, MigrationReport, PgError, PgPool, activation_preflight,
-    apply_migrations_with, deployment_roles, migration_status, other_sessions,
+    apply_migrations_with, claims_held_twice, deployment_roles, migration_status, other_sessions,
     single_connection_pool,
 };
 
@@ -21,6 +21,9 @@ use morpholog_cli::envelopes::PreflightCode;
 
 /// The migration that prepares in steps before its own transaction.
 const STAGED_VERSION: i32 = 27;
+
+/// The migration that merges claims held in two spellings.
+const CLAIM_KEY_VERSION: i32 = 38;
 
 pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
     // One connection, so the sessions census never counts this command's
@@ -43,6 +46,11 @@ pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
     // pending: the preflight scans the claims table.
     if args.check && before.pending.iter().any(|p| p.version == STAGED_VERSION) {
         before.activation_preflight = Some(activation_preflight(&pool).await?);
+    }
+    // Read through the columns the staged migration adds, so not before it.
+    let pending = |version| before.pending.iter().any(|p| p.version == version);
+    if args.check && pending(CLAIM_KEY_VERSION) && !pending(STAGED_VERSION) {
+        before.respelt = claims_held_twice(&pool).await?;
     }
     if !before.pending.is_empty() {
         warn_about_other_sessions(&pool).await?;
@@ -89,6 +97,15 @@ pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
         warn_on_identity(&pool).await?;
     }
     print_json(&report)?;
+    if !report.respelt.is_empty() {
+        eprintln!(
+            "warning: {} claim(s) were held twice, under two spellings of one figure, and are \
+             now held once. A rule may have counted them twice, so before work goes on run \
+             `morpholog rehearse <programme>`: it names the past acts the rules would now \
+             refuse, and the rules the record breaks now. Nothing else was changed",
+            report.respelt.len()
+        );
+    }
     // Also with nothing to apply: the index requirements come from the
     // binary and the programmes, so an upgrade can change them with no
     // migration at all, and this command cannot see the programmes.

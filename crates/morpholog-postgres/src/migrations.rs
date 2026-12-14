@@ -11,6 +11,7 @@
 //! the file records the ledger up to the baseline, so none is pending.
 
 use crate::error::{PgError, classify, classify_checked_query};
+use crate::history::RespeltClaim;
 use crate::preparation::{
     ActivationPreflight, LockPolicy, activation_preflight, clear_progress, prepare_canonical_order,
     take_migration_lock,
@@ -98,6 +99,11 @@ pub(crate) const MIGRATIONS: &[(i32, &str, &str)] = &[
         "repeated_intent_refusals",
         include_str!("../sql/migrations/037_repeated_intent_refusals.sql"),
     ),
+    (
+        CLAIM_KEY_VERSION,
+        "claim_key",
+        include_str!("../sql/migrations/038_claim_key.sql"),
+    ),
 ];
 
 /// Whether `migrate` stops before the one transaction that pauses writers.
@@ -115,6 +121,10 @@ pub enum MigrateMode {
 /// activation record (the legacy root comes from the Rust leaf encoder)
 /// and records it.
 const ACTIVATION_VERSION: i32 = crate::preparation::CANONICAL_ORDER_VERSION;
+
+/// The migration that keys a claim by value, after merging the claims the
+/// table held twice.
+const CLAIM_KEY_VERSION: i32 = 38;
 
 /// The newest migration this binary carries.
 pub fn head_version() -> i32 {
@@ -159,6 +169,11 @@ pub struct MigrationReport {
     /// it. Absent once the database is current.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_preflight: Option<ActivationPreflight>,
+    /// Claims the table holds twice, because a figure in them was written
+    /// two ways: while the migration that merges them is pending, what it
+    /// would merge; after it ran, what it merged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub respelt: Vec<RespeltClaim>,
 }
 
 /// A database an older release made, which a binary of release
@@ -184,6 +199,7 @@ impl MigrationReport {
             pending: Vec::new(),
             unknown: Vec::new(),
             activation_preflight: None,
+            respelt: Vec::new(),
             below_baseline: Some(BelowBaseline {
                 baseline: BASELINE_VERSION,
                 recorded,
@@ -322,6 +338,7 @@ pub async fn migration_status(pool: &PgPool) -> Result<MigrationReport, PgError>
         unknown,
         below_baseline: None,
         activation_preflight: None,
+        respelt: Vec::new(),
     })
 }
 
@@ -373,6 +390,7 @@ pub async fn apply_migrations_paused(
     }
     let mut applied = Vec::new();
     let mut preflight = None;
+    let mut respelt = Vec::new();
     for &(version, name, sql) in MIGRATIONS {
         if !before.pending.iter().any(|p| p.version == version) {
             continue;
@@ -391,6 +409,9 @@ pub async fn apply_migrations_paused(
             }
         }
         let mut tx = pool.begin().await.map_err(classify)?;
+        if version == CLAIM_KEY_VERSION {
+            respelt = crate::respelt::merge(&mut tx).await?;
+        }
         sqlx::raw_sql(sql)
             .execute(&mut *tx)
             .await
@@ -431,6 +452,7 @@ pub async fn apply_migrations_paused(
         unknown: after.unknown,
         below_baseline: None,
         activation_preflight: preflight,
+        respelt,
     })
 }
 

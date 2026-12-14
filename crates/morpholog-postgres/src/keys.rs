@@ -76,7 +76,7 @@ pub(crate) fn apply_key_claims(keys: &mut HashSet<KeyTriple>, row: &AuditRow) {
                     keys.remove(&triple);
                 }
             }
-            Change::Admit(claim) => {
+            Change::Admit(claim, _) => {
                 if let Some(triple) = key_triple(&claim) {
                     keys.insert(triple);
                 }

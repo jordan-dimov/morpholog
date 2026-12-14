@@ -1015,6 +1015,10 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(report.totals.unreplayable_because.no_such_act, 1)
         self.assertEqual(report.totals.unreplayable_because.arity, 0)
         self.assertEqual(report.refusals[0].refused_transitions, [refused.transition_id])
+        # The refused position stands in the record, and breaks it now.
+        broken = report.final_record.broken[0]
+        self.assertEqual(broken.rule, "position_within_limit")
+        self.assertEqual(report.final_record.not_judged, [])
         # Every row names the programme that admitted it, which is not the
         # candidate's: the refusal is by a rule newer than the row.
         self.assertTrue(all(r.model_hash for r in report.differences))
@@ -1524,6 +1528,14 @@ class TamperEvidence(unittest.TestCase):
         self.assertIn("finds no such claim", report.replay.conflicts[0].detail)
         self.assertIsInstance(report.tree, envelopes.TreeTampered)
         self.assertNotEqual(report.tree.recorded_root, report.tree.recomputed_root)
+
+    def test_verify_report_respelt(self):
+        report = envelopes.VerifyReport.from_json(golden("verify_report_respelt.json"))
+        self.assertIsInstance(report.replay, envelopes.ReplayRespelt)
+        self.assertFalse(report.passes)
+        claim = report.replay.respelt[0]
+        self.assertEqual(claim.first.args, claim.again.args)
+        self.assertNotEqual(claim.first.asserted_in, claim.again.asserted_in)
 
     def test_verify_report_indeterminate(self):
         report = envelopes.VerifyReport.from_json(golden("verify_report_indeterminate.json"))

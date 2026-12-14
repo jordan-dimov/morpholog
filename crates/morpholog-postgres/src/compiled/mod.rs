@@ -340,7 +340,7 @@ impl KernelFallback<'_> {
             match made_by(claim) {
                 Some(place) => overlay.push((place, claim.clone())),
                 None => {
-                    let hash = crate::claim_key::arguments_hash(&claim.args)
+                    let hash = crate::claim_key::claim_key_v1(&claim.args)
                         .map_err(PgError::InvalidState)?;
                     base.push((claim.predicate.to_string(), hash.to_vec(), claim.clone()));
                 }
