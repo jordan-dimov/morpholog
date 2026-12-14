@@ -1,6 +1,6 @@
 # Morpholog
 
-**Write business rules once. Enforce them independently. Build less software.**
+**Make business rules explicit. Enforce them independently.**
 
 AI can build the application around the rules. Morpholog keeps its important business decisions under rules you control.
 
@@ -10,7 +10,7 @@ Today those rules are spread across application code, database queries, validati
 
 Morpholog is an open-source language and runtime for governing business records and decisions, built on Rust and PostgreSQL. You describe what the business allows, requires and forbids. People, applications and AI agents propose actions. Morpholog checks each one against the rules and the current record. If it is allowed, the change is saved in one transaction and recorded. If not, nothing changes, and Morpholog says which rule refused it and why.
 
-The aim is less business logic scattered through your software, and stronger guarantees about the decisions it makes.
+The aim is less business logic scattered through your software, and decisions that can be checked without trusting the application that proposed them.
 
 ## A small example
 
@@ -94,7 +94,9 @@ You reach it through the command line, a typed Python client generated from your
 
 ## Why it matters
 
-**Less code, and one place for the rules.** A rule should not need one copy in an API, another in a validation layer, a third in a report and a fourth in a query. A Morpholog programme holds the rules, the actions and the figures they compute. From it, Morpholog generates SQL views of derived figures and of each kind of record's history, a description of those views, and a typed Python client.
+**The rules hold whoever proposes the change.** A Morpholog programme describes the rules, the actions and the figures they compute. Every change made through Morpholog is checked against that programme, whichever application or agent proposed it.
+
+Morpholog generates SQL views, history views and a typed Python client from the programme. An application may still repeat a check to help its user, and some business logic stays outside the programme. The application is still yours to write, but the rules Morpholog enforces do not depend on it being written correctly.
 
 **A broken state is refused, not repaired later.** A trade past its limit, a payment without authority, a shipment that allocates more stock than exists: each is refused inside the transaction that would have saved it. An optimiser or an AI agent can propose whatever it likes. Through Morpholog, it cannot save what the rules forbid, and there is no bypass flag.
 
