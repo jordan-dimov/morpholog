@@ -1825,3 +1825,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #1021, found while measuring #1015. A live view over an order's latest terms spent most of its time in `date_ordinal`, which checked every date with regular expressions, on both sides of every comparison.
 
 **Landed:** migration 039 gives the function a quick path for a date in a four-digit year on a day every month has; every other text takes the path it took. v0.0.23's function is kept in a test, which holds the two to the same number or the same error. One read for a figure and its error test, which #1015 proposed, was built first and measured slower, so it is not here.
+
+### A generated view that cannot mislead
+
+**Forced by:** #1019 and #1022. A base view showed 5000 kW under a field declared in MW as 5000, and a view for a claim the programme had dropped kept answering by the old rules.
+
+**Landed:** a base view now shows a field, and flags the row, by the same test a history view does, and that test grew from the stored value's tag to the whole value, held to the kernel's own reader over a grid of values of every kind. The flag is the last column, so the script applies over the views v0.0.23 wrote; the price is that a predicate gaining a field needs its one view dropped. The script drops the generated views and lookups it no longer creates, never with `CASCADE`, and refuses a schema whose generated views its catalogue does not account for: two programmes could share a schema before, and nothing recorded whose view was whose.

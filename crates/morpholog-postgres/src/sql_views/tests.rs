@@ -140,10 +140,11 @@ fn render_emits_atomic_nonupdatable_metadata_first_view() {
     let meta_args = sql.find("_morpholog_arguments").unwrap();
     let voyage = sql.find("AS \"voyage\"").unwrap();
     let allowed = sql.find("AS \"allowed\"").unwrap();
-    assert!(meta_in < meta_args && meta_args < voyage && voyage < allowed);
+    let shape = sql.find("AS \"_morpholog_shape_matches\"").unwrap();
+    assert!(meta_in < meta_args && meta_args < voyage && voyage < allowed && allowed < shape);
     // typed projection (Duration uses the sign-correcting CASE) + comments
     assert!(sql.contains("CASE WHEN (arguments -> 2 ->> 'value') LIKE '-%'"));
-    assert!(sql.contains("END AS \"allowed\""));
+    assert!(sql.contains("END END AS \"allowed\""));
     assert!(sql.contains("COMMENT ON VIEW \"morpholog_views\".\"voyage_fixture\" IS"));
     assert!(sql.contains("COMMENT ON COLUMN \"morpholog_views\".\"voyage_fixture\".\"allowed\""));
 }
@@ -173,7 +174,7 @@ fn quantity_and_any_and_collection_render() {
             transformation t(id, daily, tags, blob):\n    \
                 admit K(id, daily, tags, blob)\n";
     let sql = render_ok(src).sql;
-    assert!(sql.contains("(arguments -> 1 -> 'value' ->> 'amount')::numeric AS \"daily\""));
+    assert!(sql.contains("(arguments -> 1 -> 'value' ->> 'amount')::numeric END AS \"daily\""));
     assert!(sql.contains("arguments -> 2 -> 'value'"));
     assert!(sql.contains("arguments -> 3"));
     assert!(sql.contains("amount in USD"));
@@ -371,7 +372,7 @@ fn header_values_cannot_break_out_of_the_comment() {
     // The public API accepts any programme name and hash; a newline must
     // not escape the `--` header comment and inject SQL.
     let (sql, _) = render(
-        "evil\nDROP TABLE x;",
+        "evil\nDROP TABLE x; $morpholog$",
         "morpholog_views",
         "sha256:a\nb",
         &[],
@@ -381,12 +382,24 @@ fn header_values_cannot_break_out_of_the_comment() {
         &std::collections::BTreeMap::new(),
         &std::collections::BTreeMap::new(),
     );
+    let header = sql.split("BEGIN;").next().unwrap();
     assert!(
-        !sql.contains("\nDROP TABLE x;"),
-        "a newline escaped the header comment: {sql}"
+        header.lines().all(|l| l.is_empty() || l.starts_with("--")),
+        "a newline escaped the header comment: {header}"
     );
     assert!(sql.contains("evil\\nDROP TABLE x;"));
     assert!(sql.contains("sha256:a\\nb"));
+    let blocks = sql.lines().filter(|l| l.contains("$morpholog$"));
+    assert_eq!(
+        blocks.filter(|l| !l.starts_with("--")).collect::<Vec<_>>(),
+        [
+            "DO $morpholog$",
+            "$morpholog$;",
+            "DO $morpholog$",
+            "$morpholog$;"
+        ],
+        "a name closed a block early"
+    );
 }
 
 /// The description is read off the column lists the SQL is rendered
@@ -485,6 +498,7 @@ derived Exposure(book):
             field("open", "Bool", "boolean", 6),
             field("tags", "Collection", "jsonb", 7),
             field("raw", "Any", "jsonb", 8),
+            meta("_morpholog_shape_matches", "boolean"),
         ]
     );
     assert_eq!(
@@ -508,7 +522,8 @@ derived Exposure(book):
             "_morpholog_model_hash",
             "_morpholog_source_snapshot_transition_id",
             "_morpholog_source_snapshot_committed_at",
-            "_morpholog_arguments"
+            "_morpholog_arguments",
+            "_morpholog_shape_matches"
         ]
     );
     // Every SQL column is described, in the SQL's order.
@@ -563,8 +578,10 @@ fn history_adds_views_and_leaves_the_others_as_they_were() {
     let block = "\n-- History view for base predicate `Entry`.";
     let start = with.sql.find(block).expect("the history view is rendered");
     let end = with.sql.find("\n-- Model catalogue").unwrap();
+    // The lists of what the script creates name it too.
+    let names = |s: &str| s.replace(", 'entry_history'", "");
     let without_view = format!("{}{}", &with.sql[..start], &with.sql[end..]);
-    let stripped: String = without_view
+    let stripped: String = names(&without_view)
         .lines()
         .filter(|l| !l.contains("entry_history"))
         .map(|l| format!("{l}\n"))
@@ -598,32 +615,6 @@ fn history_adds_views_and_leaves_the_others_as_they_were() {
         [["_morpholog_transition_id", "_morpholog_operation"]]
     );
     assert_eq!(history.source, None);
-}
-
-/// A field is decoded only where the stored kind is the declared one,
-/// whole. Two units of quantity share a tag, so the unit is part of the
-/// test; a kind every value has needs none.
-#[test]
-fn a_history_field_is_guarded_by_its_whole_declared_kind() {
-    let with = render_with_history(
-        "program kinds\n\
-         predicate Lot(lot: Subject, size: Decimal[kg], extra: Any)\n\
-         transformation add(lot, size, extra):\n    admit Lot(lot, size, extra)\n",
-    )
-    .unwrap();
-    assert!(with.sql.contains(
-        "CASE WHEN arguments -> 0 ->> 'type' = 'subject' THEN arguments -> 0 ->> 'value' END AS \"lot\""
-    ));
-    assert!(with.sql.contains(
-        "CASE WHEN arguments -> 1 ->> 'type' = 'quantity' AND arguments -> 1 -> 'value' ->> 'unit' = 'kg' \
-         THEN (arguments -> 1 -> 'value' ->> 'amount')::numeric END AS \"size\""
-    ));
-    assert!(with.sql.contains("    arguments -> 2 AS \"extra\""));
-    assert!(with.sql.contains(
-        "COALESCE(jsonb_array_length(arguments) = 3 AND arguments -> 0 ->> 'type' = 'subject' \
-         AND arguments -> 1 ->> 'type' = 'quantity' AND arguments -> 1 -> 'value' ->> 'unit' = 'kg', false) \
-         AS \"_morpholog_shape_matches\""
-    ));
 }
 
 /// A history view's name can land on another predicate's view, and one
