@@ -305,14 +305,15 @@ transformation merge(t, others):
     admit Out(t)
 ",
     ),
-    // A row taken apart: each place keys by its own column of the rows.
+    // A row taken apart: each place keys by its own column of the rows, and
+    // the one the load needs is not the first.
     (
         "for_over_rows",
         "program for_over_rows
 predicate Cost(day: Subject, amount: Decimal)
 predicate Seen(day: Subject)
-transformation see(t, rows: Collection(day: Subject, amount: Decimal)):
-    for (d, a) in rows:
+transformation see(t, rows: Collection(amount: Decimal, day: Subject)):
+    for (a, d) in rows:
         if not Cost(d, a):
             retract Cost(d, _)
             admit Cost(d, a)
@@ -1217,12 +1218,12 @@ fn the_read_plan_keys_what_the_body_fixes_and_nothing_else() {
     let p = plan("for_over_rows", "see");
     assert_eq!(
         p.reads[&"Cost".into()],
-        keyed(&[&[(0, place(0))]]),
+        keyed(&[&[(0, place(1))]]),
         "the pattern naming both places loads no row the day alone does not"
     );
     assert_eq!(
         p.admits[&"Cost".into()],
-        keyed(&[&[(0, place(0)), (1, place(1))]])
+        keyed(&[&[(0, place(1)), (1, place(0))]])
     );
     let p = plan("forall_in_parameter", "merge");
     assert_eq!(
@@ -1371,8 +1372,8 @@ fn a_loop_over_rows_reads_only_the_rows_its_places_name() {
         vec![
             subj("t"),
             coll(vec![
-                coll(vec![subj("d1"), dec(5)]),
-                coll(vec![subj("d2"), dec(7)]),
+                coll(vec![dec(5), subj("d1")]),
+                coll(vec![dec(7), subj("d2")]),
             ]),
         ],
         vec![cost("d1", 5), cost("d2", 6), cost("d3", 7)],
