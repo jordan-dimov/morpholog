@@ -1753,3 +1753,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #988, an embedder moving text figures to decimals. A gate compared a text parameter with a number and could never hold, and `check` passed it. Each kind had been settled by an earlier `require`, whose findings were dropped with its bindings.
 
 **Landed:** a `require` still exports no binding, but what it says of the kinds of names bound before it carries on, as it already did for `not`, `exists` and the other closed scopes.
+
+### One act may take a list of declared rows
+
+**Forced by:** #586. A pricing embedder copies a market's forty-eight half-hourly prices as one document, and a billing embedder issues one invoice with its lines. Each was many acts in a batch, so the rules and the log saw forty-eight decisions where the business had made one. Example 28 is the case.
+
+**Landed:** a parameter may declare its rows, `prices: Collection(slot: Decimal, price: Decimal[GBP])`, and `for (slot, price) in prices:` takes each apart. A row travels as an object with named fields, because two swapped numbers in a list would pass unnoticed. The names belong to the declaration, so renaming a loop variable changes nothing a caller sends. A row is held as a list in declared order, so nothing new is stored. Rows may only be looped over: there are no row values elsewhere in the language. A refusal names the item a loop was on and its place, an act that emits one intent twice is refused by name, and a committed reply counts the claims that are new. Letting a row see the earlier rows of its own act was rejected: the loop would become a script, where an act is a proposal about the record as it stood.
