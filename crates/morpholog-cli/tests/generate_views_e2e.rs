@@ -448,6 +448,57 @@ fn derived_live_refuses_a_definition_outside_the_fragment_by_name() {
     assert!(!out.exists());
 }
 
+/// A refusal names what was refused: the lookup whatever its kind, and
+/// the kind where that is the cause. Neither speaks of an ordering.
+#[test]
+fn derived_live_names_the_construct_or_the_kind_it_refuses() {
+    for (declared, value, reason) in [
+        (
+            "Subject",
+            "value Order(order: order, found: _, ..)",
+            "`value lookup` is outside the compiled fragment",
+        ),
+        (
+            "Decimal",
+            "value Order(order: order, found: _, ..)",
+            "`value lookup` is outside the compiled fragment",
+        ),
+        (
+            "Decimal[MW]",
+            "sum(q | Order(order: order, found: q, ..))",
+            "a live view cannot compute a value of kind Decimal[MW]",
+        ),
+        (
+            "Decimal[MW]",
+            "max(q | Order(order: order, found: q, ..))",
+            "a live view cannot compute a value of kind Decimal[MW]",
+        ),
+        (
+            "Date",
+            "max(q | Order(order: order, found: q, ..))",
+            "a live view cannot compute a value of kind Date",
+        ),
+    ] {
+        let source = format!(
+            "program p\n\npredicate Order(order: Subject, found: {declared})\n    \
+             unique by (order)\npredicate View(order: Subject, found: {declared})\n\
+             derived View(order):\n    over Order(order: order, ..)\n    value found = {value}\n"
+        );
+        let (_dir, file) = refusal_fixture(&source);
+        let result = Command::new(bin())
+            .args(["generate", "views", file.to_str().unwrap()])
+            .args(["--derived", "live"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            stderr.contains(&format!("derived `View` cannot be read live: {reason};")),
+            "{declared} {value}\n{stderr}"
+        );
+    }
+}
+
 /// `LIVE_FIXTURE` plus a derived claim the live renderer refuses: a
 /// value lookup.
 const MIXED_FIXTURE: &str = "program mixed_fixture

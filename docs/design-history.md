@@ -1771,3 +1771,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #996 and #993, found while testing the language for rules that pass without looking. `forall person in others` in a transformation with a parameter `person` ranged over nothing unless the list held that one person, so the gate passed. And a misspelt name in a pattern matches anything, so `require Expense(expense: expnse, ..)` asked for any expense at all.
 
 **Landed:** `check` refuses a quantifier whose name already has a value, and hints at a name one pattern in a transformation has to itself, which `--strict` refuses. The first has no honest reading, since `person in others` is how to ask about one person. The second has one, so it stays a hint, and `_` says it. Rules are left out of the hint: in the gallery they name a variable once to say what a case is far more often than by mistake.
+
+### The catalogue goes with the views it lists
+
+**Forced by:** #969, a billing embedder. `init --reset` took every generated view with the schema it read, and left a catalogue that still listed them under the right model hash. The guide tells a reader to trust that hash.
+
+**Landed:** each catalogue row also names its view as a `regclass`, so PostgreSQL holds the catalogue to depend on the view. It goes when the first view it lists goes, and dropping a listed view needs `CASCADE`. Hiding the rows of missing views instead was rejected: the catalogue is how `audit verify --views-schema` learns what should be there. A name in a stored definition is written by search path, so the seal and the verifier now read under one path.

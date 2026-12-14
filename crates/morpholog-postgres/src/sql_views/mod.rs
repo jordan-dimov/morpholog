@@ -238,6 +238,10 @@ pub(crate) const CATALOG_VIEW: &str = "_morpholog_catalog";
 /// part of the surface.
 pub(crate) const VIEW_DEFS_TABLE: &str = "_morpholog_view_defs";
 
+/// The search path every view definition is read under, to be sealed and
+/// to be verified.
+pub(crate) const SEAL_SEARCH_PATH: &str = "pg_catalog";
+
 /// The SQL `SELECT` expression, the type it yields and the kind note for
 /// one declared argument position. The expression is over the CTE-bound
 /// `arguments` JSONB array; `kind_comment` becomes a persistent
@@ -782,7 +786,9 @@ fn identity_of(
 /// back with `pg_get_viewdef` and store its hash. Hashing what PostgreSQL
 /// stores, not the DDL above, catches a later `CREATE OR REPLACE VIEW`
 /// under the same name, so `verify --views-schema` can prove the surface
-/// intact. The catalogue view is sealed too.
+/// intact. The catalogue view is sealed too. PostgreSQL writes a name in a
+/// definition without its schema when the search path reaches it, so the
+/// seal and the verifier both read under one path.
 fn render_seal(
     out: &mut String,
     schema: &str,
@@ -800,6 +806,7 @@ fn render_seal(
         .collect();
 
     out.push_str("\n-- Seal: each view's definition as PostgreSQL stores it, hashed.\n");
+    let _ = writeln!(out, "SET LOCAL search_path = {SEAL_SEARCH_PATH};");
     let _ = writeln!(
         out,
         "CREATE TABLE IF NOT EXISTS {qualified} (view_name text PRIMARY KEY, definition_sha256 text NOT NULL);"
@@ -1413,7 +1420,10 @@ fn render_history_lookup(
 
 /// Render the model catalogue: programme, hash, and each predicate's view
 /// with its `kind` (`base` | `derived` | `history`). `VALUES`-backed, so
-/// read-only. A programme with no predicates gets a typed empty
+/// read-only. Each row also names its view as a `regclass`, which the
+/// catalogue does not show: PostgreSQL then holds the catalogue to depend
+/// on the view, and drops it with the first view that goes, so it never
+/// lists one that is not there. A programme with no predicates gets a typed empty
 /// catalogue.
 fn render_catalog(
     out: &mut String,
@@ -1450,13 +1460,16 @@ fn render_catalog(
         out.push_str("    NULL::text AS kind\n");
         out.push_str("WHERE false;\n");
     } else {
-        out.push_str("SELECT * FROM ( VALUES\n");
+        out.push_str(
+            "SELECT programme_name, model_hash, predicate_name, view_name, kind FROM ( VALUES\n",
+        );
         for (idx, (name, view, kind)) in rows.iter().enumerate() {
+            let relation = quote_literal(&format!("{}.{}", quote_ident(schema), quote_ident(view)));
             // Cast the first row's columns so the VALUES list is typed
             // text; later rows infer from it.
             let row = if idx == 0 {
                 format!(
-                    "    ({}::text, {}::text, {}::text, {}::text, {}::text)",
+                    "    ({}::text, {}::text, {}::text, {}::text, {}::text, {relation}::regclass)",
                     quote_literal(program),
                     quote_literal(model_hash),
                     quote_literal(name),
@@ -1465,7 +1478,7 @@ fn render_catalog(
                 )
             } else {
                 format!(
-                    "    ({}, {}, {}, {}, {})",
+                    "    ({}, {}, {}, {}, {}, {relation}::regclass)",
                     quote_literal(program),
                     quote_literal(model_hash),
                     quote_literal(name),
@@ -1477,7 +1490,7 @@ fn render_catalog(
             let _ = writeln!(out, "{row}{comma}");
         }
         out.push_str(
-            ") AS generated(programme_name, model_hash, predicate_name, view_name, kind);\n",
+            ") AS generated(programme_name, model_hash, predicate_name, view_name, kind, relation);\n",
         );
     }
     let _ = writeln!(

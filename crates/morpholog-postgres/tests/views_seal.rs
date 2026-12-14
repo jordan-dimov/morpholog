@@ -56,6 +56,37 @@ async fn an_applied_surface_verifies_intact() {
     }
 }
 
+/// PostgreSQL writes a definition's names without their schema when the
+/// search path reaches it. Who applies the script and who verifies it may
+/// have different paths, and the verdict must not turn on that.
+#[tokio::test]
+async fn a_search_path_at_either_end_does_not_read_as_tampering() {
+    let reaching = format!("SET search_path = {SCHEMA}, morpholog, public");
+    let database = test_pool().await;
+    let on_path = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let set = reaching.clone();
+            Box::pin(async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(set))
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*database.connect_options()).clone())
+        .await
+        .unwrap();
+    for (applies, verifies) in [(&on_path, &database), (&database, &on_path)] {
+        apply_views(applies).await;
+        let verdict = verify_views(verifies, SCHEMA).await.unwrap();
+        assert!(
+            matches!(verdict, ViewsVerification::Intact { .. }),
+            "{verdict:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_in_place_redefinition_is_named_mismatched() {
     let pool = test_pool().await;
@@ -113,23 +144,41 @@ async fn a_catalogue_redefined_with_different_columns_is_still_named() {
 }
 
 #[tokio::test]
-async fn a_dropped_view_is_named_missing() {
+async fn a_dropped_view_takes_the_catalogue_and_is_named_missing() {
     let pool = test_pool().await;
     apply_views(&pool).await;
 
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+    // The catalogue lists the view, so it cannot go alone.
+    let refused = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP VIEW {SCHEMA}.journal_entry"
     )))
     .execute(&pool)
     .await
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("other objects depend on it"), "{refused}");
+
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP VIEW {SCHEMA}.journal_entry CASCADE"
+    )))
+    .execute(&pool)
+    .await
     .unwrap();
+    let catalogue: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT to_regclass('{SCHEMA}._morpholog_catalog') IS NOT NULL"
+    )))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!catalogue, "a catalogue that listed the view is gone");
 
     match verify_views(&pool, SCHEMA).await.unwrap() {
-        ViewsVerification::Tampered { missing, .. } => {
-            assert!(
-                missing.contains(&"journal_entry".to_string()),
-                "got missing: {missing:?}"
-            );
+        ViewsVerification::Tampered {
+            mismatched,
+            missing,
+        } => {
+            assert_eq!(missing, ["_morpholog_catalog", "journal_entry"]);
+            assert!(mismatched.is_empty(), "got mismatched: {mismatched:?}");
         }
         other => panic!("expected Tampered, got {other:?}"),
     }
