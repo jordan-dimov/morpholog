@@ -46,6 +46,11 @@
           "kind": "Subject",
           "sql_type": "text",
           "position": 2
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -108,6 +113,11 @@
           "kind": "Date",
           "sql_type": "date",
           "position": 4
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -153,6 +163,11 @@
           "kind": "Subject",
           "sql_type": "text",
           "position": 1
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -194,6 +209,11 @@
           "kind": "Decimal",
           "sql_type": "numeric",
           "position": 1
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -236,6 +256,11 @@
           "kind": "Subject",
           "sql_type": "text",
           "position": 1
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -292,6 +317,11 @@
           "kind": "Subject",
           "sql_type": "text",
           "position": 3
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -343,6 +373,11 @@
           "kind": "Subject",
           "sql_type": "text",
           "position": 2
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -384,6 +419,11 @@
           "kind": "Subject",
           "sql_type": "text",
           "position": 1
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -425,6 +465,11 @@
           "kind": "Subject",
           "sql_type": "text",
           "position": 1
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -488,6 +533,11 @@
           "kind": "Date",
           "sql_type": "date",
           "position": 4
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -529,6 +579,11 @@
           "kind": "Decimal",
           "sql_type": "numeric",
           "position": 1
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -570,6 +625,11 @@
           "kind": "Subject",
           "sql_type": "text",
           "position": 1
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -644,6 +704,11 @@
           "kind": "Decimal",
           "sql_type": "numeric",
           "position": 4
+        },
+        {
+          "name": "_morpholog_shape_matches",
+          "role": "metadata",
+          "sql_type": "boolean"
         }
       ],
       "identity": [

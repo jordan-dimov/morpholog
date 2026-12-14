@@ -4910,7 +4910,13 @@ class ViewDescription:
     view may have none. A ``history`` view holds the operations the audit
     log records on the predicate, and its identity is the operation's
     place in the log; ``lookups`` names a function per declared key that
-    returns one entity's rows of it."""
+    returns one entity's rows of it.
+
+    A field is ``None`` where the stored value is not of its declared kind
+    and unit, and ``_morpholog_shape_matches`` is false on that row. SQL's
+    ``SUM`` passes over it, so a total is complete only where
+    ``bool_and(_morpholog_shape_matches)`` is true. A live derived view has
+    ``_morpholog_error`` for this instead."""
 
     predicate: str
     view: str
