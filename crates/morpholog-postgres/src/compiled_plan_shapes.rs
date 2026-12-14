@@ -33,11 +33,13 @@ use std::collections::BTreeSet;
 
 use morpholog_core::{PreparedProgram, Program};
 use morpholog_test_support::{claim_instance, date, dec, subj};
+use serde_json::json;
 use sqlx::Row as _;
 
 use crate::PgPool;
 use crate::compiled::{CaseFilter, CompiledInvariantSet, compile_invariants};
 use crate::compiled_differential::{test_pool, whole_in_fragment};
+use crate::derived_differential::{SCHEMA, apply};
 use crate::indexes::provision_indexes;
 use crate::program::PgProgram;
 
@@ -1093,4 +1095,116 @@ transformation rest(order, contract, side, price):
         pairs > 10.0 * held,
         "the pairs are what the extremes save: {pairs}"
     );
+}
+
+/// A page of ten orders took a hundred times as long as two (#970). Each
+/// value's error test stood in the view twice, and past a few keys
+/// PostgreSQL answered each copy by reading every line there is. Asked
+/// once per key, a page handles its own orders' rows and one scan of the
+/// orders, whatever plan is chosen, and a row that fails costs no more.
+#[tokio::test]
+async fn a_page_of_a_live_view_handles_its_own_keys_rows() {
+    const PRICING: &str = "program pricing
+predicate Rate(currency: Subject, effective: Timestamp, rate: Decimal)
+predicate Order(order: Subject)
+predicate Line(line: Subject, order: Subject, q: Decimal, p: Decimal, currency: Subject)
+    unique by (line)
+define current_rate(c, r):
+    Rate(c, e, r) and not (exists later: Rate(c, later, _) and later strictly_after e)
+predicate OrderTotal(order: Subject, total: Decimal, dearest: Decimal)
+derived OrderTotal(order):
+    over Order(order)
+    value total = sum(round(q * (p / r), 0.0001) | Line(_, order, q, p, c) and current_rate(c, r))
+    value dearest = max(p | Line(_, order, _, p, _))
+transformation open(order):
+    admit Order(order)
+";
+    const ORDERS: i32 = 1000;
+    const LINES: i32 = 5;
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let program = morpholog_surface::parse_program(PRICING).expect("parses");
+    let pg = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+    provision_indexes(&pool, &[&pg], false).await.unwrap();
+    // Order 105 has a line at a rate of zero, and order 107 one in a
+    // currency with a rate whose moment is no moment.
+    let subject = |v: String| json!({"type": "subject", "value": v});
+    let decimal = |v: i32| json!({"type": "decimal", "value": v.to_string()});
+    let mut rows = vec![json!([
+        "Rate",
+        [subject("odd".into()), subject("never".into()), decimal(9)]
+    ])];
+    for currency in ["c0", "c1", "c2", "c3", "c4", "zero", "odd"] {
+        for month in 1..=3 {
+            let rate = if currency == "zero" { 0 } else { month };
+            let from = json!({"type": "timestamp", "value": format!("2026-0{month}-01T00:00:00Z")});
+            rows.push(json!([
+                "Rate",
+                [subject(currency.into()), from, decimal(rate)]
+            ]));
+        }
+    }
+    for o in 1..=ORDERS {
+        let order = subject(format!("o{o}"));
+        rows.push(json!(["Order", [order]]));
+        for l in 1..=LINES {
+            let currency = match (o, l) {
+                (105, 3) => "zero".to_string(),
+                (107, 3) => "odd".to_string(),
+                _ => format!("c{}", (o + l) % 5),
+            };
+            let line = subject(format!("l{o}-{l}"));
+            rows.push(json!([
+                "Line",
+                [
+                    line,
+                    order,
+                    decimal(l),
+                    decimal(o % 13 + l),
+                    subject(currency)
+                ]
+            ]));
+        }
+    }
+    sqlx::query(
+        "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+         SELECT r ->> 0, r -> 1, gen_random_uuid() FROM jsonb_array_elements($1) r",
+    )
+    .bind(serde_json::Value::from(rows))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("ANALYZE morpholog.claims")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let validated = program.validated().unwrap();
+    assert!(apply(&pool, &validated).await.is_some(), "renders live");
+
+    for keys in [1, 2, 5, 10, 25, 100] {
+        let page: Vec<String> = (100..100 + keys).map(|o| format!("'o{o}'")).collect();
+        let sql = format!(
+            "SELECT \"order\", _morpholog_error FROM {SCHEMA}.order_total
+             WHERE \"order\" = ANY (ARRAY[{}])",
+            page.join(", ")
+        );
+        let handled = rows_handled(&pool, &sql).await;
+        let allowed = f64::from(2 * ORDERS + 60 * LINES * keys);
+        assert!(
+            handled < allowed,
+            "{keys} orders of {LINES} lines: {handled} rows handled, {allowed} allowed"
+        );
+        let failing: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT * FROM ({sql}) q WHERE _morpholog_error IS NOT NULL ORDER BY 1"
+        )))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let expected: Vec<(String, String)> = [(105, "value"), (107, "scope")]
+            .into_iter()
+            .filter(|(o, _)| *o < 100 + keys)
+            .map(|(o, class)| (format!("o{o}"), class.to_string()))
+            .collect();
+        assert_eq!(failing, expected, "{keys} orders");
+    }
 }
