@@ -10,7 +10,7 @@ Most applications enforce these rules in several places. They appear in services
 
 AI can write this code faster. But more code is not the answer if someone still has to check every copy.
 
-**Morpholog's aim is to make business rules explicit, enforce them in one place and remove much of the code that repeats them.**
+**Morpholog makes business rules explicit and enforces them independently of the applications that propose changes.** Removing much of the code that repeats them is the ambition.
 
 ## How it works
 
@@ -33,11 +33,13 @@ There are limits. A check covers the cases a change affects. It does not necessa
 
 ## The ambition: build less software
 
+This is an aim, not a measured result. In [one small comparison](https://github.com/jordan-dimov/morpholog/issues/913) with plain Python and PostgreSQL, Morpholog needed no less code, and a rule change cost about twice as much.
+
 A rule should not need one copy in the API, another in a batch job and a third in a report.
 
 Morpholog could become the foundation for a substantial business application. The rulebook would define its key records, actions and constraints. Ordinary code would handle the interface, external calculations and connections to other systems.
 
-This can remove work in four places:
+This could remove work in four places:
 
 - **Writing:** application code calls named business actions instead of rebuilding the same checks.
 - **Reading:** typed views and generated clients can expose the model without another hand-maintained definition of it.
@@ -155,6 +157,6 @@ Our design rules are simple: keep one source of authority; derive instead of dup
 
 ## The direction
 
-**Write the business rules once. Make them hold. Build less software around them.**
+**Make the business rules explicit. Make them hold. Aim to build less software around them.**
 
 The rules should remain small enough to understand and trust. The systems they support need not be small.
