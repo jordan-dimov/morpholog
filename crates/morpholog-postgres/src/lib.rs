@@ -82,6 +82,8 @@ mod snapshots;
 mod sql_quote;
 mod transact;
 mod txn;
+#[cfg(test)]
+mod undecided_reference;
 pub use txn::session_login;
 mod verify;
 pub mod wire_time;

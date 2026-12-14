@@ -24,7 +24,7 @@ use crate::program::PgProgram;
 use crate::propose::propose_against_pg;
 use crate::sql_views::{DerivedSource, render_views};
 
-const SCHEMA: &str = "live_views";
+pub(crate) const SCHEMA: &str = "live_views";
 
 /// The spike's three shapes and an act that admits and one that retracts.
 const SPIKE: &str = "program spike_shapes
@@ -426,7 +426,7 @@ fn programs() -> Vec<Program> {
     out
 }
 
-async fn apply(pool: &PgPool, validated: &ValidatedProgram<'_>) -> Option<Vec<String>> {
+pub(crate) async fn apply(pool: &PgPool, validated: &ValidatedProgram<'_>) -> Option<Vec<String>> {
     let rendered = render_views(
         validated,
         SCHEMA,
@@ -460,7 +460,7 @@ async fn apply(pool: &PgPool, validated: &ValidatedProgram<'_>) -> Option<Vec<St
 
 /// A row of a live view as the kernel would print it: each key and value
 /// as text, decimals normalised, plus the error class.
-async fn live_rows(
+pub(crate) async fn live_rows(
     pool: &PgPool,
     validated: &ValidatedProgram<'_>,
     predicate: &str,
