@@ -70,9 +70,14 @@ pub(super) fn row_target(
     let start = ctx.pending.len();
     let mut sums = Vec::new();
     let dd = render(expr, env, ctx, &mut sums)?;
-    if !sums.is_empty() || ctx.pending.len() != start {
+    if !sums.is_empty() {
         return Err(CompileReason::SumShape {
             detail: "a computed target with an aggregate of its own",
+        });
+    }
+    if ctx.pending.len() != start {
+        return Err(CompileReason::SumShape {
+            detail: "a computed target with an `if` of its own",
         });
     }
     if (dd.flavour == Flavour::Unit) != unit.is_some() {
@@ -262,12 +267,22 @@ fn render(
                 lateral,
                 range_error,
                 kind_error,
+                body,
                 ..
-            })) = ctx.pending.last()
+            })) = ctx.pending.last_mut()
             else {
                 return Err(CompileReason::UnvalidatedShape {
                     detail: "a sum rendered no lateral".to_string(),
                 });
+            };
+            // In a live view a body that raises leaves the sum without an
+            // amount, as a target of another kind does. The compiled
+            // checks hand a binding that raises to the kernel, which is
+            // given no account of a body's, so there it stays refused.
+            let body = if ctx.computed_targets {
+                std::mem::take(body)
+            } else {
+                Vec::new()
             };
             let Some((total, unit)) = operand.dd else {
                 return Err(CompileReason::UnvalidatedShape {
@@ -284,10 +299,13 @@ fn render(
                 kind: kind_error.clone(),
                 range: range_error.clone(),
             });
+            let mut fails = format!("({kind_error}) OR ({range_error})");
+            if !body.is_empty() {
+                let raises = raised(&body, ctx);
+                fails = format!("{raises} OR {fails}");
+            }
             Ok(Dd {
-                amount: format!(
-                    "(CASE WHEN ({kind_error}) OR ({range_error}) THEN NULL ELSE {total} END)"
-                ),
+                amount: format!("(CASE WHEN {fails} THEN NULL ELSE {total} END)"),
                 unit,
                 flavour,
                 rat,
@@ -339,10 +357,63 @@ fn render(
         ValueExpr::ValueOf { .. } => Err(CompileReason::Construct {
             construct: "value lookup",
         }),
+        // The test, then the chosen branch alone, as the kernel evaluates
+        // it: no amount where the test raises or that branch has none.
+        ValueExpr::Cond {
+            when,
+            then,
+            otherwise,
+        } if ctx.computed_targets => {
+            let mut laterals = Vec::new();
+            let (holds, probes) = super::live::choice_test(when, env, ctx, &mut laterals)?;
+            ctx.pending
+                .extend(laterals.into_iter().map(Pending::Covered));
+            let holds = read_once(&holds, ctx);
+            let raises = (!probes.is_empty()).then(|| raised(&probes, ctx));
+            let x = render(then, env, ctx, sums)?;
+            let y = render(otherwise, env, ctx, sums)?;
+            within_budget(&[&x, &y])?;
+            if x.flavour != y.flavour {
+                return Err(across_flavours("a choice"));
+            }
+            let rat = x.rat || y.rat;
+            let (xa, ya) = if rat {
+                (as_rat(&x), as_rat(&y))
+            } else {
+                (x.amount, y.amount)
+            };
+            let raises = raises.map_or_else(String::new, |r| format!("WHEN {r} THEN NULL "));
+            Ok(Dd {
+                amount: format!("(CASE {raises}WHEN {holds} THEN {xa} ELSE {ya} END)"),
+                unit: if x.unit == y.unit {
+                    x.unit
+                } else {
+                    format!("(CASE WHEN {holds} THEN {} ELSE {} END)", x.unit, y.unit)
+                },
+                flavour: x.flavour,
+                rat,
+            })
+        }
         ValueExpr::Cond { .. } => Err(CompileReason::Construct {
             construct: "conditional value",
         }),
     }
+}
+
+/// `test` computed once for the row, and where to read it: arithmetic
+/// repeats its operands' text.
+fn read_once(test: &str, ctx: &mut Ctx<'_>) -> String {
+    let alias = format!("l{}", ctx.counter);
+    ctx.counter += 1;
+    ctx.pending
+        .push(Pending::Covered(super::live::once(test, &alias)));
+    format!("{alias}.e")
+}
+
+/// Whether any of `probes` raises, read once for the row.
+fn raised(probes: &[Probe], ctx: &mut Ctx<'_>) -> String {
+    let conditions: Vec<String> = probes.iter().map(|p| p.condition.clone()).collect();
+    read_once(&super::or_all(&conditions), ctx)
 }
 
 fn runtime_dd(col: &super::ColRef) -> (String, String) {

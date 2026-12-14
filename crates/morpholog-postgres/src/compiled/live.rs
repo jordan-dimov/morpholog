@@ -251,7 +251,7 @@ pub(crate) fn compile_derived(
 /// `test` as the column `e` of `alias`. The `OFFSET 0` looks idle and is
 /// not: without it PostgreSQL copies the test back into each place that
 /// reads it, and a page of keys reads every claim the test ranges over.
-fn once(test: &str, alias: &str) -> String {
+pub(super) fn once(test: &str, alias: &str) -> String {
     format!("LATERAL (SELECT {test} AS e OFFSET 0) {alias}")
 }
 
@@ -300,6 +300,45 @@ struct LiveValue {
     failures: Vec<(String, &'static str)>,
 }
 
+/// The test of an `if`, under the row's bindings: whether it holds, and
+/// the ways it can raise. Only whether it holds is read, so an `or` there
+/// is a truth test.
+pub(super) fn choice_test(
+    when: &Prop,
+    env: &Env,
+    ctx: &mut Ctx<'_>,
+    laterals: &mut Vec<String>,
+) -> Result<(String, Vec<super::Probe>), CompileReason> {
+    let queued = ctx.pending.len();
+    let truth_call = std::mem::replace(&mut ctx.in_truth_call, true);
+    let test = render_prop(when, env.clone(), ctx);
+    ctx.in_truth_call = truth_call;
+    let test = test?;
+    if ctx.pending.len() != queued {
+        return Err(CompileReason::UnvalidatedShape {
+            detail: "an `if` test leaving a value unclosed".to_string(),
+        });
+    }
+    // A test that binds no claim, a comparison over sums, reads its
+    // sums from the row itself, where its probes read them too.
+    let lifted = lift(&test.probes);
+    let holds = if test.from.is_empty() {
+        for lateral in test.laterals.iter().chain(&lifted.laterals) {
+            if !laterals.contains(lateral) {
+                laterals.push(lateral.clone());
+            }
+        }
+        format!("({})", test.conjunction())
+    } else if lifted.laterals.is_empty() {
+        test.exists_sql()
+    } else {
+        return Err(CompileReason::UnvalidatedShape {
+            detail: "an `if` test raising before it binds a claim".to_string(),
+        });
+    };
+    Ok((holds, lifted.probes))
+}
+
 /// A value of kind `kind` under the row's bindings: a bound value, a
 /// literal, a lookup, an extremum, a number the compiled fragment
 /// computes, a call to a figure's definition, or an `if(...)` choosing
@@ -319,37 +358,8 @@ fn live_value(
         otherwise,
     } = expr
     {
-        let queued = ctx.pending.len();
-        let test = render_prop(when, env.clone(), ctx)?;
-        if ctx.pending.len() != queued {
-            return Err(CompileReason::UnvalidatedShape {
-                detail: "an `if` test leaving a value unclosed".to_string(),
-            });
-        }
-        if test.disjoins {
-            return Err(CompileReason::DisjunctionShape {
-                detail: "an `if` test ending in `or`",
-            });
-        }
-        // A test that binds no claim, a comparison over sums, reads its
-        // sums from the row itself, where its probes read them too.
-        let lifted = lift(&test.probes);
-        let holds = if test.from.is_empty() {
-            for lateral in test.laterals.iter().chain(&lifted.laterals) {
-                if !laterals.contains(lateral) {
-                    laterals.push(lateral.clone());
-                }
-            }
-            format!("({})", test.conjunction())
-        } else if lifted.laterals.is_empty() {
-            test.exists_sql()
-        } else {
-            return Err(CompileReason::UnvalidatedShape {
-                detail: "an `if` test raising before it binds a claim".to_string(),
-            });
-        };
-        let mut failures: Vec<(String, &'static str)> = lifted
-            .probes
+        let (holds, probes) = choice_test(when, env, ctx, laterals)?;
+        let mut failures: Vec<(String, &'static str)> = probes
             .into_iter()
             .map(|probe| {
                 let class = class_of(&probe.report);

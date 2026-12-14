@@ -4215,6 +4215,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
         ValueExpr::ValueOf { .. } => Err(CompileReason::Construct {
             construct: "value lookup",
         }),
+        ValueExpr::Cond { .. } if ctx.computed_targets => arith::computed_operand(expr, env, ctx),
         ValueExpr::Cond { .. } => Err(CompileReason::Construct {
             construct: "conditional value",
         }),
