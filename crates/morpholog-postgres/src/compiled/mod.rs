@@ -1721,7 +1721,7 @@ impl CompiledInvariant {
                     return Ok(Diagnosed {
                         witness: witness
                             .into_iter()
-                            .map(|(var, value)| WitnessBinding { var, value })
+                            .map(|(var, value)| WitnessBinding::new(var, value))
                             .collect(),
                         compared,
                         compared_branches: branches,
@@ -1732,7 +1732,7 @@ impl CompiledInvariant {
         Ok(Diagnosed {
             witness: witness
                 .into_iter()
-                .map(|(var, value)| WitnessBinding { var, value })
+                .map(|(var, value)| WitnessBinding::new(var, value))
                 .collect(),
             ..Diagnosed::default()
         })

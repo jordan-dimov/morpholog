@@ -114,10 +114,10 @@ fn rejection_reason_display_strings_are_pinned() {
         RejectionReason::Invariant {
             name: "at_most_one".into(),
             version: 3,
-            witness: vec![WitnessBinding {
-                var: "account".into(),
-                value: EvalValue::Subject("acct_42".into()),
-            }],
+            witness: vec![WitnessBinding::new(
+                "account".into(),
+                EvalValue::Subject("acct_42".into())
+            )],
             compared: None,
             compared_branches: Vec::new(),
         }

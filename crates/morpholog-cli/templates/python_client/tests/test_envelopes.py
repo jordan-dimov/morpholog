@@ -111,6 +111,12 @@ class RunOutcomes(unittest.TestCase):
         self.assertEqual(outcome.witness[0].value, "acct_1")
         self.assertEqual(outcome.witness[1].value, Decimal("105.50"))
 
+    def test_a_refusal_in_a_loop_carries_the_items_place(self):
+        [item] = envelopes.parse_run_outcome(golden("rejected_gate_in_a_loop.json")).witness
+        self.assertEqual((item.var, item.value, item.index), ("doc", "inv_4", 3))
+        plain = envelopes.parse_run_outcome(golden("rejected_with_witness.json"))
+        self.assertIsNone(plain.witness[0].index)
+
     def test_a_refusal_carries_the_two_values_its_comparison_compared(self):
         # The figures, not the formula: an embedder prints these and never
         # reproduces the rule's arithmetic.

@@ -377,15 +377,21 @@ class Committed:
 
 @dataclass(frozen=True)
 class WitnessBinding:
-    """A variable and the value it held where the refused rule failed."""
+    """A variable and the value it held where the refused rule failed. A
+    variable a loop over a list bound has the item's index, from 0."""
 
     var: str
     value: object
+    index: int | None = None
 
     @classmethod
     def from_json(cls, payload: object) -> WitnessBinding:
-        data = _strict("witness binding", payload, {"var", "value"})
-        return cls(var=data.text("var"), value=data.reported("value"))
+        data = _strict("witness binding", payload, {"var", "value"}, {"index"})
+        return cls(
+            var=data.text("var"),
+            value=data.reported("value"),
+            index=data.optional_integer("index", minimum=0),
+        )
 
 
 @dataclass(frozen=True)

@@ -329,14 +329,8 @@ fn trace_entry_bind_one_bound_round_trips_with_sorted_bindings() {
         name: None,
         outcome: BindOneOutcome::Bound {
             bindings: vec![
-                WitnessBinding {
-                    var: "limit".into(),
-                    value: dec(100),
-                },
-                WitnessBinding {
-                    var: "pid".into(),
-                    value: subj("p1"),
-                },
+                WitnessBinding::new("limit".into(), dec(100)),
+                WitnessBinding::new("pid".into(), subj("p1")),
             ],
         },
     };

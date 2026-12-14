@@ -50,6 +50,7 @@ CASES = {
     "rejected_with_explanation_and_witness.json": ("rejected", E.parse_run_outcome),
     "rejected_with_witness.json": ("rejected", E.parse_run_outcome),
     "rejected_gate_with_witness.json": ("rejected", E.parse_run_outcome),
+    "rejected_gate_in_a_loop.json": ("rejected", E.parse_run_outcome),
     "rejected_gate_with_compared.json": ("rejected", E.parse_run_outcome),
     "rejected_gate_with_fraction.json": ("rejected", E.parse_run_outcome),
     "rejected_gate_with_compared_branches.json": ("rejected", E.parse_run_outcome),

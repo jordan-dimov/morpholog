@@ -336,6 +336,11 @@ figures but cannot say which row carried them; bind the subject and the
 refusal can name it. The variables a rule binds but never uses are not
 noise; they are what its refusals can say.
 
+A gate inside `for x in list` names the item it was at, with its place in
+the list as `index`, counted from 0. The list itself is left out: the
+refused proposal's arguments hold it. A rule judges the result of the
+whole act and not an item, so its refusal carries no index.
+
 When several subjects violate the same rule, the witness reports one
 violation, not every one - sorting the bindings fixes how one assignment
 reads, not which assignment is chosen. Checked whole, it is the first in

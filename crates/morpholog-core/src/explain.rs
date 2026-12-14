@@ -461,8 +461,9 @@ fn push_witness(s: &mut String, witness: &[WitnessBinding]) {
     }
     s.push_str("  judged under:\n");
     for w in witness {
+        let item = w.index.map_or(String::new(), |i| format!(" (item {i})"));
         s.push_str(&format!(
-            "    {} = {}\n",
+            "    {}{item} = {}\n",
             w.var,
             render_eval_value(&w.value)
         ));

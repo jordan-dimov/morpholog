@@ -43,6 +43,14 @@ transformation reprice(instrument, qty):
     bind current: Price(instrument, px)
     let order = new Subject()
     admit Order(order, instrument, qty)
+transformation place_all(instruments, qty):
+    for instrument in instruments:
+        bind current: Price(instrument, px)
+        require priced: qty <= px
+transformation place_books(books, qty):
+    for book in books:
+        for instrument in book:
+            require priced: priced_within(instrument, qty)
 transformation place_approved(instrument, qty):
     require approved: Mandate(actor, instrument, max_qty) and Approved(instrument, max_qty)
     let order = new Subject()
@@ -754,4 +762,65 @@ fn quantities_timestamps_and_inequalities_carry_their_own_values() {
             right: subj("alice"),
         })
     );
+}
+
+/// The item is what a reader needs. The whole list is in the proposal's
+/// arguments, and a long one would bury it.
+#[test]
+fn a_gate_in_a_loop_names_the_item_and_its_place_and_not_the_list() {
+    let priced = |instrument: &str| claim_instance("Price", &[subj(instrument), dec(50)]);
+    let list = |items: &[&str]| EvalValue::Collection(items.iter().map(|i| subj(i)).collect());
+    let indexes = |reason: &RejectionReason| -> Vec<(String, Option<usize>)> {
+        let (RejectionReason::Require { witness, .. } | RejectionReason::BindNone { witness, .. }) =
+            reason
+        else {
+            panic!("{reason:?}");
+        };
+        witness
+            .iter()
+            .map(|w| (w.var.to_string(), w.index))
+            .collect()
+    };
+    let state = State::from_claims(vec![priced("q1"), priced("q2")]);
+
+    let missing = transition("place_all", vec![list(&["q1", "q2", "q3"]), dec(40)]);
+    let reason = refusal(&state, &missing);
+    assert!(matches!(reason, RejectionReason::BindNone { .. }));
+    assert_eq!(
+        indexes(&reason),
+        [("instrument".to_owned(), Some(2)), ("qty".to_owned(), None)]
+    );
+
+    let dear = transition("place_all", vec![list(&["q1"]), dec(60)]);
+    assert_eq!(
+        indexes(&refusal(&state, &dear)),
+        [
+            ("instrument".to_owned(), Some(0)),
+            ("px".to_owned(), None),
+            ("qty".to_owned(), None)
+        ]
+    );
+
+    // A list of lists: each loop's item keeps its own place, though the
+    // outer one is the list the inner loop ranges over.
+    let books = EvalValue::Collection(vec![list(&["q1"]), list(&["q2", "q3"])]);
+    let nested = transition("place_books", vec![books, dec(40)]);
+    let reason = refusal(&state, &nested);
+    assert_eq!(
+        indexes(&reason),
+        [
+            ("book".to_owned(), Some(1)),
+            ("instrument".to_owned(), Some(1)),
+            ("qty".to_owned(), None)
+        ]
+    );
+    let TracedProposal::Completed { outcome, .. } =
+        propose_with_trace(&desk(), &nested, &state, &mut subjects(["o1"]))
+    else {
+        panic!("kernel error");
+    };
+    let Outcome::Rejected { reason: traced } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(traced, reason, "a traced run says the same");
 }

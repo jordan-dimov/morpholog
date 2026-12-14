@@ -135,14 +135,14 @@ or:
   "status": "rejected",
   "reason": "...",
   "rule": "<the refused rule>",
-  "witness": [{ "var": "...", "value": { "type": "...", "value": "..." } }],
+  "witness": [{ "var": "...", "index": 0, "value": { "type": "...", "value": "..." } }],
   "compared": { "op": "<=", "left": { "type": "decimal", "value": "..." }, "right": { "type": "decimal", "value": "..." } }
 }
 ```
 
 A refusal at an `or` of comparisons, such as `before <= cap or after < before`, has no single comparison to blame. It carries `compared_branches` instead: a list of the same `{op, left, right}` objects, one per branch, in branch order. A refusal never carries both; the schema, the generated client and the rejection log each refuse one that does. A rule written as an `or` keeps its figures, and there is no need to rewrite it as one comparison to get them back.
 
-`rule`, `witness` and `compared` are each present when the refusal has one: an unnamed gate has no `rule`; a witness is absent when no bindings were captured; `compared` is absent when the part of the rule the diagnosis blames is not a comparison, or its evaluation did not complete; `compared_branches` is present only for an `or` whose every branch is a comparison that evaluated. What each holds is under `inspect rejections` below, where the same fields sit on the row.
+`rule`, `witness` and `compared` are each present when the refusal has one: an unnamed gate has no `rule`; a witness is absent when no bindings were captured; `index` is there only for the variable of a loop over a list, and is the item's place in it, from 0; `compared` is absent when the part of the rule the diagnosis blames is not a comparison, or its evaluation did not complete; `compared_branches` is present only for an `or` whose every branch is a comparison that evaluated. What each holds is under `inspect rejections` below, where the same fields sit on the row.
 
 A refusal by a named gate also carries `related_parameters`: the act's parameters the gate's expression reads, directly or through the `let`, `bind` and `for` statements before it, in parameter order. `require within_limit: ApprovalLimit(doc, limit) and amount <= limit` names `doc` and `amount`, not a `memo` the gate never reads. A form can show the refusal beside those inputs without a table from rule to field that goes stale when a rule is renamed. It is a static dependency, not a verdict on which input is wrong: the gate may refuse because the state changed, and the test of an `if` that leads to the gate does not count. It can be empty, for a gate over the state alone, and it is absent for an invariant and an unnamed gate. Every route that prints a refusal carries it: `propose`, with `--trace` and `--explain-on-reject`, a `--batch` row, `transact`, and the session's and `serve`'s answers. An explanation's gate verdict carries it too, from the same walk, so a preview through `explain` names the same parameters a proposal would: mark them as read by the refusing rule, not as wrong. An invariant's verdict never carries it, even when the invariant shares the gate's name. `inspect rejections` does not.
 

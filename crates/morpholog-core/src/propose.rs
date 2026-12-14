@@ -22,7 +22,7 @@ use crate::format;
 use crate::impact::Impact;
 use crate::ir::{
     ArgDecl, Claim, Definition, Intent, IntentName, Invariant, InvariantName, PredicateName, Prop,
-    RuleName, Stmt, Subject, Term, Transformation, TransformationName, Var,
+    RuleName, Stmt, Subject, Term, Transformation, TransformationName, ValueExpr, Var,
 };
 use crate::state::{
     Bindings, Bound, Candidate, ClaimInstance, EvalValue, IntentInstance, State, StateRef,
@@ -76,7 +76,22 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WitnessBinding {
     pub var: Var,
+    /// For a variable bound by a loop over a list, the item's place in
+    /// it, counted from 0 as JSON does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
     pub value: EvalValue,
+}
+
+impl WitnessBinding {
+    #[must_use]
+    pub fn new(var: Var, value: EvalValue) -> Self {
+        Self {
+            var,
+            index: None,
+            value,
+        }
+    }
 }
 
 /// The two values a refused rule compared, where the diagnosis blames a
@@ -241,6 +256,27 @@ impl std::fmt::Display for RejectionReason {
                 Some(n) => write!(f, "bind `{n}` failed: {rendered} matched no candidates"),
                 None => write!(f, "bind_one failed: {rendered} matched no candidates"),
             },
+        }
+    }
+}
+
+impl RejectionReason {
+    /// A refusal from inside a loop over a list says which item it was
+    /// at, and leaves the list out: the proposal's arguments hold it. An
+    /// inner loop over the item takes it for a list, so it is put back.
+    fn at_item(&mut self, item: &Var, bindings: &Bindings, list: &ValueExpr, index: usize) {
+        let (Self::Require { witness, .. } | Self::BindNone { witness, .. }) = self else {
+            return;
+        };
+        witness.retain(|bound| {
+            bound.var != *item && !matches!(list, ValueExpr::Term(Term::Var(v)) if *v == bound.var)
+        });
+        if let Some(value) = bindings.get(item) {
+            witness.push(WitnessBinding {
+                index: Some(index),
+                ..WitnessBinding::new(item.clone(), EvalValue::clone(value))
+            });
+            witness.sort_by(|a, b| a.var.cmp(&b.var));
         }
     }
 }
@@ -1069,10 +1105,7 @@ pub(crate) fn execute_stmt(
                     if trace.is_on() {
                         let mut sorted: Vec<WitnessBinding> = new_bindings
                             .iter()
-                            .map(|(k, v)| WitnessBinding {
-                                var: k.clone(),
-                                value: EvalValue::clone(v),
-                            })
+                            .map(|(k, v)| WitnessBinding::new(k.clone(), EvalValue::clone(v)))
                             .collect();
                         sorted.sort_by(|a, b| a.var.cmp(&b.var));
                         trace.push(TraceEntry::BindOne {
@@ -1168,7 +1201,7 @@ pub(crate) fn execute_stmt(
             let outer = bindings.clone();
             if trace.is_on() {
                 let mut iterations: Vec<ForIterationTrace> = vec![];
-                for item in items {
+                for (index, item) in items.into_iter().enumerate() {
                     crate::state::tally::binding_copy(outer.len());
                     bindings.clone_from(&outer);
                     let item_for_trace = item.clone();
@@ -1218,7 +1251,8 @@ pub(crate) fn execute_stmt(
                                 item: item_for_trace,
                                 trace: iter_entries,
                             });
-                            if let Some(r) = maybe_rejected {
+                            if let Some(mut r) = maybe_rejected {
+                                r.at_item(binding, bindings, collection, index);
                                 trace.push(TraceEntry::For {
                                     binding: binding.clone(),
                                     iterations,
@@ -1237,7 +1271,7 @@ pub(crate) fn execute_stmt(
                 Ok(StmtOutcome::Continue)
             } else {
                 let mut off = TraceSink::Off;
-                for item in items {
+                for (index, item) in items.into_iter().enumerate() {
                     crate::state::tally::binding_copy(outer.len());
                     bindings.clone_from(&outer);
                     bindings.insert(binding.clone(), Bound::from(item));
@@ -1257,7 +1291,8 @@ pub(crate) fn execute_stmt(
                             subjects,
                         )? {
                             StmtOutcome::Continue => {}
-                            StmtOutcome::Rejected(r) => {
+                            StmtOutcome::Rejected(mut r) => {
+                                r.at_item(binding, bindings, collection, index);
                                 *bindings = outer;
                                 return Ok(StmtOutcome::Rejected(r));
                             }

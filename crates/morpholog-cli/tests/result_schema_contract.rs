@@ -262,14 +262,14 @@ fn rejected_with_witness_outcome() -> PgProposalOutcome {
 /// The witness both rejection goldens share.
 fn witness_sample() -> Vec<WitnessBinding> {
     vec![
-        WitnessBinding {
-            var: "account".into(),
-            value: EvalValue::Subject(Subject::from("acct_1")),
-        },
-        WitnessBinding {
-            var: "exposure".into(),
-            value: EvalValue::Decimal(rust_decimal::Decimal::new(10550, 2)),
-        },
+        WitnessBinding::new(
+            "account".into(),
+            EvalValue::Subject(Subject::from("acct_1")),
+        ),
+        WitnessBinding::new(
+            "exposure".into(),
+            EvalValue::Decimal(rust_decimal::Decimal::new(10550, 2)),
+        ),
     ]
 }
 
@@ -421,6 +421,21 @@ fn run_outcomes_serialize_as_pinned() {
             refused_by: morpholog_postgres::RefusedBy::Gate,
         }),
     );
+    // A gate in a loop over a list: the item has its place in the list.
+    let mut item = WitnessBinding::new("doc".into(), EvalValue::Subject(Subject::from("inv_4")));
+    item.index = Some(3);
+    assert_golden(
+        "rejected_gate_in_a_loop.json",
+        &to_value(&PgProposalOutcome::Rejected {
+            reason: "require `on_file` failed: Invoice(doc) did not hold over pre-state"
+                .to_string(),
+            rule: Some("on_file".to_string()),
+            witness: vec![item],
+            compared: None,
+            compared_branches: Vec::new(),
+            refused_by: morpholog_postgres::RefusedBy::Gate,
+        }),
+    );
     // The values the failing comparison compared, beside the witness.
     assert_golden(
         "rejected_gate_with_compared.json",
@@ -441,10 +456,7 @@ fn run_outcomes_serialize_as_pinned() {
         &to_value(&PgProposalOutcome::Rejected {
             reason: "require failed: share >= 10 did not hold over pre-state".to_string(),
             rule: None,
-            witness: vec![WitnessBinding {
-                var: "share".into(),
-                value: share.clone(),
-            }],
+            witness: vec![WitnessBinding::new("share".into(), share.clone())],
             compared: Some(Compared {
                 op: ">=".to_string(),
                 left: share,
@@ -937,10 +949,7 @@ fn rejection_rows_serialize_as_pinned() {
         witness: Some(
             [("past", past), ("below", below), ("weight", weight)]
                 .into_iter()
-                .map(|(var, value)| WitnessBinding {
-                    var: var.into(),
-                    value,
-                })
+                .map(|(var, value)| WitnessBinding::new(var.into(), value))
                 .collect(),
         ),
         ..gate_with_branches
@@ -975,14 +984,8 @@ fn past_range_sample() -> [EvalValue; 3] {
 /// conjuncts before the failing one bound.
 fn gate_witness_sample() -> Vec<WitnessBinding> {
     vec![
-        WitnessBinding {
-            var: "doc".into(),
-            value: EvalValue::Subject(Subject::from("inv_1")),
-        },
-        WitnessBinding {
-            var: "limit".into(),
-            value: EvalValue::Decimal(Decimal::from(5000)),
-        },
+        WitnessBinding::new("doc".into(), EvalValue::Subject(Subject::from("inv_1"))),
+        WitnessBinding::new("limit".into(), EvalValue::Decimal(Decimal::from(5000))),
     ]
 }
 

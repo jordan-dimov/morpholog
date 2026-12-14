@@ -1,0 +1,15 @@
+{
+  "reason": "require `on_file` failed: Invoice(doc) did not hold over pre-state",
+  "rule": "on_file",
+  "status": "rejected",
+  "witness": [
+    {
+      "index": 3,
+      "value": {
+        "type": "subject",
+        "value": "inv_4"
+      },
+      "var": "doc"
+    }
+  ]
+}

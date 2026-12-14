@@ -124,6 +124,7 @@
       "required": ["var", "value"],
       "properties": {
         "var": { "type": "string" },
+        "index": { "type": "integer", "minimum": 0 },
         "value": { "$ref": "#/$defs/reported_value" }
       }
     },
