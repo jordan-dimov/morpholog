@@ -3472,9 +3472,14 @@ fn render_binding_call(
     let mut raising = Vec::new();
     let mut kinds: Vec<Option<PredicateArgKind>> = vec![None; def.parameters.len()];
     for branch in branches {
-        let r = nested_scope(outside_consequent(ctx, |ctx| {
-            render_prop(branch, frame.clone(), ctx)
-        })?)?;
+        let r = outside_consequent(ctx, |ctx| render_prop(branch, frame.clone(), ctx))?;
+        if r.closes_scope {
+            return Err(CompileReason::SumShape {
+                detail: "a called condition that works out a sum may only test names \
+                         already found, so write the claim that supplies them first \
+                         and the call after it",
+            });
+        }
         raising.extend(r.probes.iter().cloned());
         if r.from.is_empty() {
             return Err(CompileReason::SumShape {
@@ -4039,7 +4044,12 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             let r = r?;
             if r.from.is_empty() {
                 return Err(CompileReason::SumShape {
-                    detail: "body binds no claims",
+                    detail: if ctx.binding_calls {
+                        "its condition only tests names already found, so there is \
+                         nothing to add up: write `if(<condition>, <value>, 0)`"
+                    } else {
+                        "body binds no claims"
+                    },
                 });
             }
             // A raising row fails its own condition, so it drops out of

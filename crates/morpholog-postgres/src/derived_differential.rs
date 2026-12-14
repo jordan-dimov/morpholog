@@ -2248,6 +2248,101 @@ derived Weighted(order):
     }
 }
 
+/// Two refusals say what to write instead (#1010). The form each names
+/// renders live, and gives the figures the kernel gives the refused one.
+/// An order open twice over counts once, and a line whose receipts are in
+/// full is left out.
+#[tokio::test]
+async fn the_form_a_refusal_names_gives_the_refused_figures() {
+    let pool = test_pool().await;
+    let programme = |short: &str, open: &str| {
+        morpholog_surface::parse_program(&format!(
+            "program respelled
+predicate Part(part: Subject)
+predicate Line(line: Subject, part: Subject, quantity: Decimal)
+predicate Receipt(id: Subject, line: Subject, quantity: Decimal)
+predicate Order(order: Subject)
+predicate Status(order: Subject, status: Subject, note: Subject)
+predicate Short(part: Subject, quantity: Decimal)
+predicate Open(order: Subject, open: Decimal)
+define received(line) = (sum(r | Receipt(_, line, r)))
+define short(part, line, q): Line(line, part, q) and received(line) < q
+define is_open(order): Status(order, #open, _)
+derived Short(part):
+    over Part(part)
+    value quantity = {short}
+derived Open(order):
+    over Order(order)
+    value open = {open}
+"
+        ))
+        .unwrap()
+    };
+    let refused = programme("sum(q | short(part, line, q))", "sum(1 | is_open(order))");
+    let refused = refused.validated().unwrap();
+    let Err(reasons) = render_views(
+        &refused,
+        SCHEMA,
+        &format!("sha256:{}", "0".repeat(64)),
+        DerivedSource::Live,
+        &Default::default(),
+        false,
+    ) else {
+        panic!("both figures are outside the fragment");
+    };
+    let reasons: Vec<String> = reasons.iter().map(ToString::to_string).collect();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    assert!(
+        reasons[0].contains("write the claim that supplies them first and the call after it"),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons[1].contains("write `if(<condition>, <value>, 0)`"),
+        "{reasons:?}"
+    );
+
+    let named = programme(
+        "sum(q | Line(line, part, q) and short(part, line, q))",
+        "if(is_open(order), 1, 0)",
+    );
+    let named = named.validated().unwrap();
+    let state = State::from_claims(vec![
+        claim_instance("Part", &[subj("p")]),
+        claim_instance("Line", &[subj("l1"), subj("p"), dec(5)]),
+        claim_instance("Line", &[subj("l2"), subj("p"), dec(5)]),
+        claim_instance("Line", &[subj("l3"), subj("p"), dec(7)]),
+        claim_instance("Receipt", &[subj("r1"), subj("l1"), dec(2)]),
+        claim_instance("Receipt", &[subj("r2"), subj("l3"), dec(7)]),
+        claim_instance("Order", &[subj("a")]),
+        claim_instance("Order", &[subj("b")]),
+        claim_instance("Status", &[subj("a"), subj("open"), subj("first")]),
+        claim_instance("Status", &[subj("a"), subj("open"), subj("second")]),
+        claim_instance("Status", &[subj("a"), subj("held"), subj("third")]),
+        claim_instance("Status", &[subj("b"), subj("held"), subj("first")]),
+    ]);
+    assert_eq!(agree(&pool, &named, &state, "respelled").await, 2);
+    for (predicate, figures) in [
+        ("Short", vec![vec!["p", "10"]]),
+        ("Open", vec![vec!["a", "1"], vec!["b", "0"]]),
+    ] {
+        let mut rows = kernel_rows(
+            &refused
+                .enumerate_derived(predicate, &state)
+                .unwrap()
+                .unwrap(),
+        );
+        rows.sort();
+        let figures: Vec<(Vec<String>, Option<String>)> = figures
+            .into_iter()
+            .map(|row| (row.into_iter().map(str::to_string).collect(), None))
+            .collect();
+        assert_eq!(rows, figures, "{predicate}: the refused form");
+        let mut live = live_rows(&pool, &named, predicate).await;
+        live.sort();
+        assert_eq!(live, figures, "{predicate}: the form the refusal names");
+    }
+}
+
 /// A quantity stored where a decimal is declared is the attack: no
 /// admission puts it there, a direct write can. The kernel's arithmetic
 /// keeps its unit, so the row's target is a quantity, which a decimal
