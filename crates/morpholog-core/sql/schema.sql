@@ -152,6 +152,8 @@ CREATE FUNCTION date_ordinal(v jsonb) RETURNS integer
     LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
 DECLARE
+    written text;
+    n integer;
     m text[];
     y integer;
     mo integer;
@@ -159,6 +161,16 @@ DECLARE
 BEGIN
     IF v ->> 'type' IS DISTINCT FROM 'date' THEN
         RETURN NULL;
+    END IF;
+    -- Most dates: a four-digit year, on a day every month has. Read without
+    -- the regular expressions below, which cost more than the rest of a
+    -- comparison.
+    written := v ->> 'value';
+    IF translate(written, '123456789', '000000000') COLLATE "C" = '0000-00-00' THEN
+        n := replace(written, '-', '')::integer;
+        IF n / 100 % 100 BETWEEN 1 AND 12 AND n % 100 BETWEEN 1 AND 28 THEN
+            RETURN n;
+        END IF;
     END IF;
     m := regexp_match(v ->> 'value', '^(-?[0-9]{4,6})-([0-9]{2})-([0-9]{2})$');
     IF m IS NULL THEN
@@ -1442,4 +1454,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (35, 'timestamp_nanos_calendar'),
     (36, 'function_bodies'),
     (37, 'repeated_intent_refusals'),
-    (38, 'claim_key');
+    (38, 'claim_key'),
+    (39, 'date_ordinal_quick_path');

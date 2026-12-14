@@ -121,3 +121,101 @@ async fn another_tag_is_null_and_a_malformed_date_is_an_error() {
         );
     }
 }
+
+/// Migration 039 changes how fast the coordinate is read, never what it
+/// is. v0.0.23's function, loaded beside the current one, gives the same
+/// number or the same error for days 0 to 32 of months 0 to 13 in years
+/// across the range, and for a date with other characters written into it.
+/// Nothing of it outlives the transaction.
+#[tokio::test]
+async fn the_coordinate_is_the_one_v0_0_23_gave() {
+    let pool = test_pool().await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(concat!(
+        "CREATE SCHEMA v0023;",
+        include_str!("fixtures/date_ordinal_v0.0.23.sql"),
+        r#"
+        CREATE FUNCTION v0023.answer(old boolean, v jsonb) RETURNS text LANGUAGE plpgsql AS $$
+        BEGIN
+            RETURN CASE WHEN old THEN v0023.date_ordinal(v) ELSE morpholog.date_ordinal(v) END;
+        EXCEPTION WHEN others THEN
+            RETURN SQLSTATE || ' ' || SQLERRM;
+        END $$;
+        CREATE TEMP TABLE written ON COMMIT DROP AS
+            SELECT 'grid' AS part, lpad(y::text, 4, '0') || '-' || lpad(m::text, 2, '0') || '-' || lpad(d::text, 2, '0') AS value
+              FROM generate_series(0, 9999) y, generate_series(0, 13) m, generate_series(0, 32) d
+             WHERE y % 101 = 0 OR y BETWEEN 1996 AND 2028
+            UNION ALL
+            SELECT 'text', overlay(day PLACING other FROM place FOR length)
+              FROM unnest(ARRAY['2026-02-28', '2024-02-29', '-000004-02-29', '2026-12-31']) day,
+                   unnest(ARRAY['', '-', '0', '9', ' ', 'a', '+', '.', E'\n', '--', '29', '31', '00', chr(1635), chr(65297)]) other,
+                   generate_series(1, 14) place, generate_series(0, 3) length;
+        "#
+    ))
+    .execute(&mut *tx)
+    .await
+    .expect("v0.0.23's function loads beside the current one");
+    let differ: Vec<String> = sqlx::query_scalar(
+        "SELECT v::text || ': ' || coalesce(v0023.answer(true, v), 'NULL') || ' | ' || coalesce(v0023.answer(false, v), 'NULL')
+           FROM (SELECT jsonb_build_object('type', 'date', 'value', value) FROM written
+                 UNION ALL SELECT jsonb_build_object('type', 'subject', 'value', value) FROM written WHERE part = 'text'
+                 UNION ALL SELECT unnest(ARRAY['{\"type\": \"date\"}', '{\"type\": \"date\", \"value\": null}',
+                     '{\"type\": \"date\", \"value\": 20260101}', '{\"type\": \"date\", \"value\": [\"2026-01-01\"]}',
+                     '\"2026-01-01\"', '[]']::jsonb[])) q(v)
+          WHERE v0023.answer(true, v) IS DISTINCT FROM v0023.answer(false, v) LIMIT 20",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    let (grid, refused): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE v0023.answer(false, jsonb_build_object('type', 'date', 'value', value)) LIKE 'P0001%')
+           FROM written WHERE part = 'grid'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(differ.is_empty(), "{differ:#?}");
+    assert!(
+        refused > 10_000 && grid - refused > 10_000,
+        "{grid} written, {refused} refused"
+    );
+}
+
+/// The migration replaces the body and nothing else: the function keeps
+/// its identity, owner, grants, marker, and every property a plan or a
+/// caller's rights depend on.
+#[tokio::test]
+async fn migration_039_changes_only_the_body() {
+    let pool = test_pool().await;
+    let mut tx = pool.begin().await.unwrap();
+    let before = include_str!("fixtures/date_ordinal_v0.0.23.sql").replace(
+        "CREATE FUNCTION v0023.",
+        "CREATE OR REPLACE FUNCTION morpholog.",
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "{before} REVOKE EXECUTE ON FUNCTION morpholog.date_ordinal(jsonb) FROM PUBLIC;"
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    const FACTS: &str = "SELECT to_jsonb(p) - 'prosrc' || jsonb_build_object('oid', p.oid, 'marker', obj_description(p.oid, 'pg_proc')),
+                prosrc FROM pg_proc p WHERE p.oid = 'morpholog.date_ordinal(jsonb)'::regprocedure";
+    let (facts, body): (serde_json::Value, String) =
+        sqlx::query_as(FACTS).fetch_one(&mut *tx).await.unwrap();
+    assert!(
+        !facts["proacl"].is_null(),
+        "the grants were changed: {facts}"
+    );
+    sqlx::raw_sql(include_str!(
+        "../sql/migrations/039_date_ordinal_quick_path.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let (after, new_body): (serde_json::Value, String) =
+        sqlx::query_as(FACTS).fetch_one(&mut *tx).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(after, facts);
+    assert_ne!(new_body, body, "the body is replaced");
+}
