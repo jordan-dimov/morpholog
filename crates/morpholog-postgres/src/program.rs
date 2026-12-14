@@ -305,12 +305,12 @@ transformation allocate(allocation, item, quantity):
         assert_eq!(
             derived,
             [
-                ("Part".to_string(), vec![0]),
                 ("SalesAllocation".to_string(), vec![1]),
                 ("StockItem".to_string(), vec![0]),
                 ("StockItem".to_string(), vec![1])
             ],
-            "both sides of each join: the allocation's item to the stock item, the stock item's part to the key"
+            "both sides of the join on the item, and the stock item's part, sought from the key; \
+             the keys are read whole, so `Part` needs none"
         );
     }
 }
