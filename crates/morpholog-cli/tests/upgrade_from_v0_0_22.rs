@@ -467,6 +467,23 @@ async fn a_claim_the_release_held_twice_is_merged_named_and_judged() {
         checked["evaluation"]["status"], "not_re_evaluated",
         "{checked}"
     );
+
+    // An edit outside Morpholog is still evidence of one, beside the claims
+    // once held twice.
+    let pool = PgPool::connect(&db.url).await.unwrap();
+    sqlx::query(
+        "UPDATE morpholog.claims SET arguments = jsonb_set(arguments, '{1,value}', '\"9\"')
+         WHERE predicate_name = 'Slot' AND arguments -> 0 ->> 'value' = 'left'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    let replay = db.verify();
+    assert_eq!(replay["status"], "divergent", "{replay}");
+    assert_eq!(replay["only_in_claims_table"][0]["args"][1]["value"], "9");
+    assert_eq!(replay["only_in_replay"][0]["args"][1]["value"], "1.0");
+    assert_eq!(pairs(&replay["respelt"]), named);
     db.drop().await;
 }
 

@@ -58,6 +58,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::testing::Al
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::testing::AlwaysTransient
 pub async fn morpholog_postgres::testing::activate(&sqlx_postgres::PgPool) -> core::result::Result<(), morpholog_postgres::PgError>
 pub async fn morpholog_postgres::testing::build_state_snapshot(&sqlx_postgres::PgPool, uuid::Uuid) -> core::result::Result<bool, morpholog_postgres::PgError>
+pub async fn morpholog_postgres::testing::key_claims_by_text(&sqlx_postgres::PgPool) -> core::result::Result<(), morpholog_postgres::PgError>
 pub async fn morpholog_postgres::testing::nearest_snapshot_pausing(&sqlx_postgres::PgPool, uuid::Uuid, &[&str], impl core::ops::async_function::AsyncFnOnce()) -> core::result::Result<core::option::Option<(uuid::Uuid, alloc::vec::Vec<morpholog_postgres::ClaimRead>)>, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::testing::read_claims_at_replayed(&sqlx_postgres::PgPool, uuid::Uuid, core::option::Option<&[alloc::string::String]>) -> core::result::Result<alloc::vec::Vec<morpholog_postgres::ClaimRead>, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::testing::reset_before_activation(&sqlx_postgres::PgPool) -> core::result::Result<(), morpholog_postgres::PgError>
@@ -1172,11 +1173,17 @@ pub morpholog_postgres::VerifyOutcome::Divergent
 pub morpholog_postgres::VerifyOutcome::Divergent::conflicts: alloc::vec::Vec<morpholog_postgres::ReplayConflict>
 pub morpholog_postgres::VerifyOutcome::Divergent::only_in_claims_table: alloc::vec::Vec<morpholog_core::state::ClaimInstance>
 pub morpholog_postgres::VerifyOutcome::Divergent::only_in_replay: alloc::vec::Vec<morpholog_core::state::ClaimInstance>
+pub morpholog_postgres::VerifyOutcome::Divergent::respelt: alloc::vec::Vec<morpholog_postgres::RespeltClaim>
 pub morpholog_postgres::VerifyOutcome::Indeterminate
 pub morpholog_postgres::VerifyOutcome::Indeterminate::claims: usize
 pub morpholog_postgres::VerifyOutcome::Indeterminate::legacy_only_in_baseline: alloc::vec::Vec<morpholog_postgres::ClaimRead>
 pub morpholog_postgres::VerifyOutcome::Indeterminate::legacy_only_in_replay: alloc::vec::Vec<morpholog_postgres::ClaimRead>
+pub morpholog_postgres::VerifyOutcome::Indeterminate::respelt: alloc::vec::Vec<morpholog_postgres::RespeltClaim>
 pub morpholog_postgres::VerifyOutcome::Indeterminate::transitions: i64
+pub morpholog_postgres::VerifyOutcome::Respelt
+pub morpholog_postgres::VerifyOutcome::Respelt::claims: usize
+pub morpholog_postgres::VerifyOutcome::Respelt::respelt: alloc::vec::Vec<morpholog_postgres::RespeltClaim>
+pub morpholog_postgres::VerifyOutcome::Respelt::transitions: i64
 impl core::clone::Clone for morpholog_postgres::VerifyOutcome
 pub fn morpholog_postgres::VerifyOutcome::clone(&self) -> morpholog_postgres::VerifyOutcome
 impl core::fmt::Debug for morpholog_postgres::VerifyOutcome
@@ -1683,6 +1690,8 @@ pub fn morpholog_postgres::ClaimRead::fmt(&self, &mut core::fmt::Formatter<'_>) 
 impl core::marker::StructuralPartialEq for morpholog_postgres::ClaimRead
 impl serde_core::ser::Serialize for morpholog_postgres::ClaimRead
 pub fn morpholog_postgres::ClaimRead::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for morpholog_postgres::ClaimRead
+pub fn morpholog_postgres::ClaimRead::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for morpholog_postgres::ClaimRead
 impl core::marker::Send for morpholog_postgres::ClaimRead
 impl core::marker::Sync for morpholog_postgres::ClaimRead
@@ -2029,6 +2038,7 @@ pub morpholog_postgres::MigrationReport::binary_version: i32
 pub morpholog_postgres::MigrationReport::pending: alloc::vec::Vec<morpholog_postgres::MigrationRef>
 pub morpholog_postgres::MigrationReport::recorded_version_after: i32
 pub morpholog_postgres::MigrationReport::recorded_version_before: i32
+pub morpholog_postgres::MigrationReport::respelt: alloc::vec::Vec<morpholog_postgres::RespeltClaim>
 pub morpholog_postgres::MigrationReport::unknown: alloc::vec::Vec<morpholog_postgres::MigrationRef>
 impl morpholog_postgres::MigrationReport
 pub fn morpholog_postgres::MigrationReport::below_baseline(core::option::Option<i32>) -> Self
@@ -2610,6 +2620,29 @@ impl core::marker::Unpin for morpholog_postgres::RequiredElsewhere
 impl core::marker::UnsafeUnpin for morpholog_postgres::RequiredElsewhere
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::RequiredElsewhere
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::RequiredElsewhere
+pub struct morpholog_postgres::RespeltClaim
+pub morpholog_postgres::RespeltClaim::again: morpholog_postgres::ClaimRead
+pub morpholog_postgres::RespeltClaim::first: morpholog_postgres::ClaimRead
+impl core::clone::Clone for morpholog_postgres::RespeltClaim
+pub fn morpholog_postgres::RespeltClaim::clone(&self) -> morpholog_postgres::RespeltClaim
+impl core::cmp::Eq for morpholog_postgres::RespeltClaim
+pub fn morpholog_postgres::RespeltClaim::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_postgres::RespeltClaim
+pub fn morpholog_postgres::RespeltClaim::eq(&self, &morpholog_postgres::RespeltClaim) -> bool
+impl core::fmt::Debug for morpholog_postgres::RespeltClaim
+pub fn morpholog_postgres::RespeltClaim::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for morpholog_postgres::RespeltClaim
+impl serde_core::ser::Serialize for morpholog_postgres::RespeltClaim
+pub fn morpholog_postgres::RespeltClaim::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for morpholog_postgres::RespeltClaim
+pub fn morpholog_postgres::RespeltClaim::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for morpholog_postgres::RespeltClaim
+impl core::marker::Send for morpholog_postgres::RespeltClaim
+impl core::marker::Sync for morpholog_postgres::RespeltClaim
+impl core::marker::Unpin for morpholog_postgres::RespeltClaim
+impl core::marker::UnsafeUnpin for morpholog_postgres::RespeltClaim
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::RespeltClaim
+impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::RespeltClaim
 pub struct morpholog_postgres::RoleMember
 pub morpholog_postgres::RoleMember::can_login: bool
 pub morpholog_postgres::RoleMember::member: alloc::string::String
@@ -3199,7 +3232,9 @@ pub async fn morpholog_postgres::begin_prefix_export(&sqlx_postgres::PgPool, cor
 pub async fn morpholog_postgres::census(&sqlx_postgres::PgPool) -> core::result::Result<morpholog_postgres::Census, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::census_paused(&sqlx_postgres::PgPool, impl core::future::future::Future<Output = ()>) -> core::result::Result<morpholog_postgres::Census, morpholog_postgres::PgError>
 pub fn morpholog_postgres::check_named_programs(&[&morpholog_postgres::PgProgram]) -> core::result::Result<(), morpholog_postgres::PgError>
+pub fn morpholog_postgres::claim_key_v1(&[morpholog_core::state::EvalValue]) -> core::result::Result<[u8; 32], alloc::string::String>
 pub async fn morpholog_postgres::claim_pending_outbox_row(&sqlx_postgres::PgPool, &str, &str, core::time::Duration, jiff::timestamp::Timestamp) -> core::result::Result<core::option::Option<morpholog_postgres::OutboxRow>, morpholog_postgres::PgError>
+pub async fn morpholog_postgres::claims_held_twice(&sqlx_postgres::PgPool) -> core::result::Result<alloc::vec::Vec<morpholog_postgres::RespeltClaim>, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::close_deployment(&sqlx_postgres::PgPool, &morpholog_core::ir::Subject, &str) -> core::result::Result<(), morpholog_postgres::PgError>
 pub async fn morpholog_postgres::complete_compensation(&sqlx_postgres::PgPool, uuid::Uuid, &str, uuid::Uuid) -> core::result::Result<morpholog_postgres::OutboxUpdate, morpholog_postgres::PgError>
 pub fn morpholog_postgres::compute_idempotency_key(uuid::Uuid, &morpholog_core::state::IntentInstance) -> core::result::Result<alloc::string::String, serde_json::error::Error>
