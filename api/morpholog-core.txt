@@ -953,6 +953,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::ExtremumOp
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::ExtremumOp
 pub enum morpholog_core::GateKind
 pub morpholog_core::GateKind::BindOne
+pub morpholog_core::GateKind::Emit
 pub morpholog_core::GateKind::Require
 impl core::clone::Clone for morpholog_core::GateKind
 pub fn morpholog_core::GateKind::clone(&self) -> morpholog_core::GateKind
@@ -1362,6 +1363,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::RecursionRefusa
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::RecursionRefusal
 pub enum morpholog_core::RefusalKind
 pub morpholog_core::RefusalKind::Bind
+pub morpholog_core::RefusalKind::Emit
 pub morpholog_core::RefusalKind::Invariant
 pub morpholog_core::RefusalKind::Require
 impl core::clone::Clone for morpholog_core::RefusalKind
@@ -1424,12 +1426,18 @@ pub morpholog_core::RejectionReason::Invariant::compared_branches: alloc::vec::V
 pub morpholog_core::RejectionReason::Invariant::name: morpholog_core::InvariantName
 pub morpholog_core::RejectionReason::Invariant::version: u32
 pub morpholog_core::RejectionReason::Invariant::witness: alloc::vec::Vec<morpholog_core::WitnessBinding>
+pub morpholog_core::RejectionReason::RepeatedIntent
+pub morpholog_core::RejectionReason::RepeatedIntent::rendered: alloc::string::String
+pub morpholog_core::RejectionReason::RepeatedIntent::witness: alloc::vec::Vec<morpholog_core::WitnessBinding>
 pub morpholog_core::RejectionReason::Require
 pub morpholog_core::RejectionReason::Require::compared: core::option::Option<morpholog_core::Compared>
 pub morpholog_core::RejectionReason::Require::compared_branches: alloc::vec::Vec<morpholog_core::Compared>
 pub morpholog_core::RejectionReason::Require::name: core::option::Option<morpholog_core::RuleName>
 pub morpholog_core::RejectionReason::Require::rendered: alloc::string::String
 pub morpholog_core::RejectionReason::Require::witness: alloc::vec::Vec<morpholog_core::WitnessBinding>
+impl morpholog_core::RejectionReason
+pub fn morpholog_core::RejectionReason::compared(&self) -> (core::option::Option<&morpholog_core::Compared>, &[morpholog_core::Compared])
+pub fn morpholog_core::RejectionReason::witness(&self) -> &[morpholog_core::WitnessBinding]
 impl core::clone::Clone for morpholog_core::RejectionReason
 pub fn morpholog_core::RejectionReason::clone(&self) -> morpholog_core::RejectionReason
 impl core::cmp::Eq for morpholog_core::RejectionReason
@@ -4022,8 +4030,11 @@ impl core::marker::UnsafeUnpin for morpholog_core::WholeRead
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::WholeRead
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::WholeRead
 pub struct morpholog_core::WitnessBinding
+pub morpholog_core::WitnessBinding::index: core::option::Option<usize>
 pub morpholog_core::WitnessBinding::value: morpholog_core::EvalValue
 pub morpholog_core::WitnessBinding::var: morpholog_core::Var
+impl morpholog_core::WitnessBinding
+pub fn morpholog_core::WitnessBinding::new(morpholog_core::Var, morpholog_core::EvalValue) -> Self
 impl core::clone::Clone for morpholog_core::WitnessBinding
 pub fn morpholog_core::WitnessBinding::clone(&self) -> morpholog_core::WitnessBinding
 impl core::cmp::Eq for morpholog_core::WitnessBinding
