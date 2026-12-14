@@ -88,6 +88,12 @@ pub(crate) fn run(args: &GenerateViewsArgs) -> anyhow::Result<()> {
             rendered.history_view_count
         ));
     }
+    let cached = rendered.derived_view_count - live;
+    if cached > 0 {
+        summary.push_str(&format!(
+            "; {cached} read(s) a cache: run `morpholog refresh derived` now and after acts, or pass `--derived live`"
+        ));
+    }
     if let Some(path) = &args.describe {
         let mut json = serde_json::to_string_pretty(&rendered.surface)?;
         json.push('\n');
