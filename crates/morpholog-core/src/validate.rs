@@ -700,6 +700,21 @@ pub enum ValidationError {
         parameters: usize,
         declared: usize,
     },
+    /// A parameter's declared rows are not a row: no field, a field twice,
+    /// or a field that is not one value of one kind.
+    #[error("parameter `{parameter}` of transformation `{transformation}`: {problem}")]
+    RowDeclaration {
+        transformation: String,
+        parameter: String,
+        problem: String,
+    },
+    /// A loop takes its items apart otherwise than their declaration says,
+    /// or declared rows are used other than by looping over them.
+    #[error("{problem}, in {context}")]
+    RowLoop {
+        problem: String,
+        context: ValidationContext,
+    },
     /// A definition parameter is never referenced by the body. A call
     /// passing an unbound variable for it would always fail at runtime,
     /// since nothing could give it a value.

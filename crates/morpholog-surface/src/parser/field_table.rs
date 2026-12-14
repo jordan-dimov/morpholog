@@ -12,7 +12,9 @@
 
 use std::collections::HashMap;
 
-use crate::lexer::Token;
+use morpholog_core::PredicateArgKind;
+
+use crate::lexer::{SpannedToken, Token};
 
 /// One declaration's usable name list, or the refusal to have one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,12 +30,29 @@ pub(super) struct FieldTable {
     pub(super) intents: HashMap<String, DeclFields>,
     /// Parameter lists, authored and generated alike.
     pub(super) definitions: HashMap<String, DeclFields>,
+    pub(super) rows: Vec<RowFields>,
+}
+
+/// A parameter that declares its rows, and where in the source its transformation runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RowFields {
+    pub(super) parameter: String,
+    pub(super) fields: Vec<String>,
+    within: std::ops::Range<usize>,
 }
 
 impl FieldTable {
     /// The table for parsing a lone expression: every named pattern is refused as undeclared.
     pub(super) fn empty() -> Self {
         Self::default()
+    }
+
+    /// The fields `parameter` declares for its rows, in the transformation around `at`.
+    pub(super) fn rows_of(&self, parameter: &str, at: usize) -> Option<&[String]> {
+        self.rows
+            .iter()
+            .find(|r| r.parameter == parameter && r.within.contains(&at))
+            .map(|r| r.fields.as_slice())
     }
 }
 
@@ -43,9 +62,9 @@ fn record(map: &mut HashMap<String, DeclFields>, name: String, fields: Vec<Strin
         .or_insert(DeclFields::Usable(fields));
 }
 
-/// Scan the raw token stream for `predicate`, `intent` and `define` declarations. A declaration
-/// the scan cannot follow is left out.
-pub(super) fn scan<S>(tokens: &[(Token, S)]) -> FieldTable {
+/// Scan the raw token stream for `predicate`, `intent` and `define` declarations, and for the
+/// rows a transformation's parameters declare. A declaration the scan cannot follow is left out.
+pub(super) fn scan(tokens: &[SpannedToken]) -> FieldTable {
     let mut table = FieldTable::default();
     let mut i = 0;
     while i < tokens.len() {
@@ -79,31 +98,76 @@ pub(super) fn scan<S>(tokens: &[(Token, S)]) -> FieldTable {
                     i += 1;
                 }
             }
+            Token::KwTransformation => {
+                scan_rows(tokens, i, &mut table.rows);
+                i += 1;
+            }
             _ => i += 1,
         }
     }
     table
 }
 
-/// Follow one declaration head `Ident ( ... )`. At paren depth 1, each `Ident :` is a field name
-/// and its kind is skipped up to the next `,`; with `typed` off, each `Ident` is a parameter.
+/// Each `Ident : Collection ( fields )` in the parameter list of the transformation at `start`.
+fn scan_rows(tokens: &[SpannedToken], start: usize, rows: &mut Vec<RowFields>) {
+    let rest = &tokens[start + 1..];
+    let next = rest
+        .iter()
+        .find(|(token, _)| matches!(token, Token::KwTransformation));
+    let within = tokens[start].1.start..next.map_or(usize::MAX, |(_, span)| span.start);
+    let mut i = start + 1;
+    while let Some((token, _)) = tokens.get(i) {
+        let declares_rows = matches!(
+            tokens.get(i + 1..i + 4),
+            Some([
+                (Token::Colon, _),
+                (Token::Kind(PredicateArgKind::Collection), _),
+                (Token::LParen, _)
+            ])
+        );
+        match token {
+            Token::RParen => return,
+            Token::Ident(parameter) if declares_rows => {
+                let Some((fields, after)) = scan_fields(tokens, i + 3, true) else {
+                    return;
+                };
+                rows.push(RowFields {
+                    parameter: parameter.clone(),
+                    fields,
+                    within: within.clone(),
+                });
+                i = after;
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// Follow one declaration head `Ident ( ... )`.
 /// Returns `(name, names, index past the closing paren)`, or `None` when the shape does not hold.
-fn scan_decl<S>(
-    tokens: &[(Token, S)],
+fn scan_decl(
+    tokens: &[SpannedToken],
     start: usize,
     typed: bool,
 ) -> Option<(String, Vec<String>, usize)> {
     let Token::Ident(name) = &tokens.get(start)?.0 else {
         return None;
     };
-    if !matches!(tokens.get(start + 1)?.0, Token::LParen) {
+    let (fields, after) = scan_fields(tokens, start + 1, typed)?;
+    Some((name.clone(), fields, after))
+}
+
+/// Follow one parenthesised list at `start`. At paren depth 1, each `Ident :` is a field name
+/// and its kind is skipped up to the next `,`; with `typed` off, each `Ident` is a parameter.
+fn scan_fields(tokens: &[SpannedToken], start: usize, typed: bool) -> Option<(Vec<String>, usize)> {
+    if !matches!(tokens.get(start)?.0, Token::LParen) {
         return None;
     }
     let mut fields = Vec::new();
     let mut depth = 1usize;
     let mut at_field_slot = true;
     let mut saw_content = false;
-    let mut i = start + 2;
+    let mut i = start + 1;
     while depth > 0 {
         let token = &tokens.get(i)?.0;
         if depth == 1 && !matches!(token, Token::RParen) {
@@ -129,14 +193,14 @@ fn scan_decl<S>(
         // Something in the parens, but nothing of the expected shape: leave it to the real parser.
         return None;
     }
-    Some((name.clone(), fields, i))
+    Some((fields, i))
 }
 
 /// The selector an `effective by (keys) on (field)` clause after a predicate head will generate,
 /// with the signature the lowering gives it. The clauses run from the head to the next keyword;
 /// the first clause of that shape counts, as it does in the lowering.
-fn scan_effective_by<S>(
-    tokens: &[(Token, S)],
+fn scan_effective_by(
+    tokens: &[SpannedToken],
     start: usize,
     predicate: &str,
     fields: &[String],
@@ -163,7 +227,7 @@ fn scan_effective_by<S>(
 }
 
 /// `( Ident, Ident, ... )` at `start`: the names and the index past the closing paren.
-fn scan_ident_list<S>(tokens: &[(Token, S)], start: usize) -> Option<(Vec<String>, usize)> {
+fn scan_ident_list(tokens: &[SpannedToken], start: usize) -> Option<(Vec<String>, usize)> {
     if !matches!(tokens.get(start)?.0, Token::LParen) {
         return None;
     }
@@ -207,7 +271,6 @@ pub(super) fn resolve_named(
     table: &FieldTable,
     call_span: chumsky::span::SimpleSpan,
 ) -> Result<Vec<morpholog_core::Term>, Vec<(chumsky::span::SimpleSpan, String)>> {
-    use morpholog_core::Term;
     let map = match vocabulary {
         Vocabulary::ClaimShaped | Vocabulary::PredicateOnly => &table.predicates,
         Vocabulary::Intent => &table.intents,
@@ -248,6 +311,19 @@ pub(super) fn resolve_named(
             return Err(vec![(call_span, message)]);
         }
     };
+    resolve_fields(head, what, fields, entries, rest, call_span)
+}
+
+/// Put named entries in the order `fields` declares, with wildcards for the unmentioned.
+pub(super) fn resolve_fields(
+    head: &str,
+    what: &str,
+    fields: &[String],
+    entries: &[NamedEntry],
+    rest: bool,
+    call_span: chumsky::span::SimpleSpan,
+) -> Result<Vec<morpholog_core::Term>, Vec<(chumsky::span::SimpleSpan, String)>> {
+    use morpholog_core::Term;
     let mut refusals = Vec::new();
     for (span, name, _) in entries {
         if !fields.contains(name) {

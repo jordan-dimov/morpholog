@@ -93,6 +93,11 @@ pub(crate) const MIGRATIONS: &[(i32, &str, &str)] = &[
         "function_bodies",
         include_str!("../sql/migrations/036_function_bodies.sql"),
     ),
+    (
+        37,
+        "repeated_intent_refusals",
+        include_str!("../sql/migrations/037_repeated_intent_refusals.sql"),
+    ),
 ];
 
 /// Whether `migrate` stops before the one transaction that pauses writers.

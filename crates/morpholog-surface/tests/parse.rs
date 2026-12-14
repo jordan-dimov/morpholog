@@ -779,7 +779,7 @@ fn parses_for_block_with_single_statement() {
     else {
         panic!("expected Stmt::For, got {:?}", body[0]);
     };
-    assert_eq!(binding.as_str(), "item");
+    assert_eq!(binding.to_string(), "item");
     assert_eq!(for_body.len(), 1);
     assert!(matches!(for_body[0], Stmt::Assert(_)));
 }

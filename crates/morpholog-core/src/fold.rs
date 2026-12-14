@@ -250,7 +250,8 @@ pub(crate) fn any_term_in_value(expr: &ValueExpr, f: &impl Fn(&Term, &[&Var]) ->
     hit
 }
 
-fn term_of<'a>(node: Node<'a>) -> Option<&'a Term> {
+/// The term a node is, as an argument or as a value of its own.
+pub(crate) fn term_of<'a>(node: Node<'a>) -> Option<&'a Term> {
     match node {
         Node::Slot(t) | Node::Value(ValueExpr::Term(t)) => Some(t),
         Node::Stmt(_) | Node::Prop(_) | Node::Value(_) | Node::Binder(_) => None,

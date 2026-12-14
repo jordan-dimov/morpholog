@@ -113,6 +113,8 @@ pub struct GateRejection {
 pub enum GateKind {
     Require,
     BindOne,
+    /// An `emit` that repeats an intent of the same act.
+    Emit,
 }
 
 /// The candidate state would violate this invariant. `rule` is the
@@ -299,28 +301,20 @@ fn verdict_from_rejection(
     reason: &RejectionReason,
     trace: &[TraceEntry],
 ) -> Verdict {
-    let witness = match reason {
-        RejectionReason::Require { witness, .. }
-        | RejectionReason::BindNone { witness, .. }
-        | RejectionReason::Invariant { witness, .. } => witness.clone(),
-    };
-    let compared = match reason {
-        RejectionReason::Require {
+    let witness = reason.witness().to_vec();
+    let (compared, branches) = reason.compared();
+    let compared = (compared.cloned(), branches.to_vec());
+    if let RejectionReason::RepeatedIntent { rendered, .. } = reason {
+        return gate_verdict(
+            program,
+            rendered,
+            None,
+            GateKind::Emit,
+            &[],
+            witness,
             compared,
-            compared_branches,
-            ..
-        }
-        | RejectionReason::BindNone {
-            compared,
-            compared_branches,
-            ..
-        }
-        | RejectionReason::Invariant {
-            compared,
-            compared_branches,
-            ..
-        } => (compared.clone(), compared_branches.clone()),
-    };
+        );
+    }
     match failing_entry(trace) {
         Some(TraceEntry::Require {
             expression,
@@ -461,8 +455,9 @@ fn push_witness(s: &mut String, witness: &[WitnessBinding]) {
     }
     s.push_str("  judged under:\n");
     for w in witness {
+        let item = w.index.map_or(String::new(), |i| format!(" (item {i})"));
         s.push_str(&format!(
-            "    {} = {}\n",
+            "    {}{item} = {}\n",
             w.var,
             render_eval_value(&w.value)
         ));

@@ -381,12 +381,7 @@ async fn worker_smart_sleeps_until_soonest_next_attempt_at_when_no_work_is_due()
 
     let handle = tokio::spawn(worker.run(shutdown_rx));
     // Wait for the first recorded sleep rather than a fixed number of yields.
-    loop {
-        if !clock.sleeps().is_empty() {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    wait_until(|| async { !clock.sleeps().is_empty() }).await;
     shutdown_tx.send(true).unwrap();
     handle.await.unwrap().unwrap();
 

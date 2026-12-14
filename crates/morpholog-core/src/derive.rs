@@ -237,10 +237,7 @@ impl Diagnosis {
 pub(crate) fn sorted_witness(bindings: Bindings) -> Vec<WitnessBinding> {
     let mut witness: Vec<WitnessBinding> = bindings
         .into_iter()
-        .map(|(var, value)| WitnessBinding {
-            var,
-            value: value.into_value(),
-        })
+        .map(|(var, value)| WitnessBinding::new(var, value.into_value()))
         .collect();
     witness.sort_by(|a, b| a.var.cmp(&b.var));
     witness

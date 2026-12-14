@@ -955,8 +955,9 @@ CREATE TABLE rejections (
     -- Same codec as audit.actor: tagged EvalValue, v0 always a subject.
     actor                jsonb        NOT NULL,
     -- Which kind of rule refused: an invariant over the candidate
-    -- state, a `require` gate, or a `bind` with no candidates.
-    kind                 text         NOT NULL CHECK (kind IN ('invariant', 'require', 'bind')),
+    -- state, a `require` gate, a `bind` with no candidates, or an
+    -- `emit` that repeats an intent of the same act.
+    kind                 text         NOT NULL CHECK (kind IN ('invariant', 'require', 'bind', 'emit')),
     -- The invariant's name for kind = 'invariant'. For a gate: its own
     -- name where the author gave it one, else the rendered expression.
     -- Structured at the source, never parsed back out of `reason`.
@@ -1424,4 +1425,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (33, 'index_positions'),
     (34, 'exact_fractions'),
     (35, 'timestamp_nanos_calendar'),
-    (36, 'function_bodies');
+    (36, 'function_bodies'),
+    (37, 'repeated_intent_refusals');

@@ -26,7 +26,9 @@ use morpholog_postgres::{
     InvariantPlan, PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome, Proposal,
     list_rejection_rows, propose_against_pg, propose_all_against_pg,
 };
+use morpholog_surface::parse_program;
 use morpholog_test_support::differential::{sample_args, sample_state};
+use morpholog_test_support::narrowing::{Act, SPELLINGS, act, programme};
 use morpholog_test_support::{date, dec, subj};
 
 fn eligible_gallery() -> Vec<Program> {
@@ -90,6 +92,46 @@ async fn both_routes_reach_the_same_decision_over_the_gallery() {
         commits > 0 && refusals > 0,
         "both decisions must occur for the comparison to mean anything: \
          {commits} commits, {refusals} refusals, {errors} errors"
+    );
+}
+
+/// The same comparison over generated rules, whose shapes the gallery need
+/// not have.
+#[tokio::test]
+async fn both_routes_reach_the_same_decision_over_generated_rules() {
+    const ACTS_A_RULE: usize = 6;
+    let pool = test_pool().await;
+    let (mut compiled_rules, mut commits, mut refusals) = (0, 0, 0);
+    for seed in 0..60 {
+        let acts: [Act; ACTS_A_RULE] =
+            std::array::from_fn(|n| act(seed * ACTS_A_RULE as u64 + n as u64));
+        let source = programme(seed, &SPELLINGS[1], &acts);
+        let program = PreparedProgram::new(parse_program(&source).unwrap()).unwrap();
+        let compiled = PgProgram::new(program.clone());
+        let interpreted = PgProgram::interpreted(program);
+        compiled_rules += usize::from(matches!(compiled.plan(), InvariantPlan::Compiled));
+        for (n, act) in acts.iter().enumerate() {
+            let transition = Transition {
+                transformation_name: format!("act_{n}").as_str().into(),
+                args: act.args.clone(),
+                actor: Subject::from("route_test"),
+                decided_at: None,
+            };
+            let spec = observe(&pool, &interpreted, &act.before, &transition).await;
+            let real = observe(&pool, &compiled, &act.before, &transition).await;
+            assert_eq!(real, spec, "rule {seed}:\n{source}\n{act:?}");
+            if let RouteObservation::Decided(o) = &spec {
+                let committed = o.outcome.starts_with("committed");
+                commits += usize::from(committed);
+                refusals += usize::from(!committed);
+            }
+        }
+    }
+    let seen = format!("{compiled_rules} compiled, {commits} commits, {refusals} refusals");
+    println!("{seen}");
+    assert!(
+        compiled_rules > 20 && commits > 50 && refusals > 50,
+        "{seen}"
     );
 }
 
@@ -1188,7 +1230,7 @@ async fn both_routes_bound_the_antecedent_to_the_touched_cases() {
         );
         assert!(
             outcomes[0].contains(&format!(
-                "var: Var(\"v\"), value: Subject(Subject(\"{first}\"))"
+                "var: Var(\"v\"), index: None, value: Subject(Subject(\"{first}\"))"
             )),
             "the earliest case is the witness: {outcomes:?}"
         );

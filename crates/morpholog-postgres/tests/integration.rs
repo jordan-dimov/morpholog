@@ -1745,9 +1745,7 @@ fn double_emit_transformation() -> Transformation {
 }
 
 #[tokio::test]
-async fn duplicate_intent_in_one_transformation_surfaces_named_error() {
-    use morpholog_postgres::PgError;
-
+async fn an_intent_repeated_in_one_act_is_refused_and_nothing_is_kept() {
     let pool = test_pool().await;
     reset_db(&pool).await;
 
@@ -1765,28 +1763,24 @@ async fn duplicate_intent_in_one_transformation_surfaces_named_error() {
             .transformations(vec![double_emit_transformation()])
             .build()
     };
-    let err = common::propose_pg_with_test_actor(
+    let outcome = common::propose_pg_with_test_actor(
         &pool,
         &common::pg_program(prog),
         &double_emit_transformation(),
         vec![],
     )
     .await
-    .expect_err("two identical intents must collide on the idempotency key");
-
-    assert!(
-        matches!(err, PgError::DuplicateIntent),
-        "expected PgError::DuplicateIntent, got {err:?}"
+    .expect("a refusal, not an error");
+    let PgProposalOutcome::Rejected { reason, rule, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(
+        reason,
+        "emit failed: Ping(#p) repeats an intent this act already emits"
     );
-
-    assert!(
-        list_audit_rows(&pool).await.unwrap().is_empty(),
-        "the collision must roll back the whole transformation - no audit row"
-    );
-    assert!(
-        list_pending_outbox(&pool).await.unwrap().is_empty(),
-        "no outbox row may survive the rollback"
-    );
+    assert_eq!(rule, None);
+    assert!(list_audit_rows(&pool).await.unwrap().is_empty());
+    assert!(list_pending_outbox(&pool).await.unwrap().is_empty());
 }
 
 // ============================================================

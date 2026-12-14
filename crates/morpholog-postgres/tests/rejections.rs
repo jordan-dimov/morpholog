@@ -221,15 +221,12 @@ async fn commits_and_kernel_errors_write_no_rejection_row() {
 }
 
 #[tokio::test]
-async fn a_pg_layer_error_writes_no_rejection_row() {
+async fn a_repeated_intent_writes_one_structured_row() {
     use morpholog_core::ir_builder::{emit, subj as lit_subj, transformation};
 
     let pool = test_pool().await;
     reset_db(&pool).await;
 
-    // Two identical intents collide on the idempotency key: a database
-    // error on the accepted path, which must not reach the rejection
-    // insert.
     let double_emit = transformation(
         "double_emit",
         vec![],
@@ -252,11 +249,25 @@ async fn a_pg_layer_error_writes_no_rejection_row() {
             .transformations(vec![double_emit.clone()])
             .build()
     };
-    common::propose_pg_with_test_actor(&pool, &common::pg_program(prog), &double_emit, vec![])
-        .await
-        .expect_err("duplicate intents must error");
+    let outcome =
+        common::propose_pg_with_test_actor(&pool, &common::pg_program(prog), &double_emit, vec![])
+            .await
+            .expect("a refusal, not an error");
+    assert!(matches!(outcome, PgProposalOutcome::Rejected { .. }));
 
-    assert!(rejection_rows(&pool).await.is_empty());
+    let rows = rejection_rows(&pool).await;
+    let [(transformation, kind, rule, version, ..)] = &rows[..] else {
+        panic!("one refusal, one row: {rows:?}");
+    };
+    assert_eq!(
+        (
+            transformation.as_str(),
+            kind.as_str(),
+            rule.as_str(),
+            *version
+        ),
+        ("double_emit", "emit", "Ping(#p)", None)
+    );
 }
 
 #[tokio::test]

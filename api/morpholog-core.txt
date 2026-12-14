@@ -30,6 +30,7 @@ pub morpholog_core::analysis::ParamKind::Ambiguous(alloc::vec::Vec<morpholog_cor
 pub morpholog_core::analysis::ParamKind::Collection(alloc::boxed::Box<morpholog_core::analysis::ParamKind>)
 pub morpholog_core::analysis::ParamKind::Concrete(morpholog_core::PredicateArgKind)
 pub morpholog_core::analysis::ParamKind::Polymorphic
+pub morpholog_core::analysis::ParamKind::Rows(alloc::vec::Vec<morpholog_core::ArgDecl>)
 pub morpholog_core::analysis::ParamKind::Unconstrained
 impl core::clone::Clone for morpholog_core::analysis::ParamKind
 pub fn morpholog_core::analysis::ParamKind::clone(&self) -> morpholog_core::analysis::ParamKind
@@ -752,6 +753,31 @@ impl core::marker::Unpin for morpholog_core::Decided
 impl core::marker::UnsafeUnpin for morpholog_core::Decided
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::Decided
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::Decided
+pub enum morpholog_core::DeclaredKind
+pub morpholog_core::DeclaredKind::Rows(alloc::vec::Vec<morpholog_core::ArgDecl>)
+pub morpholog_core::DeclaredKind::Value(morpholog_core::PredicateArgKind)
+impl morpholog_core::DeclaredKind
+pub fn morpholog_core::DeclaredKind::kind(&self) -> &morpholog_core::PredicateArgKind
+impl core::clone::Clone for morpholog_core::DeclaredKind
+pub fn morpholog_core::DeclaredKind::clone(&self) -> morpholog_core::DeclaredKind
+impl core::cmp::Eq for morpholog_core::DeclaredKind
+pub fn morpholog_core::DeclaredKind::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_core::DeclaredKind
+pub fn morpholog_core::DeclaredKind::eq(&self, &morpholog_core::DeclaredKind) -> bool
+impl core::convert::From<morpholog_core::PredicateArgKind> for morpholog_core::DeclaredKind
+pub fn morpholog_core::DeclaredKind::from(morpholog_core::PredicateArgKind) -> Self
+impl core::fmt::Debug for morpholog_core::DeclaredKind
+pub fn morpholog_core::DeclaredKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for morpholog_core::DeclaredKind
+pub fn morpholog_core::DeclaredKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for morpholog_core::DeclaredKind
+impl core::marker::Freeze for morpholog_core::DeclaredKind
+impl core::marker::Send for morpholog_core::DeclaredKind
+impl core::marker::Sync for morpholog_core::DeclaredKind
+impl core::marker::Unpin for morpholog_core::DeclaredKind
+impl core::marker::UnsafeUnpin for morpholog_core::DeclaredKind
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::DeclaredKind
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::DeclaredKind
 pub enum morpholog_core::DefinitionBody
 pub morpholog_core::DefinitionBody::Prop(morpholog_core::Prop)
 pub morpholog_core::DefinitionBody::Value(morpholog_core::ValueExpr)
@@ -834,6 +860,11 @@ pub morpholog_core::EvalError::ArgumentKindMismatch::declared: morpholog_core::P
 pub morpholog_core::EvalError::ArgumentKindMismatch::found: morpholog_core::PredicateArgKind
 pub morpholog_core::EvalError::ArgumentKindMismatch::parameter: alloc::string::String
 pub morpholog_core::EvalError::ArgumentKindMismatch::transformation: alloc::string::String
+pub morpholog_core::EvalError::ArgumentRowMismatch
+pub morpholog_core::EvalError::ArgumentRowMismatch::parameter: alloc::string::String
+pub morpholog_core::EvalError::ArgumentRowMismatch::problem: alloc::string::String
+pub morpholog_core::EvalError::ArgumentRowMismatch::row: usize
+pub morpholog_core::EvalError::ArgumentRowMismatch::transformation: alloc::string::String
 pub morpholog_core::EvalError::ArithOutOfRange(alloc::string::String)
 pub morpholog_core::EvalError::ClaimKindMismatch
 pub morpholog_core::EvalError::ClaimKindMismatch::declared: morpholog_core::PredicateArgKind
@@ -953,6 +984,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::ExtremumOp
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::ExtremumOp
 pub enum morpholog_core::GateKind
 pub morpholog_core::GateKind::BindOne
+pub morpholog_core::GateKind::Emit
 pub morpholog_core::GateKind::Require
 impl core::clone::Clone for morpholog_core::GateKind
 pub fn morpholog_core::GateKind::clone(&self) -> morpholog_core::GateKind
@@ -1045,7 +1077,9 @@ impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::Key
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::Key
 pub enum morpholog_core::KnownTerm
 pub morpholog_core::KnownTerm::Actor
-pub morpholog_core::KnownTerm::Element(morpholog_core::Var)
+pub morpholog_core::KnownTerm::Element
+pub morpholog_core::KnownTerm::Element::parameter: morpholog_core::Var
+pub morpholog_core::KnownTerm::Element::place: core::option::Option<usize>
 pub morpholog_core::KnownTerm::Field
 pub morpholog_core::KnownTerm::Field::of: alloc::vec::Vec<(usize, morpholog_core::KnownTerm)>
 pub morpholog_core::KnownTerm::Field::position: usize
@@ -1147,6 +1181,29 @@ impl core::marker::Unpin for morpholog_core::Lint
 impl core::marker::UnsafeUnpin for morpholog_core::Lint
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::Lint
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::Lint
+pub enum morpholog_core::LoopBinding
+pub morpholog_core::LoopBinding::Item(morpholog_core::Var)
+pub morpholog_core::LoopBinding::Row(alloc::vec::Vec<core::option::Option<morpholog_core::Var>>)
+impl morpholog_core::LoopBinding
+pub fn morpholog_core::LoopBinding::names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &morpholog_core::Var>
+impl core::clone::Clone for morpholog_core::LoopBinding
+pub fn morpholog_core::LoopBinding::clone(&self) -> morpholog_core::LoopBinding
+impl core::cmp::Eq for morpholog_core::LoopBinding
+pub fn morpholog_core::LoopBinding::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_core::LoopBinding
+pub fn morpholog_core::LoopBinding::eq(&self, &morpholog_core::LoopBinding) -> bool
+impl core::fmt::Debug for morpholog_core::LoopBinding
+pub fn morpholog_core::LoopBinding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for morpholog_core::LoopBinding
+pub fn morpholog_core::LoopBinding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for morpholog_core::LoopBinding
+impl core::marker::Freeze for morpholog_core::LoopBinding
+impl core::marker::Send for morpholog_core::LoopBinding
+impl core::marker::Sync for morpholog_core::LoopBinding
+impl core::marker::Unpin for morpholog_core::LoopBinding
+impl core::marker::UnsafeUnpin for morpholog_core::LoopBinding
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::LoopBinding
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::LoopBinding
 pub enum morpholog_core::OrderedDomain
 pub morpholog_core::OrderedDomain::Date
 pub morpholog_core::OrderedDomain::Decimal
@@ -1203,6 +1260,7 @@ pub morpholog_core::ParamKind::Ambiguous(alloc::vec::Vec<morpholog_core::Predica
 pub morpholog_core::ParamKind::Collection(alloc::boxed::Box<morpholog_core::analysis::ParamKind>)
 pub morpholog_core::ParamKind::Concrete(morpholog_core::PredicateArgKind)
 pub morpholog_core::ParamKind::Polymorphic
+pub morpholog_core::ParamKind::Rows(alloc::vec::Vec<morpholog_core::ArgDecl>)
 pub morpholog_core::ParamKind::Unconstrained
 impl core::clone::Clone for morpholog_core::analysis::ParamKind
 pub fn morpholog_core::analysis::ParamKind::clone(&self) -> morpholog_core::analysis::ParamKind
@@ -1247,6 +1305,8 @@ impl core::cmp::PartialEq for morpholog_core::PredicateArgKind
 pub fn morpholog_core::PredicateArgKind::eq(&self, &morpholog_core::PredicateArgKind) -> bool
 impl core::cmp::PartialOrd for morpholog_core::PredicateArgKind
 pub fn morpholog_core::PredicateArgKind::partial_cmp(&self, &morpholog_core::PredicateArgKind) -> core::option::Option<core::cmp::Ordering>
+impl core::convert::From<morpholog_core::PredicateArgKind> for morpholog_core::DeclaredKind
+pub fn morpholog_core::DeclaredKind::from(morpholog_core::PredicateArgKind) -> Self
 impl core::fmt::Debug for morpholog_core::PredicateArgKind
 pub fn morpholog_core::PredicateArgKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for morpholog_core::PredicateArgKind
@@ -1362,6 +1422,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::RecursionRefusa
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::RecursionRefusal
 pub enum morpholog_core::RefusalKind
 pub morpholog_core::RefusalKind::Bind
+pub morpholog_core::RefusalKind::Emit
 pub morpholog_core::RefusalKind::Invariant
 pub morpholog_core::RefusalKind::Require
 impl core::clone::Clone for morpholog_core::RefusalKind
@@ -1424,12 +1485,18 @@ pub morpholog_core::RejectionReason::Invariant::compared_branches: alloc::vec::V
 pub morpholog_core::RejectionReason::Invariant::name: morpholog_core::InvariantName
 pub morpholog_core::RejectionReason::Invariant::version: u32
 pub morpholog_core::RejectionReason::Invariant::witness: alloc::vec::Vec<morpholog_core::WitnessBinding>
+pub morpholog_core::RejectionReason::RepeatedIntent
+pub morpholog_core::RejectionReason::RepeatedIntent::rendered: alloc::string::String
+pub morpholog_core::RejectionReason::RepeatedIntent::witness: alloc::vec::Vec<morpholog_core::WitnessBinding>
 pub morpholog_core::RejectionReason::Require
 pub morpholog_core::RejectionReason::Require::compared: core::option::Option<morpholog_core::Compared>
 pub morpholog_core::RejectionReason::Require::compared_branches: alloc::vec::Vec<morpholog_core::Compared>
 pub morpholog_core::RejectionReason::Require::name: core::option::Option<morpholog_core::RuleName>
 pub morpholog_core::RejectionReason::Require::rendered: alloc::string::String
 pub morpholog_core::RejectionReason::Require::witness: alloc::vec::Vec<morpholog_core::WitnessBinding>
+impl morpholog_core::RejectionReason
+pub fn morpholog_core::RejectionReason::compared(&self) -> (core::option::Option<&morpholog_core::Compared>, &[morpholog_core::Compared])
+pub fn morpholog_core::RejectionReason::witness(&self) -> &[morpholog_core::WitnessBinding]
 impl core::clone::Clone for morpholog_core::RejectionReason
 pub fn morpholog_core::RejectionReason::clone(&self) -> morpholog_core::RejectionReason
 impl core::cmp::Eq for morpholog_core::RejectionReason
@@ -1553,7 +1620,7 @@ pub morpholog_core::Stmt::BindOne::name: core::option::Option<morpholog_core::Ru
 pub morpholog_core::Stmt::BindOne::prop: morpholog_core::Prop
 pub morpholog_core::Stmt::Emit(morpholog_core::Intent)
 pub morpholog_core::Stmt::For
-pub morpholog_core::Stmt::For::binding: morpholog_core::Var
+pub morpholog_core::Stmt::For::binding: morpholog_core::LoopBinding
 pub morpholog_core::Stmt::For::body: alloc::vec::Vec<morpholog_core::Stmt>
 pub morpholog_core::Stmt::For::collection: morpholog_core::ValueExpr
 pub morpholog_core::Stmt::ForEach
@@ -1653,7 +1720,7 @@ pub morpholog_core::TraceEntry::BindOne::outcome: morpholog_core::BindOneOutcome
 pub morpholog_core::TraceEntry::Emit
 pub morpholog_core::TraceEntry::Emit::intent: morpholog_core::IntentInstance
 pub morpholog_core::TraceEntry::For
-pub morpholog_core::TraceEntry::For::binding: morpholog_core::Var
+pub morpholog_core::TraceEntry::For::binding: alloc::string::String
 pub morpholog_core::TraceEntry::For::iterations: alloc::vec::Vec<morpholog_core::ForIterationTrace>
 pub morpholog_core::TraceEntry::ForEach
 pub morpholog_core::TraceEntry::ForEach::iterations: alloc::vec::Vec<morpholog_core::ForEachIterationTrace>
@@ -1957,6 +2024,13 @@ pub morpholog_core::ValidationError::RetractsAppendOnly::predicate: alloc::strin
 pub morpholog_core::ValidationError::RoundQuantumNotPositive
 pub morpholog_core::ValidationError::RoundQuantumNotPositive::context: morpholog_core::ValidationContext
 pub morpholog_core::ValidationError::RoundQuantumNotPositive::quantum: alloc::string::String
+pub morpholog_core::ValidationError::RowDeclaration
+pub morpholog_core::ValidationError::RowDeclaration::parameter: alloc::string::String
+pub morpholog_core::ValidationError::RowDeclaration::problem: alloc::string::String
+pub morpholog_core::ValidationError::RowDeclaration::transformation: alloc::string::String
+pub morpholog_core::ValidationError::RowLoop
+pub morpholog_core::ValidationError::RowLoop::context: morpholog_core::ValidationContext
+pub morpholog_core::ValidationError::RowLoop::problem: alloc::string::String
 pub morpholog_core::ValidationError::SumSeedNotFaithful
 pub morpholog_core::ValidationError::SumSeedNotFaithful::context: morpholog_core::ValidationContext
 pub morpholog_core::ValidationError::SumSeedNotFaithful::expected: morpholog_core::SumSeed
@@ -3725,11 +3799,11 @@ impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::rehearse::Total
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::rehearse::Totals
 pub struct morpholog_core::Transformation
 pub morpholog_core::Transformation::body: alloc::vec::Vec<morpholog_core::Stmt>
-pub morpholog_core::Transformation::declared_kinds: alloc::vec::Vec<core::option::Option<morpholog_core::PredicateArgKind>>
+pub morpholog_core::Transformation::declared_kinds: alloc::vec::Vec<core::option::Option<morpholog_core::DeclaredKind>>
 pub morpholog_core::Transformation::name: morpholog_core::TransformationName
 pub morpholog_core::Transformation::parameters: alloc::vec::Vec<morpholog_core::Var>
 impl morpholog_core::Transformation
-pub fn morpholog_core::Transformation::declared_kind(&self, &morpholog_core::Var) -> core::option::Option<&morpholog_core::PredicateArgKind>
+pub fn morpholog_core::Transformation::declared_kind(&self, &morpholog_core::Var) -> core::option::Option<&morpholog_core::DeclaredKind>
 impl core::clone::Clone for morpholog_core::Transformation
 pub fn morpholog_core::Transformation::clone(&self) -> morpholog_core::Transformation
 impl core::cmp::Eq for morpholog_core::Transformation
@@ -4022,8 +4096,11 @@ impl core::marker::UnsafeUnpin for morpholog_core::WholeRead
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::WholeRead
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::WholeRead
 pub struct morpholog_core::WitnessBinding
+pub morpholog_core::WitnessBinding::index: core::option::Option<usize>
 pub morpholog_core::WitnessBinding::value: morpholog_core::EvalValue
 pub morpholog_core::WitnessBinding::var: morpholog_core::Var
+impl morpholog_core::WitnessBinding
+pub fn morpholog_core::WitnessBinding::new(morpholog_core::Var, morpholog_core::EvalValue) -> Self
 impl core::clone::Clone for morpholog_core::WitnessBinding
 pub fn morpholog_core::WitnessBinding::clone(&self) -> morpholog_core::WitnessBinding
 impl core::cmp::Eq for morpholog_core::WitnessBinding

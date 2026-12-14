@@ -25,8 +25,9 @@
 
 use crate::{
     ArgDecl, ArithOp, Builtin, Claim, CompareOp, Definition, DerivedClaim, Discipline, Intent,
-    IntentDecl, Invariant, InvariantOrigin, OrderedDomain, PredicateArgKind, PredicateDecl,
-    Program, Prop, Stmt, Subject, SumSeed, Term, Transformation, Value, ValueExpr, Var,
+    IntentDecl, Invariant, InvariantOrigin, LoopBinding, OrderedDomain, PredicateArgKind,
+    PredicateDecl, Program, Prop, Stmt, Subject, SumSeed, Term, Transformation, Value, ValueExpr,
+    Var,
 };
 
 /// Build a [`Prop::Compare`] for the comparator constructors below.
@@ -450,7 +451,7 @@ pub fn let_new_subject(name: &str) -> Stmt {
 
 pub fn for_(binding: &str, collection: ValueExpr, body: Vec<Stmt>) -> Stmt {
     Stmt::For {
-        binding: binding.into(),
+        binding: LoopBinding::Item(binding.into()),
         collection,
         body,
     }

@@ -7,7 +7,7 @@
 )]
 
 use morpholog_core::format::format_program;
-use morpholog_core::{PredicateArgKind, Unit};
+use morpholog_core::{DeclaredKind, PredicateArgKind, Unit};
 use morpholog_surface::parse_program;
 
 const HEADER: &str = "program declared\n\n\
@@ -34,14 +34,14 @@ fn a_declared_kind_sits_beside_the_parameter_and_a_bare_one_is_none() {
         t.declared_kinds,
         vec![
             None,
-            Some(PredicateArgKind::Bool),
-            Some(PredicateArgKind::Quantity(Unit::from("USD"))),
-            Some(PredicateArgKind::Collection),
+            Some(PredicateArgKind::Bool.into()),
+            Some(PredicateArgKind::Quantity(Unit::from("USD")).into()),
+            Some(PredicateArgKind::Collection.into()),
         ]
     );
     assert_eq!(
         t.declared_kind(&"force".into()),
-        Some(&PredicateArgKind::Bool)
+        Some(&DeclaredKind::Value(PredicateArgKind::Bool))
     );
     assert_eq!(t.declared_kind(&"order".into()), None);
 }

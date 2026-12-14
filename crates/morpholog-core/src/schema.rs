@@ -38,25 +38,14 @@ pub fn transformation_arg_schema(
 ) -> Result<Value, AnalysisError> {
     let kinds = transformation_param_kinds(program, name)?;
 
-    let mut properties = serde_json::Map::with_capacity(kinds.len());
-    let mut required = Vec::with_capacity(kinds.len());
-    for (param, kind) in &kinds {
-        properties.insert(param.as_str().to_string(), property_schema(kind));
-        required.push(Value::String(param.as_str().to_string()));
-    }
-    let arg_order = required.clone();
-
-    Ok(json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": name.as_str(),
-        "type": "object",
-        "additionalProperties": false,
-        "required": required,
-        // The argument order, for the positional `--args` codec.
-        // `required` is a set in JSON Schema, so its order means nothing.
-        "x-morpholog-arg-order": arg_order,
-        "properties": properties,
-    }))
+    Ok(titled(
+        name.as_str(),
+        fields_schema(
+            kinds
+                .iter()
+                .map(|(param, kind)| (param.as_str(), property_schema(kind))),
+        ),
+    ))
 }
 
 /// Emit a JSON Schema (Draft 2020-12) for the named intent's payload
@@ -71,28 +60,45 @@ pub fn intent_arg_schema(program: &ValidatedProgram<'_>, name: &IntentName) -> O
         .iter()
         .find(|d| &d.name == name)?;
 
-    let mut properties = serde_json::Map::with_capacity(decl.args.len());
-    let mut required = Vec::with_capacity(decl.args.len());
-    for arg in &decl.args {
-        properties.insert(
-            arg.name.clone(),
-            concrete_property(&arg.kind, SchemaContext::IntentPayload),
-        );
-        required.push(Value::String(arg.name.clone()));
-    }
-    let arg_order = required.clone();
+    Some(titled(
+        name.as_str(),
+        fields_schema(decl.args.iter().map(|arg| {
+            (
+                arg.name.as_str(),
+                concrete_property(&arg.kind, SchemaContext::IntentPayload),
+            )
+        })),
+    ))
+}
 
-    Some(json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": name.as_str(),
+/// A schema as a document of its own.
+fn titled(title: &str, mut schema: Value) -> Value {
+    if let Some(object) = schema.as_object_mut() {
+        object.insert(
+            "$schema".into(),
+            "https://json-schema.org/draft/2020-12/schema".into(),
+        );
+        object.insert("title".into(), title.into());
+    }
+    schema
+}
+
+/// An object with exactly these fields, every one required. `required` is
+/// a set in JSON Schema, so `x-morpholog-arg-order` carries their order,
+/// which the positional codecs need.
+fn fields_schema<'a>(fields: impl Iterator<Item = (&'a str, Value)>) -> Value {
+    let fields: Vec<(&str, Value)> = fields.collect();
+    let names: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
+    json!({
         "type": "object",
         "additionalProperties": false,
-        "required": required,
-        // The argument order, for decoding a positional payload array.
-        // `required` is a set in JSON Schema, so its order means nothing.
-        "x-morpholog-arg-order": arg_order,
-        "properties": properties,
-    }))
+        "required": names,
+        "x-morpholog-arg-order": names,
+        "properties": fields
+            .iter()
+            .map(|(name, schema)| ((*name).to_string(), schema.clone()))
+            .collect::<serde_json::Map<_, _>>(),
+    })
 }
 
 /// Map one parameter's [`ParamKind`] to its JSON Schema property.
@@ -122,6 +128,16 @@ fn property_schema(kind: &ParamKind) -> Value {
             "type": "array",
             "description": "collection; send as a JSON array, one entry per item",
             "items": property_schema(element),
+        }),
+        ParamKind::Rows(fields) => json!({
+            "type": "array",
+            "description": "rows; send as a JSON array of objects, one per row, in the order they are to be read",
+            "items": fields_schema(fields.iter().map(|field| {
+                (
+                    field.name.as_str(),
+                    concrete_property(&field.kind, SchemaContext::TransformationArg),
+                )
+            })),
         }),
     }
 }

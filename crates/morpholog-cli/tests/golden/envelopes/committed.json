@@ -65,6 +65,7 @@
       "name": "AccountOpened"
     }
   ],
+  "new_claims": 1,
   "retracted_claims": [
     {
       "args": [

@@ -18,7 +18,7 @@
 use anyhow::{Context, anyhow, bail};
 use jiff::civil::Date;
 use morpholog_core::{
-    EvalValue, ParamKind, PredicateArgKind, Subject, Transformation, TransformationName,
+    ArgDecl, EvalValue, ParamKind, PredicateArgKind, Subject, Transformation, TransformationName,
     ValidatedProgram, transformation_param_kinds,
 };
 use serde_json::Value;
@@ -223,6 +223,22 @@ fn decode_value(param: &str, kind: &ParamKind, raw: &Value) -> anyhow::Result<Ev
                 .collect::<anyhow::Result<Vec<EvalValue>>>()?;
             Ok(EvalValue::Collection(decoded))
         }
+        // Each row an object of exactly the declared fields, held as a list
+        // in their order.
+        ParamKind::Rows(fields) => {
+            let Value::Array(items) = raw else {
+                bail!("parameter `{param}` holds rows; expected a JSON array of objects.");
+            };
+            let rows = items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    decode_row(fields, item)
+                        .with_context(|| format!("parameter `{param}`, row {i}"))
+                })
+                .collect::<anyhow::Result<Vec<EvalValue>>>()?;
+            Ok(EvalValue::Collection(rows))
+        }
         // The item kind was never narrowed (say, a nested collection). Only
         // the tagged `--args` codec can type the items.
         ParamKind::Concrete(PredicateArgKind::Collection) => bail!(
@@ -253,6 +269,42 @@ fn decode_value(param: &str, kind: &ParamKind, raw: &Value) -> anyhow::Result<Ev
             )
         }
     }
+}
+
+fn decode_row(fields: &[ArgDecl], raw: &Value) -> anyhow::Result<EvalValue> {
+    let names = || {
+        let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+        names.join(", ")
+    };
+    let Value::Object(row) = raw else {
+        bail!(
+            "expected an object with the fields {}, got {}.",
+            names(),
+            describe_value(raw)
+        );
+    };
+    let unknown: Vec<&str> = row
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !fields.iter().any(|f| f.name == *key))
+        .collect();
+    if !unknown.is_empty() {
+        bail!(
+            "unknown field(s) `{}`; a row has: {}.",
+            unknown.join("`, `"),
+            names()
+        );
+    }
+    fields
+        .iter()
+        .map(|field| {
+            let value = row
+                .get(&field.name)
+                .ok_or_else(|| anyhow!("missing field `{}`.", field.name))?;
+            decode_value(&field.name, &ParamKind::Concrete(field.kind.clone()), value)
+        })
+        .collect::<anyhow::Result<Vec<EvalValue>>>()
+        .map(EvalValue::Collection)
 }
 
 /// Render an [`EvalValue`] as the bare JSON `--args-named` accepts.

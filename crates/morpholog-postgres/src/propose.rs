@@ -36,6 +36,11 @@ pub enum PgProposalOutcome {
         #[serde(with = "morpholog_core::actor_repr")]
         actor: Subject,
         asserted_claims: Vec<ClaimInstance>,
+        /// How many claims the record holds that it did not hold before
+        /// the act: an admission of a claim already held, a repeat, and a
+        /// claim retracted and admitted again are in `asserted_claims`
+        /// and not counted here.
+        new_claims: usize,
         retracted_claims: Vec<ClaimInstance>,
         emitted_intents: Vec<IntentInstance>,
         /// The subjects the act drew from `new Subject()`, in draw order,
@@ -70,8 +75,8 @@ pub enum PgProposalOutcome {
     },
 }
 
-/// What refused a proposal: an invariant, or a gate (a `require`, or a
-/// `bind` that found nothing).
+/// What refused a proposal: an invariant, or a gate in the act's body (a
+/// `require`, a `bind` that found nothing, or a repeated `emit`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefusedBy {
     Invariant,
@@ -82,7 +87,9 @@ impl RefusedBy {
     pub(crate) fn of(reason: &RejectionReason) -> Self {
         match reason {
             RejectionReason::Invariant { .. } => Self::Invariant,
-            RejectionReason::Require { .. } | RejectionReason::BindNone { .. } => Self::Gate,
+            RejectionReason::Require { .. }
+            | RejectionReason::BindNone { .. }
+            | RejectionReason::RepeatedIntent { .. } => Self::Gate,
         }
     }
 }
@@ -661,6 +668,7 @@ pub(crate) enum Decided {
     Checked {
         transition_id: Uuid,
         asserted: Vec<ClaimInstance>,
+        new_claims: usize,
         retracted: Vec<ClaimInstance>,
         operations: Vec<Operation>,
         emitted: Vec<IntentInstance>,
@@ -720,6 +728,7 @@ pub(crate) async fn decide_act(
                 None => Decided::Checked {
                     transition_id,
                     asserted,
+                    new_claims: effective.asserted.len(),
                     retracted,
                     operations,
                     emitted,
@@ -734,6 +743,7 @@ pub(crate) async fn decide_act(
 pub(crate) struct Admitted {
     pub(crate) transition_id: Uuid,
     pub(crate) asserted: Vec<ClaimInstance>,
+    pub(crate) new_claims: usize,
     pub(crate) retracted: Vec<ClaimInstance>,
     pub(crate) emitted: Vec<IntentInstance>,
     candidate: Option<State>,
@@ -771,7 +781,7 @@ pub(crate) async fn record_act(
             candidate_state,
         }) => {
             let transition_id = Uuid::now_v7();
-            write_accepted(
+            let new_claims = write_accepted(
                 tx,
                 transition_id,
                 transformation,
@@ -787,6 +797,7 @@ pub(crate) async fn record_act(
             Ok(Ok(Admitted {
                 transition_id,
                 asserted: asserted_claims,
+                new_claims,
                 retracted: retracted_claims,
                 emitted: emitted_intents,
                 candidate: Some(candidate_state),
@@ -795,6 +806,7 @@ pub(crate) async fn record_act(
         Decided::Checked {
             transition_id,
             asserted,
+            new_claims,
             retracted,
             operations,
             emitted,
@@ -816,6 +828,7 @@ pub(crate) async fn record_act(
             Ok(Ok(Admitted {
                 transition_id,
                 asserted,
+                new_claims,
                 retracted,
                 emitted,
                 candidate: None,
@@ -941,32 +954,13 @@ pub(crate) async fn record_refusal(
     write_rejection(pool, transformation, transition, reason)
         .await
         .map_err(|e| PgError::RejectionLogFailure(Box::new(e)))?;
-    let (witness, compared, compared_branches) = match reason {
-        RejectionReason::Invariant {
-            witness,
-            compared,
-            compared_branches,
-            ..
-        }
-        | RejectionReason::Require {
-            witness,
-            compared,
-            compared_branches,
-            ..
-        }
-        | RejectionReason::BindNone {
-            witness,
-            compared,
-            compared_branches,
-            ..
-        } => (witness.clone(), compared.clone(), compared_branches.clone()),
-    };
+    let (compared, branches) = reason.compared();
     Ok(Refusal {
         reason: reason.to_string(),
         rule: rule_identity(reason),
-        witness,
-        compared,
-        compared_branches,
+        witness: reason.witness().to_vec(),
+        compared: compared.cloned(),
+        compared_branches: branches.to_vec(),
         refused_by: RefusedBy::of(reason),
     })
 }
@@ -1004,6 +998,7 @@ async fn finalise_outcome(
                 transition_id: admitted.transition_id,
                 actor: transition.actor.clone(),
                 asserted_claims: admitted.asserted,
+                new_claims: admitted.new_claims,
                 retracted_claims: admitted.retracted,
                 emitted_intents: admitted.emitted,
                 drawn_subjects: draws.subjects(),
@@ -1568,6 +1563,8 @@ pub(crate) const REJECTION_KIND_REQUIRE: &str = "require";
 
 pub(crate) const REJECTION_KIND_BIND: &str = "bind";
 
+pub(crate) const REJECTION_KIND_EMIT: &str = "emit";
+
 /// The refused rule's stable identifier, or `None` when it has none.
 /// Taken from the variant, never parsed from the display text.
 pub(crate) fn rule_identity(reason: &RejectionReason) -> Option<String> {
@@ -1576,7 +1573,16 @@ pub(crate) fn rule_identity(reason: &RejectionReason) -> Option<String> {
         RejectionReason::Require { name, .. } | RejectionReason::BindNone { name, .. } => {
             name.as_ref().map(ToString::to_string)
         }
+        RejectionReason::RepeatedIntent { .. } => None,
     }
+}
+
+/// NULL for an empty list, not `[]`: "none captured", not "captured, empty".
+fn some_json<T: serde::Serialize>(list: &[T]) -> Result<Option<serde_json::Value>, PgError> {
+    (!list.is_empty())
+        .then(|| serde_json::to_value(list))
+        .transpose()
+        .map_err(PgError::Encoding)
 }
 
 /// Record a refused proposal in `morpholog.rejections`, autocommit on the
@@ -1608,41 +1614,18 @@ pub(crate) async fn write_rejection(
             name.as_ref().map_or(rendered.as_str(), RuleName::as_str),
             None,
         ),
+        RejectionReason::RepeatedIntent { rendered, .. } => {
+            (REJECTION_KIND_EMIT, rendered.as_str(), None)
+        }
     };
     // NULL, not `[]`: "none captured", not "captured, empty".
-    let witness_json: Option<serde_json::Value> = match reason {
-        RejectionReason::Invariant { witness, .. }
-        | RejectionReason::Require { witness, .. }
-        | RejectionReason::BindNone { witness, .. }
-            if !witness.is_empty() =>
-        {
-            Some(serde_json::to_value(witness).map_err(PgError::Encoding)?)
-        }
-        _ => None,
-    };
-    let compared_json: Option<serde_json::Value> = match reason {
-        RejectionReason::Invariant { compared, .. }
-        | RejectionReason::Require { compared, .. }
-        | RejectionReason::BindNone { compared, .. } => compared
-            .as_ref()
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(PgError::Encoding)?,
-    };
-    let compared_branches_json: Option<serde_json::Value> = match reason {
-        RejectionReason::Invariant {
-            compared_branches, ..
-        }
-        | RejectionReason::Require {
-            compared_branches, ..
-        }
-        | RejectionReason::BindNone {
-            compared_branches, ..
-        } if !compared_branches.is_empty() => {
-            Some(serde_json::to_value(compared_branches).map_err(PgError::Encoding)?)
-        }
-        _ => None,
-    };
+    let witness_json = some_json(reason.witness())?;
+    let (compared, branches) = reason.compared();
+    let compared_json = compared
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(PgError::Encoding)?;
+    let compared_branches_json = some_json(branches)?;
     let args_json: serde_json::Value =
         serde_json::to_value(&transition.args).map_err(PgError::Encoding)?;
     let actor_json: serde_json::Value =
@@ -1724,6 +1707,12 @@ pub(crate) async fn write_claim_delta(
     // Claims are a set: asserting a present claim is a no-op.
     let mut inserted_here: HashSet<ClaimInstance> = HashSet::new();
     for claim in asserted_claims {
+        // Two spellings of one figure, `1` and `1.0`, are one claim, and
+        // the table's key would take them for two.
+        if inserted_here.contains(claim) {
+            operations.push(Operation::new(OperationKind::Noop, claim));
+            continue;
+        }
         let args_json: serde_json::Value = serde_json::to_value(&claim.args)?;
         let result = sqlx::query!(
             "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
@@ -1745,11 +1734,9 @@ pub(crate) async fn write_claim_delta(
             },
             claim,
         ));
-        // A conflict is pre-state presence only for a claim this delta has
-        // neither retracted (it was just re-inserted) nor already inserted.
         if inserted {
             inserted_here.insert(claim.clone());
-        } else if !present.contains(claim) && !inserted_here.contains(claim) {
+        } else {
             present.insert(claim.clone());
         }
     }
@@ -1776,7 +1763,7 @@ async fn write_accepted(
     emitted_intents: &[IntentInstance],
     draws: &DrawRecord,
     login_role: &LoginRole,
-) -> Result<(), PgError> {
+) -> Result<usize, PgError> {
     crate::actor_policy::authorise_policy_writes(
         tx,
         transition,
@@ -1785,7 +1772,7 @@ async fn write_accepted(
         retracted_claims,
     )
     .await?;
-    let (_, operations) =
+    let (effective, operations) =
         write_claim_delta(tx, transition_id, asserted_claims, retracted_claims).await?;
     write_acceptance_record(
         tx,
@@ -1800,7 +1787,8 @@ async fn write_accepted(
         draws,
         login_role,
     )
-    .await
+    .await?;
+    Ok(effective.asserted.len())
 }
 
 /// The record of an admitted transition: the audit row and one outbox row
@@ -1911,9 +1899,8 @@ async fn write_acceptance_record(
 /// duplicate outbox rows under retry, not duplicate business events,
 /// which need a key from the inbound request.
 ///
-/// Two identical intents in one transformation share a key; the second
-/// insert fails as [`PgError::DuplicateIntent`] and rolls the whole
-/// transformation back, since such duplicates are almost always a bug.
+/// The kernel refuses an act that emits one intent twice, so a key met
+/// again at the insert, [`PgError::DuplicateIntent`], is not expected.
 pub fn compute_idempotency_key(
     transition_id: Uuid,
     intent: &IntentInstance,

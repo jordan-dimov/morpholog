@@ -54,6 +54,7 @@ Accepts the subset of transformations whose every parameter resolves to one of `
 - **`Duration`** - JSON string in ISO-8601 exact time units, as the schema's pattern states: an optional `-`, `PT`, then hours, minutes and seconds in that order, in capitals, with a fraction of at most nine digits on seconds only (`PT6H`, `PT1H30M`, `-PT0.5S`). Calendar units (months, years), lowercase designators, fractional hours or minutes and a friendly form like `1h 30m` are refused, on every route. It is written back in one spelling (`PT90M` reads back `PT1H30M`).
 - **`Bool`** - JSON boolean.
 - **`Collection`** - a JSON array, decoded item by item against the element kind inferred from how the parameter is iterated (`for` / `forall`): a collection of subjects accepts `["acct_a", "acct_b"]`, a collection of amounts accepts an array of decimal strings, and so on. A collection whose element kind the model never observes (iterated with a binding used at no kind-bearing position, or passed only to a `Collection`-declared predicate argument) stays opaque and is refused here - send it via `--args` with the tagged `EvalValue` codec.
+- **`Collection(slot: Decimal, price: Decimal[GBP])`** - declared rows: a JSON array of objects, one per row, with exactly the declared fields, each in its own kind's encoding above: `[{"slot": "1", "price": "60.00"}, {"slot": "2", "price": "55.10"}]`. A row that is not an object, a field missing or unknown, and a value of the wrong kind are each refused, naming the parameter, the row (counted from 0) and the field. The whole list is one act: every row is admitted or none is. A thousand or so rows is an ordinary act, unless a rule compares the rows with each other: its cost grows with the pairs (#965). On `--args` a row is the tagged collection of its values in declared order. `examples/28_published_prices` is the worked example.
 - **`Polymorphic`** / **`Unconstrained`** / **`Ambiguous`** - refused. The schema does not give a single unambiguous kind, so the named codec cannot choose one safely. Declare the parameter's kind (`flag: Bool`) where the body gives it none, or use `--args` with the tagged `EvalValue` codec for these parameters.
 
 Strict beyond the kind check. Missing required keys, unknown keys, wrong JSON types (`true` where a Decimal is expected, etc.), and `null` values are all rejected before any database work. Each error names the parameter, the expected kind and the actual shape. On the one-shot commands it ends with a pointer at the schema subcommand, for the person who typed the path. A session or a service never adds that: its caller cannot run the command, and the file is the server's.
@@ -104,7 +105,7 @@ Shape:
 
 Per-kind property fragments are documented in `morpholog-core::schema`'s rustdoc; the same fragments are reused as `anyOf` alternatives for `Ambiguous` parameters.
 
-**Where the contract comes from.** A parameter may declare its kind: `cancel_order(order, force: Bool)`. The declaration is the contract. It is the least the contract says; the body may say more (`Any` declared and used as a subject is `Subject`; `Collection` declared keeps the element kind a loop infers). The kernel holds the argument to a declared kind before the body runs. Another kind is `kernel_error` with the kind `argument_kind_mismatch`, and nothing is written. A parameter with no declaration is inferred. Validation observes every position it reaches in the body (a claim slot, a comparator, an arithmetic operand, an emitted intent, a loop, a definition call), and the kinds it was used as are its contract: one concrete kind, or `Polymorphic`, `Unconstrained`, `Ambiguous` or `Collection`. A flag tested only by `require allow = true` reaches no such position, so it is `Unconstrained` unless declared. A declaration supplies a missing kind. The generated client carries subjects, decimals, dates, timestamps, durations, booleans and quantities, and a collection whose items are one of those: its request model types it as a list (`called_accounts: list[str]`) and encodes it item by item. Any other parameter kind is refused by the generator, declared or not. `values.encode_named` is the scalar codec, so an `args_named` built by hand for `propose` encodes a list one item at a time, as the request models do. The schema, the named codec and the generated client are three projections of that one contract, read off the validated programme, never re-inferred. The tagged `--args` codec is decoded as written; it does not check the values against the contract. The kernel does, on whatever it admits: a value of another kind than its claim or intent field declares is `kernel_error` with the kind `claim_kind_mismatch` or `intent_kind_mismatch`, and nothing is written.
+**Where the contract comes from.** A parameter may declare its kind: `cancel_order(order, force: Bool)`. The declaration is the contract. It is the least the contract says; the body may say more (`Any` declared and used as a subject is `Subject`; `Collection` declared keeps the element kind a loop infers). A collection may also declare its rows, `prices: Collection(slot: Decimal, price: Decimal[GBP])`, and then the fields' names and kinds are the contract; the names a loop gives them are its own. The kernel holds the argument to a declared kind before the body runs. Another kind is `kernel_error` with the kind `argument_kind_mismatch`, a row of another shape is `argument_row_mismatch`, and nothing is written. A parameter with no declaration is inferred. Validation observes every position it reaches in the body (a claim slot, a comparator, an arithmetic operand, an emitted intent, a loop, a definition call), and the kinds it was used as are its contract: one concrete kind, or `Polymorphic`, `Unconstrained`, `Ambiguous` or `Collection`. A flag tested only by `require allow = true` reaches no such position, so it is `Unconstrained` unless declared. A declaration supplies a missing kind. The generated client carries subjects, decimals, dates, timestamps, durations, booleans and quantities, and a collection whose items are one of those: its request model types it as a list (`called_accounts: list[str]`) and encodes it item by item. Declared rows become a frozen dataclass of their own, named for the act and the parameter (`prices: list[PublishPricesItem]`), so a type checker sees every field. Any other parameter kind is refused by the generator, declared or not. `values.encode_named` is the scalar codec, so an `args_named` built by hand for `propose` encodes a list one item at a time, as the request models do. The schema, the named codec and the generated client are three projections of that one contract, read off the validated programme, never re-inferred. The tagged `--args` codec is decoded as written; it does not check the values against the contract. The kernel does, on whatever it admits: a value of another kind than its claim or intent field declares is `kernel_error` with the kind `claim_kind_mismatch` or `intent_kind_mismatch`, and nothing is written.
 
 A note on `Subject`: the schema describes `Subject` as `{"type": "string"}` with no `format`; why is under the named codec above.
 
@@ -120,6 +121,7 @@ Without `--trace`, stdout is the `PgProposalOutcome` JSON directly:
   "transition_id": "0192-...",
   "actor": {"type":"subject","value":"..."},
   "asserted_claims": [...],
+  "new_claims": 3,
   "retracted_claims": [...],
   "emitted_intents": [...],
   "drawn_subjects": ["0192-...", "..."]
@@ -128,6 +130,8 @@ Without `--trace`, stdout is the `PgProposalOutcome` JSON directly:
 
 `drawn_subjects` is the subjects the act drew from `new Subject()`, in draw order, as its audit row records them, and an empty list when it drew none. A caller that needs the id of what it just created reads it here, without a second read. It is a list of draws and nothing more: a draw that reached no admitted claim is still listed, and the first entry is not "the record created" by any rule. To know which claim holds a drawn subject, read `asserted_claims`. A rejected outcome carries none.
 
+`new_claims` is how many claims the record holds that it did not hold before the act. `asserted_claims` lists every claim the act admitted, and some may change nothing: one already held, one given twice, one retracted and admitted again in the same act. `new_claims` leaves those out, so a caller who sends a whole day's figures again learns whether anything in them was new. It does not count what was removed: an act that only retracts has `new_claims` 0 and its removals in `retracted_claims`.
+
 or:
 
 ```json
@@ -135,14 +139,14 @@ or:
   "status": "rejected",
   "reason": "...",
   "rule": "<the refused rule>",
-  "witness": [{ "var": "...", "value": { "type": "...", "value": "..." } }],
+  "witness": [{ "var": "...", "index": 0, "value": { "type": "...", "value": "..." } }],
   "compared": { "op": "<=", "left": { "type": "decimal", "value": "..." }, "right": { "type": "decimal", "value": "..." } }
 }
 ```
 
 A refusal at an `or` of comparisons, such as `before <= cap or after < before`, has no single comparison to blame. It carries `compared_branches` instead: a list of the same `{op, left, right}` objects, one per branch, in branch order. A refusal never carries both; the schema, the generated client and the rejection log each refuse one that does. A rule written as an `or` keeps its figures, and there is no need to rewrite it as one comparison to get them back.
 
-`rule`, `witness` and `compared` are each present when the refusal has one: an unnamed gate has no `rule`; a witness is absent when no bindings were captured; `compared` is absent when the part of the rule the diagnosis blames is not a comparison, or its evaluation did not complete; `compared_branches` is present only for an `or` whose every branch is a comparison that evaluated. What each holds is under `inspect rejections` below, where the same fields sit on the row.
+`rule`, `witness` and `compared` are each present when the refusal has one: an unnamed gate has no `rule`; a witness is absent when no bindings were captured; `index` is there only for the variable of a loop over a list, and is the item's place in it, from 0; `compared` is absent when the part of the rule the diagnosis blames is not a comparison, or its evaluation did not complete; `compared_branches` is present only for an `or` whose every branch is a comparison that evaluated. What each holds is under `inspect rejections` below, where the same fields sit on the row.
 
 A refusal by a named gate also carries `related_parameters`: the act's parameters the gate's expression reads, directly or through the `let`, `bind` and `for` statements before it, in parameter order. `require within_limit: ApprovalLimit(doc, limit) and amount <= limit` names `doc` and `amount`, not a `memo` the gate never reads. A form can show the refusal beside those inputs without a table from rule to field that goes stale when a rule is renamed. It is a static dependency, not a verdict on which input is wrong: the gate may refuse because the state changed, and the test of an `if` that leads to the gate does not count. It can be empty, for a gate over the state alone, and it is absent for an invariant and an unnamed gate. Every route that prints a refusal carries it: `propose`, with `--trace` and `--explain-on-reject`, a `--batch` row, `transact`, and the session's and `serve`'s answers. An explanation's gate verdict carries it too, from the same walk, so a preview through `explain` names the same parameters a proposal would: mark them as read by the refusing rule, not as wrong. An invariant's verdict never carries it, even when the invariant shares the gate's name. `inspect rejections` does not.
 
@@ -188,12 +192,12 @@ The proposal-row codes, which `propose`, `propose --batch`, `transact` and the s
 |---|---|---|
 | `invalid_request` | The request is incomplete or unreadable: no transformation or actor, a malformed batch row, an empty `transact`. | After fixing it. |
 | `unknown_transformation` | The programme declares no transformation of that name. | After fixing it. |
-| `invalid_arguments` | The arguments do not decode against the transformation's parameters. `parameter` names the one request key at fault when there is one: the parameter whose value was refused (a collection element names its parameter), a missing one, or a single unknown key. It is absent for a tagged `args` body, for several unknown keys at once, and for a refusal outside the argument codec, and no other code carries it. It says where decoding failed, never why a rule refused a valid value: that is a rejection, with its `rule`. | After fixing them. |
+| `invalid_arguments` | The arguments do not decode against the transformation's parameters. `parameter` names the one request key at fault when there is one: the parameter whose value was refused (a collection element or a row names its parameter), a missing one, or a single unknown key. It is absent for a tagged `args` body, for several unknown keys at once, and for a refusal outside the argument codec, and no other code carries it. It says where decoding failed, never why a rule refused a valid value: that is a rejection, with its `rule`. | After fixing them. |
 | `actor_assertion_unauthorised` | The actor is restricted and this login holds no authority to assert it. | Once the authority is granted. |
 | `kernel_error` | The proposal could not be decided on its data, for example arithmetic out of range. `kind` names which (`arith_out_of_range`, `claim_kind_mismatch`, `division_by_zero` and the rest of `kernel_error_kind` in `schema --result`), and no other code carries a `kind`; match on it, never on the message. | After fixing the data. |
-| `duplicate_intent` | An outbox intent with the same idempotency key already exists. | Not as is. |
+| `duplicate_intent` | The outbox already holds an intent with this idempotency key. Not expected: an act that emits one intent twice is refused, with kind `emit`. | Not as is. |
 | `serialization_failure` | A concurrent transaction conflicted (SQLSTATE 40001). | As is. If it recurs, look at contention, transaction length and read footprints. |
-| `deadlock_detected` | PostgreSQL broke a lock cycle by aborting this transaction (SQLSTATE 40P01). | As is. If it recurs, look at the order in which transactions take their locks. |
+| `deadlock_detected` | PostgreSQL broke a lock cycle by aborting this transaction (SQLSTATE 40P01). | As is. If it recurs, look at the order in which transactions take their locks: two acts whose rows name the same things in different orders can meet here, and sending rows in one fixed order avoids it. |
 | `not_committed` | Nothing became durable: the programme did not load, the connection failed, the database refused, or a rejection could not be recorded. | Once the cause is fixed. |
 | `commit_outcome_unknown` | COMMIT failed without a verdict from the server (exit `3`). | Only after reading the record. |
 
@@ -217,7 +221,7 @@ Sizing, measured on a five-argument claim: a witness is roughly 700 bytes and ab
 
 ### `morpholog inspect coverage --json`
 
-Which rules have done work over the recorded history, as a `coverage_report`. Each transformation's `refusals` says what refused its proposals: one entry per `kind` (`require`, `bind` or `invariant`) and `rule`, counted from the rejection log, summing to `proposals_refused`. For a gate, `rule` is its name, or its rendered expression if it had none; the log does not record which, so name a gate (`require in_force: ...`) to give it a stable identity in this report. A transformation never refused has neither field.
+Which rules have done work over the recorded history, as a `coverage_report`. Each transformation's `refusals` says what refused its proposals: one entry per `kind` (`require`, `bind`, `emit` or `invariant`) and `rule`, counted from the rejection log, summing to `proposals_refused`. For a gate, `rule` is its name, or its rendered expression if it had none; the log does not record which, so name a gate (`require in_force: ...`) to give it a stable identity in this report. A transformation never refused has neither field.
 
 The report reads the whole database's history by name. On a database several programmes write to, a transformation another programme shares a name with counts that programme's transitions and refusals too, and a name the supplied programme does not declare is flagged `not_in_programme`, which says only that: not that another programme owns it, nor that it was renamed. Likewise an invariant refusal counts for today's invariant of the recorded name, which does not prove today's declaration did the refusing. The prose report lists the undeclared names in a section of their own.
 
@@ -985,8 +989,9 @@ One JSON object on stdout, the `atomic_outcome` union:
 
 - `{"status": "committed", "acts": [...]}` - one receipt per act, in
   order, each the committed outcome's fields (no `status` of its own)
-  plus its 1-based `row`, with its own `transition_id` and its own
-  `drawn_subjects`. Audit replay order within the batch is
+  plus its 1-based `row`, with its own `transition_id`, its own
+  `drawn_subjects` and its own `new_claims`, counted against the record
+  as the acts before it left it. Audit replay order within the batch is
   act order (every act shares the transaction's `committed_at`; the
   ids carry the order). The last act's `transition_id` is therefore the
   record just after the decision: use it as the `--as-of` or `--after`

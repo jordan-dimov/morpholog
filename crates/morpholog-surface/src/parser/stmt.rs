@@ -14,6 +14,7 @@
 //! retract_stmt  ::= "retract" claim_pattern
 //! emit_stmt     ::= "emit" constructive_pattern    -- Intent shares the shape
 //! for_stmt      ::= "for" Ident "in" value_expression ":" Indent statement+ Dedent
+//! for_rows_stmt ::= "for" "(" pattern_args ")" "in" value_expression ":" Indent statement+ Dedent
 //! for_each_stmt ::= "for" claim_pattern ":" Indent statement+ Dedent
 //! claim_pattern ::= Ident "(" term_list ")"
 //! constructive_pattern ::= Ident "(" (term | "new" "Subject" "(" ")")* ")"
@@ -38,7 +39,9 @@
 
 use chumsky::input::ValueInput;
 use chumsky::prelude::*;
-use morpholog_core::{Claim, Intent, PredicateArgKind, Prop, Stmt, Term, ValueExpr};
+use morpholog_core::{
+    Claim, Intent, LoopBinding, PredicateArgKind, Prop, Stmt, Term, ValueExpr, Var,
+};
 
 use crate::lexer::Token;
 
@@ -46,7 +49,62 @@ use super::expr::{
     PatternArgs, constructive_term_parser, expression_parser, pattern_args_over,
     pattern_args_parser, resolve_pattern, value_expr_parser,
 };
-use super::field_table::{FieldTable, Vocabulary};
+use super::field_table::{FieldTable, Vocabulary, resolve_fields};
+
+/// What a loop over rows names at each place, in declared order.
+fn row_places(
+    args: PatternArgs,
+    collection: &ValueExpr,
+    table: &FieldTable,
+    span: SimpleSpan,
+    refuse: &mut dyn FnMut(SimpleSpan, String),
+) -> Vec<Option<Var>> {
+    let terms = match args {
+        PatternArgs::Positional(terms) => terms,
+        PatternArgs::Named { entries, rest } => {
+            let declared = match collection {
+                ValueExpr::Term(Term::Var(name)) => table
+                    .rows_of(name.as_str(), span.start)
+                    .map(|fields| (name.as_str(), fields)),
+                _ => None,
+            };
+            let Some((name, fields)) = declared else {
+                refuse(
+                    span,
+                    "named fields need a parameter that declares its rows, as in \
+                     `rows: Collection(day: Date, amount: Decimal)`"
+                        .to_string(),
+                );
+                return Vec::new();
+            };
+            match resolve_fields(name, "field", fields, &entries, rest, span) {
+                Ok(terms) => terms,
+                Err(refusals) => {
+                    for (span, message) in refusals {
+                        refuse(span, message);
+                    }
+                    return Vec::new();
+                }
+            }
+        }
+    };
+    terms
+        .into_iter()
+        .map(|term| match term {
+            Term::Var(name) => Some(name),
+            Term::Wildcard => None,
+            Term::Literal(_) | Term::Actor | Term::DecidedAt => {
+                refuse(
+                    span,
+                    "a loop over rows gives each place a name or `_`; test a value with `if` \
+                     or `require` in the body"
+                        .to_string(),
+                );
+                None
+            }
+        })
+        .collect()
+}
 
 /// Build a parser for a single statement. Recursive, so a `for` body can hold any statement,
 /// including another `for`.
@@ -263,7 +321,7 @@ where
             )
             .then_ignore(just(Token::Dedent))
             .map(|((binding, collection), body)| Stmt::For {
-                binding: binding.into(),
+                binding: LoopBinding::Item(binding.into()),
                 collection,
                 body,
             });
@@ -308,6 +366,31 @@ where
                 body,
             });
 
+        // for ( <pattern_args> ) in <value-expression> : Indent statement+ Dedent
+        //
+        // A row taken apart by place, or by the names its parameter declares. Each place takes
+        // a new name or `_`.
+        let for_rows_stmt = just(Token::KwFor)
+            .ignore_then(
+                pattern_args_parser().delimited_by(just(Token::LParen), just(Token::RParen)),
+            )
+            .then_ignore(just(Token::KwIn))
+            .then(value_expr.clone())
+            .validate(move |(args, collection), e, emitter| {
+                let places =
+                    row_places(args, &collection, table, e.span(), &mut |span, message| {
+                        emitter.emit(Rich::custom(span, message));
+                    });
+                (LoopBinding::Row(places), collection)
+            })
+            .then_ignore(just(Token::Colon))
+            .then(block.clone())
+            .map(|((binding, collection), body)| Stmt::For {
+                binding,
+                collection,
+                body,
+            });
+
         let if_stmt = select! { Token::Ident(s) if s == "if" => () }
             .ignore_then(proposition.clone())
             .then_ignore(just(Token::Colon))
@@ -332,6 +415,7 @@ where
             emit_stmt,
             let_stmt,
             for_each_stmt,
+            for_rows_stmt,
             for_stmt,
             if_stmt,
         ))

@@ -305,6 +305,21 @@ transformation merge(t, others):
     admit Out(t)
 ",
     ),
+    // A row taken apart: each place keys by its own column of the rows, and
+    // the one the load needs is not the first.
+    (
+        "for_over_rows",
+        "program for_over_rows
+predicate Cost(day: Subject, amount: Decimal)
+predicate Seen(day: Subject)
+transformation see(t, rows: Collection(amount: Decimal, day: Subject)):
+    for (a, d) in rows:
+        if not Cost(d, a):
+            retract Cost(d, _)
+            admit Cost(d, a)
+        admit Seen(d)
+",
+    ),
     (
         "forall_in_parameter",
         "program forall_in_parameter
@@ -1178,20 +1193,37 @@ fn the_read_plan_keys_what_the_body_fixes_and_nothing_else() {
     assert_eq!(p.reads[&"Link".into()], ReadFilter::Whole);
     assert_eq!(p.reads[&"P".into()], ReadFilter::Whole);
     assert_eq!(p.admits[&"Out".into()], ReadFilter::Whole);
+    let element = |p: &str| KnownTerm::Element {
+        parameter: p.into(),
+        place: None,
+    };
     let p = plan("parameter_rebound_by_for", "t");
     assert_eq!(
         p.reads[&"P".into()],
-        keyed(&[&[(0, KnownTerm::Element("items".into()))]]),
+        keyed(&[&[(0, element("items"))]]),
         "inside the loop the name is the loop's element, whatever it was outside"
     );
     assert_eq!(p.admits[&"Out".into()], ReadFilter::Whole);
 
-    let element = |p: &str| KnownTerm::Element(p.into());
     let p = plan("for_over_parameter", "merge");
     assert_eq!(p.reads[&"Held".into()], keyed(&[&[(0, element("others"))]]));
     assert_eq!(
         p.reads[&"Stock".into()],
         keyed(&[&[(0, element("others"))]])
+    );
+    let place = |place: usize| KnownTerm::Element {
+        parameter: "rows".into(),
+        place: Some(place),
+    };
+    let p = plan("for_over_rows", "see");
+    assert_eq!(
+        p.reads[&"Cost".into()],
+        keyed(&[&[(0, place(1))]]),
+        "the pattern naming both places loads no row the day alone does not"
+    );
+    assert_eq!(
+        p.admits[&"Cost".into()],
+        keyed(&[&[(0, place(1)), (1, place(0))]])
     );
     let p = plan("forall_in_parameter", "merge");
     assert_eq!(
@@ -1327,6 +1359,27 @@ fn a_loop_over_a_collection_parameter_reads_only_its_elements() {
     );
     assert!(shown.starts_with("staged:"), "{shown}");
     assert_eq!(projected.claims_for("Stock").count(), 1);
+}
+
+/// A loop over rows loads what its rows' days name, and decides what a
+/// load of everything decides.
+#[test]
+fn a_loop_over_rows_reads_only_the_rows_its_places_name() {
+    use morpholog_test_support::{claim_instance, coll, dec, subj};
+    let cost = |day: &str, amount: i64| claim_instance("Cost", &[subj(day), dec(amount)]);
+    let (shown, projected) = stage_over(
+        "for_over_rows",
+        vec![
+            subj("t"),
+            coll(vec![
+                coll(vec![dec(5), subj("d1")]),
+                coll(vec![dec(7), subj("d2")]),
+            ]),
+        ],
+        vec![cost("d1", 5), cost("d2", 6), cost("d3", 7)],
+    );
+    assert!(shown.starts_with("staged:"), "{shown}");
+    assert_eq!(projected.claims_for("Cost").count(), 2);
 }
 
 /// A tree with a chain four steps long, a second chain beside it, and a

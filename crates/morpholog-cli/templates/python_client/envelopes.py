@@ -343,6 +343,9 @@ class Committed:
     transition_id: str
     actor: str
     asserted_claims: list[ClaimInstance]
+    # How many claims the record did not hold before the act. A claim already
+    # held is in `asserted_claims` and not counted here.
+    new_claims: int
     retracted_claims: list[ClaimInstance]
     emitted_intents: list[IntentInstance]
     # What the act drew from `new Subject()`, in draw order. A draw that
@@ -359,6 +362,7 @@ class Committed:
                 "transition_id",
                 "actor",
                 "asserted_claims",
+                "new_claims",
                 "retracted_claims",
                 "emitted_intents",
                 "drawn_subjects",
@@ -369,6 +373,7 @@ class Committed:
             transition_id=data.text("transition_id"),
             actor=data.actor("actor"),
             asserted_claims=data.array("asserted_claims", ClaimInstance.from_json),
+            new_claims=data.integer("new_claims", minimum=0),
             retracted_claims=data.array("retracted_claims", ClaimInstance.from_json),
             emitted_intents=data.array("emitted_intents", IntentInstance.from_json),
             drawn_subjects=data.texts("drawn_subjects"),
@@ -377,15 +382,21 @@ class Committed:
 
 @dataclass(frozen=True)
 class WitnessBinding:
-    """A variable and the value it held where the refused rule failed."""
+    """A variable and the value it held where the refused rule failed. A
+    variable a loop over a list bound has the item's index, from 0."""
 
     var: str
     value: object
+    index: int | None = None
 
     @classmethod
     def from_json(cls, payload: object) -> WitnessBinding:
-        data = _strict("witness binding", payload, {"var", "value"})
-        return cls(var=data.text("var"), value=data.reported("value"))
+        data = _strict("witness binding", payload, {"var", "value"}, {"index"})
+        return cls(
+            var=data.text("var"),
+            value=data.reported("value"),
+            index=data.optional_integer("index", minimum=0),
+        )
 
 
 @dataclass(frozen=True)
@@ -514,6 +525,7 @@ class AtomicAct:
                 "transition_id",
                 "actor",
                 "asserted_claims",
+                "new_claims",
                 "retracted_claims",
                 "emitted_intents",
                 "drawn_subjects",
@@ -1024,7 +1036,7 @@ class GateRejection:
         _one_blame(data)
         return cls(
             gate=data.text("gate"),
-            statement_kind=data.member("statement_kind", {"require", "bind_one"}),
+            statement_kind=data.member("statement_kind", {"require", "bind_one", "emit"}),
             directly_missing_claims=data.array("directly_missing_claims", MissingClaim.from_json),
             rule=data.optional_text("rule"),
             witness=data.optional_array("witness", WitnessBinding.from_json, non_empty=True),
@@ -1216,6 +1228,7 @@ KERNEL_ERROR_KINDS = frozenset(
         "claim_kind_mismatch",
         "intent_kind_mismatch",
         "argument_kind_mismatch",
+        "argument_row_mismatch",
     }
 )
 
@@ -1391,7 +1404,7 @@ class RejectionRow:
             },
             {"invariant_version", "witness", "compared", "compared_branches"},
         )
-        kind = data.member("kind", {"invariant", "require", "bind"})
+        kind = data.member("kind", {"invariant", "require", "bind", "emit"})
         # Only an invariant refusal has a version, and it always has one. A
         # gate refusal carrying one is a serializer regression, not a row -
         # so it raises here rather than becoming a model nobody can trust.
@@ -1880,7 +1893,7 @@ class RefusalCause:
     def from_json(cls, payload: object) -> RefusalCause:
         data = _strict("refusal cause", payload, {"kind", "rule", "proposals_refused"})
         return cls(
-            kind=data.member("kind", {"require", "bind", "invariant"}),
+            kind=data.member("kind", {"require", "bind", "emit", "invariant"}),
             rule=data.text("rule"),
             proposals_refused=data.integer("proposals_refused", minimum=1),
         )
@@ -2350,7 +2363,7 @@ def _non_empty(data: _Fields, key: str, items: list[_T]) -> list[_T]:
 _REHEARSAL_CLASSES = frozenset(
     {"different_delta", "would_reject", "would_error", "unreplayable"}
 )
-_REHEARSAL_REFUSAL_KINDS = frozenset({"require", "bind", "invariant"})
+_REHEARSAL_REFUSAL_KINDS = frozenset({"require", "bind", "emit", "invariant"})
 _REHEARSAL_UNREPLAYABLE = frozenset({"no_such_act", "arity", "draws"})
 
 

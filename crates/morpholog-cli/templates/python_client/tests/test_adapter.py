@@ -682,7 +682,7 @@ class AdapterDiscrimination(unittest.TestCase):
         os.environ["STUB_STDOUT"] = (
             '{"row": 1, "status": "rejected", "reason": "closed"}\n'
             '{"row": 2, "status": "error", "code": "a_future_code", "error": "x"}\n'
-            '{"row": 3, "status": "committed", "asserted_claims": [], '
+            '{"row": 3, "status": "committed", "asserted_claims": [],"new_claims": 0, '
             '"retracted_claims": [], "emitted_intents": [], "drawn_subjects": []}\n'
         )
         self.addCleanup(os.environ.pop, "STUB_EXIT", None)
@@ -722,7 +722,8 @@ class AdapterDiscrimination(unittest.TestCase):
         row = {"transformation": "t", "actor": "a", "args_named": {}}
         committed = (
             '{{"row": 2, "status": "committed", "transition_id": {tid}, '
-            '"actor": {actor}, "asserted_claims": [{claim}], "retracted_claims": [], '
+            '"actor": {actor}, "asserted_claims": [{claim}], "new_claims": 1, '
+            '"retracted_claims": [], '
             '"emitted_intents": [], "drawn_subjects": []}}\n'
         )
         subject = '{"type": "subject", "value": "a"}'

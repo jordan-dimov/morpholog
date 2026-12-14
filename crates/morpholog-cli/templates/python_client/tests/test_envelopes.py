@@ -35,31 +35,34 @@ class RunOutcomes(unittest.TestCase):
         )
         self.assertEqual(outcome.emitted_intents[0].name, "AccountOpened")
 
-    def test_a_committed_receipt_lists_its_draws_or_is_refused(self):
+    def test_a_committed_receipt_carries_its_draws_and_its_count_or_is_refused(self):
         draws = [
             "01900000-0000-7000-8000-00000000000a",
             "01900000-0000-7000-8000-00000000000b",
         ]
         single = envelopes.parse_run_outcome(golden("committed.json"))
-        self.assertEqual(single.drawn_subjects, draws)
+        self.assertEqual((single.drawn_subjects, single.new_claims), (draws, 1))
         atomic = envelopes.parse_atomic_outcome(golden("transact_committed.json"))
         self.assertEqual([a.outcome.drawn_subjects for a in atomic.acts], [draws, []])
+        self.assertEqual([a.outcome.new_claims for a in atomic.acts], [1, 0])
         row = envelopes.BatchReceipt.from_json(golden("batch_committed_receipt.json"))
-        self.assertEqual(row.outcome.drawn_subjects, draws)
+        self.assertEqual((row.outcome.drawn_subjects, row.outcome.new_claims), (draws, 1))
 
-        # A binary without the field is drift, never an empty list.
-        without = golden("committed.json")
-        del without["drawn_subjects"]
-        with self.assertRaisesRegex(envelopes.EnvelopeError, "drawn_subjects"):
-            envelopes.parse_run_outcome(without)
-        without = golden("transact_committed.json")
-        del without["acts"][0]["drawn_subjects"]
-        with self.assertRaisesRegex(envelopes.EnvelopeError, "drawn_subjects"):
-            envelopes.parse_atomic_outcome(without)
-        without = golden("batch_committed_receipt.json")
-        del without["drawn_subjects"]
-        with self.assertRaisesRegex(envelopes.EnvelopeError, "drawn_subjects"):
-            envelopes.BatchReceipt.from_json(without)
+        # A binary without the field is drift, never an empty list or a zero.
+        for field in ("drawn_subjects", "new_claims"):
+            single = golden("committed.json")
+            del single[field]
+            atomic = golden("transact_committed.json")
+            del atomic["acts"][0][field]
+            row = golden("batch_committed_receipt.json")
+            del row[field]
+            for parse, without in (
+                (envelopes.parse_run_outcome, single),
+                (envelopes.parse_atomic_outcome, atomic),
+                (envelopes.BatchReceipt.from_json, row),
+            ):
+                with self.assertRaisesRegex(envelopes.EnvelopeError, field):
+                    parse(without)
 
     def test_to_json_prints_every_decoded_value_kind_exactly(self):
         outcome = envelopes.parse_run_outcome(golden("committed.json"))
@@ -100,7 +103,11 @@ class RunOutcomes(unittest.TestCase):
         )
         self.assertEqual(
             json.loads(envelopes.to_json(nested)),
-            {"var": "legs", "value": [{"amount": "0.10", "unit": "MW"}, ["2026-06-01", "-3.5"]]},
+            {
+                "var": "legs",
+                "value": [{"amount": "0.10", "unit": "MW"}, ["2026-06-01", "-3.5"]],
+                "index": None,
+            },
         )
 
     def test_a_refusal_carries_the_values_the_rule_was_reading(self):
@@ -110,6 +117,12 @@ class RunOutcomes(unittest.TestCase):
         self.assertEqual([w.var for w in outcome.witness], ["account", "exposure"])
         self.assertEqual(outcome.witness[0].value, "acct_1")
         self.assertEqual(outcome.witness[1].value, Decimal("105.50"))
+
+    def test_a_refusal_in_a_loop_carries_the_items_place(self):
+        [item] = envelopes.parse_run_outcome(golden("rejected_gate_in_a_loop.json")).witness
+        self.assertEqual((item.var, item.value, item.index), ("doc", "inv_4", 3))
+        plain = envelopes.parse_run_outcome(golden("rejected_with_witness.json"))
+        self.assertIsNone(plain.witness[0].index)
 
     def test_a_refusal_carries_the_two_values_its_comparison_compared(self):
         # The figures, not the formula: an embedder prints these and never

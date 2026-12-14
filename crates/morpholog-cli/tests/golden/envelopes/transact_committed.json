@@ -57,6 +57,7 @@
         "01900000-0000-7000-8000-00000000000b"
       ],
       "emitted_intents": [],
+      "new_claims": 1,
       "retracted_claims": [],
       "row": 1,
       "transition_id": "01900000-0000-7000-8000-000000000001"
@@ -79,6 +80,7 @@
           "name": "AccountOpened"
         }
       ],
+      "new_claims": 0,
       "retracted_claims": [
         {
           "args": [

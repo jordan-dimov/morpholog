@@ -170,6 +170,7 @@ fn committed_outcome() -> PgProposalOutcome {
         transition_id: sample_uuid(),
         actor: Subject::from("alex"),
         asserted_claims: vec![kitchen_sink_claim()],
+        new_claims: 1,
         retracted_claims: vec![ClaimInstance {
             predicate: "Flag".into(),
             args: vec![EvalValue::Subject(Subject::from("acct_1"))],
@@ -206,6 +207,7 @@ fn atomic_committed() -> PgAtomicOutcome {
             AtomicAct {
                 actor: actor.clone(),
                 asserted_claims,
+                new_claims: 1,
                 drawn_subjects: sample_draws(),
                 emitted_intents: Vec::new(),
                 retracted_claims: Vec::new(),
@@ -215,6 +217,7 @@ fn atomic_committed() -> PgAtomicOutcome {
             AtomicAct {
                 actor,
                 asserted_claims: Vec::new(),
+                new_claims: 0,
                 drawn_subjects: Vec::new(),
                 emitted_intents,
                 retracted_claims,
@@ -262,14 +265,14 @@ fn rejected_with_witness_outcome() -> PgProposalOutcome {
 /// The witness both rejection goldens share.
 fn witness_sample() -> Vec<WitnessBinding> {
     vec![
-        WitnessBinding {
-            var: "account".into(),
-            value: EvalValue::Subject(Subject::from("acct_1")),
-        },
-        WitnessBinding {
-            var: "exposure".into(),
-            value: EvalValue::Decimal(rust_decimal::Decimal::new(10550, 2)),
-        },
+        WitnessBinding::new(
+            "account".into(),
+            EvalValue::Subject(Subject::from("acct_1")),
+        ),
+        WitnessBinding::new(
+            "exposure".into(),
+            EvalValue::Decimal(rust_decimal::Decimal::new(10550, 2)),
+        ),
     ]
 }
 
@@ -421,6 +424,21 @@ fn run_outcomes_serialize_as_pinned() {
             refused_by: morpholog_postgres::RefusedBy::Gate,
         }),
     );
+    // A gate in a loop over a list: the item has its place in the list.
+    let mut item = WitnessBinding::new("doc".into(), EvalValue::Subject(Subject::from("inv_4")));
+    item.index = Some(3);
+    assert_golden(
+        "rejected_gate_in_a_loop.json",
+        &to_value(&PgProposalOutcome::Rejected {
+            reason: "require `on_file` failed: Invoice(doc) did not hold over pre-state"
+                .to_string(),
+            rule: Some("on_file".to_string()),
+            witness: vec![item],
+            compared: None,
+            compared_branches: Vec::new(),
+            refused_by: morpholog_postgres::RefusedBy::Gate,
+        }),
+    );
     // The values the failing comparison compared, beside the witness.
     assert_golden(
         "rejected_gate_with_compared.json",
@@ -441,10 +459,7 @@ fn run_outcomes_serialize_as_pinned() {
         &to_value(&PgProposalOutcome::Rejected {
             reason: "require failed: share >= 10 did not hold over pre-state".to_string(),
             rule: None,
-            witness: vec![WitnessBinding {
-                var: "share".into(),
-                value: share.clone(),
-            }],
+            witness: vec![WitnessBinding::new("share".into(), share.clone())],
             compared: Some(Compared {
                 op: ">=".to_string(),
                 left: share,
@@ -659,6 +674,13 @@ fn traced_run(
                 } => PgProposalOutcome::Committed {
                     transition_id: sample_uuid(),
                     actor: transition.actor.clone(),
+                    new_claims: morpholog_core::effective_delta(
+                        pre,
+                        &asserted_claims,
+                        &retracted_claims,
+                    )
+                    .asserted
+                    .len(),
                     asserted_claims,
                     retracted_claims,
                     emitted_intents,
@@ -670,9 +692,7 @@ fn traced_run(
                         RejectionReason::Invariant { .. } => {
                             morpholog_postgres::RefusedBy::Invariant
                         }
-                        RejectionReason::Require { .. } | RejectionReason::BindNone { .. } => {
-                            morpholog_postgres::RefusedBy::Gate
-                        }
+                        _ => morpholog_postgres::RefusedBy::Gate,
                     },
                     // Matched off the variant, the way the adapter does it.
                     rule: match &reason {
@@ -681,16 +701,13 @@ fn traced_run(
                         | RejectionReason::BindNone { name, .. } => {
                             name.as_ref().map(ToString::to_string)
                         }
+                        RejectionReason::RepeatedIntent { .. } => None,
                     },
                     witness: match &reason {
                         RejectionReason::Invariant { witness, .. } => witness.clone(),
                         _ => Vec::new(),
                     },
-                    compared: match &reason {
-                        RejectionReason::Invariant { compared, .. }
-                        | RejectionReason::Require { compared, .. }
-                        | RejectionReason::BindNone { compared, .. } => compared.clone(),
-                    },
+                    compared: reason.compared().0.cloned(),
                     compared_branches: Vec::new(),
                 },
             };
@@ -937,10 +954,7 @@ fn rejection_rows_serialize_as_pinned() {
         witness: Some(
             [("past", past), ("below", below), ("weight", weight)]
                 .into_iter()
-                .map(|(var, value)| WitnessBinding {
-                    var: var.into(),
-                    value,
-                })
+                .map(|(var, value)| WitnessBinding::new(var.into(), value))
                 .collect(),
         ),
         ..gate_with_branches
@@ -975,14 +989,8 @@ fn past_range_sample() -> [EvalValue; 3] {
 /// conjuncts before the failing one bound.
 fn gate_witness_sample() -> Vec<WitnessBinding> {
     vec![
-        WitnessBinding {
-            var: "doc".into(),
-            value: EvalValue::Subject(Subject::from("inv_1")),
-        },
-        WitnessBinding {
-            var: "limit".into(),
-            value: EvalValue::Decimal(Decimal::from(5000)),
-        },
+        WitnessBinding::new("doc".into(), EvalValue::Subject(Subject::from("inv_1"))),
+        WitnessBinding::new("limit".into(), EvalValue::Decimal(Decimal::from(5000))),
     ]
 }
 
@@ -3676,34 +3684,34 @@ fn a_gate_row_cannot_carry_an_invariant_version() {
     validate(&with_witness, def, defs, "rejection_row").expect("a gate row with a witness");
 }
 
-/// A committed receipt without `drawn_subjects` is refused: single,
-/// atomic, or a batch row. The goldens carry the key, so they alone would still validate
-/// against a schema that had stopped requiring it.
+/// A committed receipt without its draws or its count of new claims is
+/// refused: single, atomic, or a batch row. The goldens carry both keys,
+/// so they alone would still validate against a schema that had stopped
+/// requiring one.
 #[test]
-fn a_committed_receipt_without_its_draws_is_refused() {
+fn a_committed_receipt_without_a_required_field_is_refused() {
     let schema = result_schema();
     let defs = &schema["$defs"];
     let read = |name: &str| -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(golden_dir().join(name)).unwrap()).unwrap()
     };
-
-    let mut committed = read("committed.json");
-    validate(&committed, &defs["committed"], defs, "committed").expect("the golden validates");
-    committed.as_object_mut().unwrap().remove("drawn_subjects");
-    let err = validate(&committed, &defs["committed"], defs, "committed").unwrap_err();
-    assert!(err.contains("drawn_subjects"), "{err}");
-
-    let mut act = read("transact_committed.json")["acts"][0].clone();
-    validate(&act, &defs["atomic_act"], defs, "atomic_act").expect("the golden's act validates");
-    act.as_object_mut().unwrap().remove("drawn_subjects");
-    let err = validate(&act, &defs["atomic_act"], defs, "atomic_act").unwrap_err();
-    assert!(err.contains("drawn_subjects"), "{err}");
-
-    let mut row = read("batch_committed_receipt.json");
-    validate(&row, &defs["batch_receipt"], defs, "batch_receipt").expect("the golden validates");
-    row.as_object_mut().unwrap().remove("drawn_subjects");
-    let err = validate(&row, &defs["batch_receipt"], defs, "batch_receipt").unwrap_err();
-    assert!(err.contains("drawn_subjects"), "{err}");
+    let receipts = [
+        ("committed", read("committed.json")),
+        (
+            "atomic_act",
+            read("transact_committed.json")["acts"][0].clone(),
+        ),
+        ("batch_receipt", read("batch_committed_receipt.json")),
+    ];
+    for (def, golden) in receipts {
+        validate(&golden, &defs[def], defs, def).expect("the golden validates");
+        for field in ["drawn_subjects", "new_claims"] {
+            let mut without = golden.clone();
+            without.as_object_mut().unwrap().remove(field);
+            let err = validate(&without, &defs[def], defs, def).unwrap_err();
+            assert!(err.contains(field), "{def}: {err}");
+        }
+    }
 }
 
 /// Only `invalid_arguments` may name a parameter: the same receipt under

@@ -478,7 +478,11 @@ fn collect_stmt_locals(stmt: &Stmt, out: &mut Vec<(String, &'static str)>) {
             collection,
             body,
         } => {
-            out.push((binding.to_string(), "statement binding"));
+            out.extend(
+                binding
+                    .names()
+                    .map(|name| (name.to_string(), "statement binding")),
+            );
             let mut set = BTreeSet::new();
             binders_in_value(collection, &mut set);
             out.extend(set.into_iter().map(|n| (n, "quantifier binding")));

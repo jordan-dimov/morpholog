@@ -43,6 +43,14 @@ transformation reprice(instrument, qty):
     bind current: Price(instrument, px)
     let order = new Subject()
     admit Order(order, instrument, qty)
+transformation place_all(instruments, qty):
+    for instrument in instruments:
+        bind current: Price(instrument, px)
+        require priced: qty <= px
+transformation place_books(books, qty):
+    for book in books:
+        for instrument in book:
+            require priced: priced_within(instrument, qty)
 transformation place_approved(instrument, qty):
     require approved: Mandate(actor, instrument, max_qty) and Approved(instrument, max_qty)
     let order = new Subject()
@@ -288,11 +296,7 @@ fn the_missing_claim_is_resolved_under_the_context_the_witness_names() {
 use morpholog_core::Compared;
 
 fn compared_of(reason: &RejectionReason) -> Option<Compared> {
-    match reason {
-        RejectionReason::Require { compared, .. }
-        | RejectionReason::BindNone { compared, .. }
-        | RejectionReason::Invariant { compared, .. } => compared.clone(),
-    }
+    reason.compared().0.cloned()
 }
 
 /// A gate failing at a comparison carries the two values it compared,
@@ -418,23 +422,8 @@ fn shrink_outcome(state: &State, t: &Transition) -> Outcome {
 }
 
 fn branches_of(reason: &RejectionReason) -> (Option<Compared>, Vec<Compared>) {
-    match reason {
-        RejectionReason::Require {
-            compared,
-            compared_branches,
-            ..
-        }
-        | RejectionReason::BindNone {
-            compared,
-            compared_branches,
-            ..
-        }
-        | RejectionReason::Invariant {
-            compared,
-            compared_branches,
-            ..
-        } => (compared.clone(), compared_branches.clone()),
-    }
+    let (compared, branches) = reason.compared();
+    (compared.cloned(), branches.to_vec())
 }
 
 fn cmp(op: &str, left: i64, right: i64) -> Compared {
@@ -754,4 +743,146 @@ fn quantities_timestamps_and_inequalities_carry_their_own_values() {
             right: subj("alice"),
         })
     );
+}
+
+/// An inner loop may take the outer loop's name. The refusal is about the
+/// inner item, so that is the value and the place it gives.
+#[test]
+fn a_name_an_inner_loop_gives_again_keeps_the_item_that_failed() {
+    let program = parse_program(
+        "program shadowed\n\
+         predicate Known(x: Subject)\n\
+         transformation lists(xs, ys):\n    \
+             for x in xs:\n        for x in ys:\n            require known: Known(x)\n\
+         transformation rows(xs: Collection(x: Subject, n: Decimal), ys):\n    \
+             for (x, n) in xs:\n        for x in ys:\n            \
+             require known: Known(x) and n > 0\n",
+    )
+    .expect("parses");
+    program.validate().expect("validates");
+    let state = State::from_claims(vec![claim_instance("Known", &[subj("good")])]);
+    let inner = EvalValue::Collection(vec![subj("good"), subj("bad")]);
+    let outer = |item| EvalValue::Collection(vec![item]);
+    let row = EvalValue::Collection(vec![subj("outer"), dec(1)]);
+    for (act, item) in [("lists", subj("outer")), ("rows", row)] {
+        let proposed = transition(act, vec![outer(item), inner.clone()]);
+        let outcome = propose(&program, &proposed, &state, &mut subjects([])).unwrap();
+        let Outcome::Rejected { reason } = outcome else {
+            panic!("{act}: `bad` is not known");
+        };
+        let x = reason.witness().iter().find(|w| w.var == "x").unwrap();
+        assert_eq!((&x.value, x.index), (&subj("bad"), Some(1)), "{act}");
+    }
+}
+
+/// The item is what a reader needs. The whole list is in the proposal's
+/// arguments, and a long one would bury it.
+#[test]
+fn a_gate_in_a_loop_names_the_item_and_its_place_and_not_the_list() {
+    let priced = |instrument: &str| claim_instance("Price", &[subj(instrument), dec(50)]);
+    let list = |items: &[&str]| EvalValue::Collection(items.iter().map(|i| subj(i)).collect());
+    let indexes = |reason: &RejectionReason| -> Vec<(String, Option<usize>)> {
+        let (RejectionReason::Require { witness, .. } | RejectionReason::BindNone { witness, .. }) =
+            reason
+        else {
+            panic!("{reason:?}");
+        };
+        witness
+            .iter()
+            .map(|w| (w.var.to_string(), w.index))
+            .collect()
+    };
+    let state = State::from_claims(vec![priced("q1"), priced("q2")]);
+
+    let missing = transition("place_all", vec![list(&["q1", "q2", "q3"]), dec(40)]);
+    let reason = refusal(&state, &missing);
+    assert!(matches!(reason, RejectionReason::BindNone { .. }));
+    assert_eq!(
+        indexes(&reason),
+        [("instrument".to_owned(), Some(2)), ("qty".to_owned(), None)]
+    );
+
+    let dear = transition("place_all", vec![list(&["q1"]), dec(60)]);
+    assert_eq!(
+        indexes(&refusal(&state, &dear)),
+        [
+            ("instrument".to_owned(), Some(0)),
+            ("px".to_owned(), None),
+            ("qty".to_owned(), None)
+        ]
+    );
+
+    // A list of lists: each loop's item keeps its own place, though the
+    // outer one is the list the inner loop ranges over.
+    let books = EvalValue::Collection(vec![list(&["q1"]), list(&["q2", "q3"])]);
+    let nested = transition("place_books", vec![books, dec(40)]);
+    let reason = refusal(&state, &nested);
+    assert_eq!(
+        indexes(&reason),
+        [
+            ("book".to_owned(), Some(1)),
+            ("instrument".to_owned(), Some(1)),
+            ("qty".to_owned(), None)
+        ]
+    );
+    let TracedProposal::Completed { outcome, .. } =
+        propose_with_trace(&desk(), &nested, &state, &mut subjects(["o1"]))
+    else {
+        panic!("kernel error");
+    };
+    let Outcome::Rejected { reason: traced } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(traced, reason, "a traced run says the same");
+}
+
+/// One act sends a notification once. A body that asks twice is refused
+/// at the second, in a loop as outside one, and in a dry run too. The
+/// same claim twice is not refused: a claim is held or it is not.
+#[test]
+fn an_intent_repeated_in_one_act_is_refused_at_the_second() {
+    const NOTIFY: &str = r"
+program notify
+predicate Seen(doc: Subject)
+intent Told(doc: Subject)
+transformation tell_all(docs):
+    for doc in docs:
+        admit Seen(doc)
+        emit Told(doc)
+";
+    let p = parse_program(NOTIFY).expect("parses");
+    p.validate().expect("validates");
+    let tell = |docs: &[&str]| {
+        let docs = docs.iter().map(|d| subj(d)).collect();
+        transition("tell_all", vec![EvalValue::Collection(docs)])
+    };
+    let decide = |t: &Transition| propose(&p, t, &State::default(), &mut subjects([])).unwrap();
+
+    let Outcome::Accepted {
+        emitted_intents, ..
+    } = decide(&tell(&["a", "b", "c"]))
+    else {
+        panic!("three documents, told once each");
+    };
+    assert_eq!(emitted_intents.len(), 3);
+
+    let twice = tell(&["a", "b", "c", "b"]);
+    let Outcome::Rejected { reason } = decide(&twice) else {
+        panic!("b is told twice");
+    };
+    assert_eq!(
+        reason.to_string(),
+        "emit failed: Told(doc) repeats an intent this act already emits"
+    );
+    let mut doc = WitnessBinding::new("doc".into(), subj("b"));
+    doc.index = Some(3);
+    assert_eq!(reason.witness(), [doc]);
+
+    let dry = explain(&p, &twice, &State::default(), &mut subjects([]));
+    let Verdict::Rejected(Rejection::Gate(gate)) = &dry.verdict else {
+        panic!("{dry:?}");
+    };
+    assert_eq!(gate.gate, "Told(doc)");
+    assert_eq!(gate.statement_kind, morpholog_core::GateKind::Emit);
+    assert_eq!(gate.witness, reason.witness());
 }

@@ -32,8 +32,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::definitions::DefinitionTable;
 use crate::ir::{
-    Claim, Definition, DefinitionName, PredicateName, Prop, RuleName, Stmt, Term, Transformation,
-    Value, ValueExpr, Var,
+    Claim, Definition, DefinitionName, LoopBinding, PredicateName, Prop, RuleName, Stmt, Term,
+    Transformation, Value, ValueExpr, Var,
 };
 use crate::propose::Transition;
 use crate::state::EvalValue;
@@ -53,8 +53,12 @@ pub enum KnownTerm {
         position: usize,
         of: Vec<(usize, KnownTerm)>,
     },
-    /// One of the elements of the collection this parameter carries.
-    Element(Var),
+    /// One of the elements of the collection `parameter` carries, or with
+    /// a `place`, the value there in one of its rows.
+    Element {
+        parameter: Var,
+        place: Option<usize>,
+    },
     /// The seed's value, or a value reached from it by following `link`
     /// any number of times: what a condition that walks a tree up from a
     /// known part can ask about.
@@ -230,13 +234,21 @@ fn resolve_term(
             position: *position,
             of: resolve_coordinates(of, transformation, transition)?,
         },
-        KnownTerm::Element(p) => {
-            let index = transformation.parameters.iter().position(|q| q == p)?;
+        KnownTerm::Element { parameter, place } => {
+            let index = transformation
+                .parameters
+                .iter()
+                .position(|q| q == parameter)?;
             let EvalValue::Collection(items) = transition.args.get(index)? else {
                 return None;
             };
             let mut distinct: Vec<EvalValue> = Vec::with_capacity(items.len());
             for item in items {
+                let item = match (place, item) {
+                    (None, item) => item,
+                    (Some(place), EvalValue::Collection(row)) => row.get(*place)?,
+                    (Some(_), _) => return None,
+                };
                 if !distinct.contains(item) {
                     distinct.push(item.clone());
                 }
@@ -375,11 +387,11 @@ impl ReadPlan {
 /// loop's own variable counts; [`let_names`] leaves it out.
 fn rebound_names(stmt: &Stmt, out: &mut BTreeSet<Var>) {
     crate::fold::walk_stmt(stmt, &mut |node| {
-        if let crate::fold::Node::Stmt(
-            Stmt::Let { name, .. } | Stmt::LetNewSubject { name } | Stmt::For { binding: name, .. },
-        ) = node
+        if let crate::fold::Node::Stmt(Stmt::Let { name, .. } | Stmt::LetNewSubject { name }) = node
         {
             out.insert(name.clone());
+        } else if let crate::fold::Node::Stmt(Stmt::For { binding, .. }) = node {
+            out.extend(binding.names().cloned());
         }
     });
 }
@@ -467,9 +479,20 @@ impl Walker<'_> {
             } => {
                 self.value(collection, known, seen);
                 let mut known = known.clone();
-                known.remove(binding);
+                for name in binding.names() {
+                    known.remove(name);
+                }
                 if let ValueExpr::Term(Term::Var(source)) = collection {
-                    self.element(binding, source, &mut known);
+                    match binding {
+                        LoopBinding::Item(name) => self.element(name, source, None, &mut known),
+                        LoopBinding::Row(places) => {
+                            for (place, name) in places.iter().enumerate() {
+                                if let Some(name) = name {
+                                    self.element(name, source, Some(place), &mut known);
+                                }
+                            }
+                        }
+                    }
                 }
                 for inner in body {
                     self.stmt(inner, &known, seen);
@@ -493,15 +516,21 @@ impl Walker<'_> {
         }
     }
 
-    /// `binding` ranges over the elements of `source`: known as one of
-    /// them when `source` is a parameter known as itself and nothing
+    /// `binding` ranges over the elements of `source`, or over one place
+    /// of its rows: known as one of them when `source` is a parameter known as itself and nothing
     /// else binds the name.
-    fn element(&self, binding: &Var, source: &Var, known: &mut Env) {
+    fn element(&self, binding: &Var, source: &Var, place: Option<usize>, known: &mut Env) {
         if known.contains_key(binding) || self.let_bound.contains(binding) {
             return;
         }
         if matches!(known.get(source), Some(KnownTerm::Parameter(p)) if p == source) {
-            known.insert(binding.clone(), KnownTerm::Element(source.clone()));
+            known.insert(
+                binding.clone(),
+                KnownTerm::Element {
+                    parameter: source.clone(),
+                    place,
+                },
+            );
         }
     }
 
@@ -541,7 +570,7 @@ impl Walker<'_> {
         let mut env = known.clone();
         for conjunct in &conjuncts[..backward_limit] {
             if let Prop::In(Term::Var(x), ValueExpr::Term(Term::Var(source))) = conjunct {
-                self.element(x, source, &mut env);
+                self.element(x, source, None, &mut env);
             }
         }
         let mut envs = Vec::with_capacity(conjuncts.len());
@@ -814,7 +843,7 @@ impl Walker<'_> {
                 if let Prop::In(Term::Var(x), ValueExpr::Term(Term::Var(collection))) = &**source
                     && x == binding
                 {
-                    self.element(binding, collection, &mut inner);
+                    self.element(binding, collection, None, &mut inner);
                 }
                 self.prop(body, &inner, seen);
             }
@@ -925,7 +954,7 @@ fn subqueries(term: &KnownTerm) -> usize {
         KnownTerm::Literal(_)
         | KnownTerm::Actor
         | KnownTerm::Parameter(_)
-        | KnownTerm::Element(_) => 0,
+        | KnownTerm::Element { .. } => 0,
     }
 }
 
@@ -941,7 +970,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{let_names, rebound_names};
-    use crate::ir::{Stmt, ValueExpr, Var};
+    use crate::ir::{LoopBinding, Stmt, ValueExpr, Var};
     use crate::ir_builder::{claim, for_each, let_, let_new_subject, var};
 
     /// Both walks find a `let` and a `new Subject()` at any depth, under
@@ -951,7 +980,7 @@ mod tests {
     #[test]
     fn a_for_loops_variable_is_rebound_but_not_let_bound() {
         let body = vec![Stmt::For {
-            binding: Var::from("x"),
+            binding: LoopBinding::Item(Var::from("x")),
             collection: ValueExpr::Term(var("items")),
             body: vec![
                 let_("a", ValueExpr::Term(var("x"))),

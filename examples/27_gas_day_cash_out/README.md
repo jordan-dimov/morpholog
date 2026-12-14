@@ -40,7 +40,7 @@ The rules are the Uniform Network Code: TPD Sections C and F v6.27 (14 September
 | Rules | |
 | --- | --- |
 | `stale(v)` | A determination's named inputs differ from the evidence now held, directly or through any day it leaned on. |
-| `received_by_the_network`, `in_time` | A nomination's receipt comes from the network's own system, and is before the published 13:00 deadline on the day before. |
+| `received_by_the_network`, `in_time` | A nomination's receipt comes from the network's own system, and is no later than the published 13:00 deadline on the day before. |
 | `first_or_stale` | A new determination or statement replaces the current one only when that one is stale. |
 | `previous_in_force`, `after_the_previous` | A renomination names the nomination it revises, which must still be the one in force, and must have been received before it. |
 | `corresponding`, `in_time` | Two trade nominations pair only on the same day, on opposite sides, each naming the other's shipper, the second by 06:00 on the day when the first came before it, otherwise within the hour. |

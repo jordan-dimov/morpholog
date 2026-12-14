@@ -755,21 +755,26 @@ mod tests {
     }
 
     fn before() -> Definition {
+        before_by(CompareOp::Lt, CompareOp::Gt, CompareOp::Lt)
+    }
+
+    /// The guarded form with any comparison in each of its branches.
+    fn before_by(buy: CompareOp, sell: CompareOp, tie: CompareOp) -> Definition {
         definition(
             "before",
             params(&["side", "p", "s", "p2", "s2"]),
             or(vec![
                 and(vec![
                     eq(term(var("side")), term(subj("buy"))),
-                    cmp(CompareOp::Lt, "p", "p2"),
+                    cmp(buy, "p", "p2"),
                 ]),
                 and(vec![
                     eq(term(var("side")), term(subj("sell"))),
-                    cmp(CompareOp::Gt, "p", "p2"),
+                    cmp(sell, "p", "p2"),
                 ]),
                 and(vec![
                     eq(term(var("p")), term(var("p2"))),
-                    cmp(CompareOp::Lt, "s", "s2"),
+                    cmp(tie, "s", "s2"),
                 ]),
             ]),
         )
@@ -967,6 +972,47 @@ mod tests {
             (1, 0),
             "built once, answered by the direct path"
         );
+    }
+
+    /// Whatever the three comparisons are, the answer is the direct
+    /// path's: an order the sorted group does not hold is left to it.
+    #[test]
+    fn every_comparison_in_the_guarded_form_answers_as_the_direct_path() {
+        use CompareOp::{Ge, Gt, Le, Lt};
+        let state = book();
+        let figure = sum(
+            var("q2"),
+            and(vec![
+                claim("Rest", vec![var("r2"), var("p2"), var("s2"), var("q2")]),
+                defined(
+                    "before",
+                    vec![var("g"), var("p2"), var("s2"), var("p"), var("s")],
+                ),
+            ]),
+        );
+        let mut recognised = 0;
+        for buy in [Lt, Le, Gt, Ge] {
+            for sell in [Lt, Le, Gt, Ge] {
+                for tie in [Lt, Le, Gt, Ge] {
+                    let definitions = [before_by(buy, sell, tie)];
+                    let memo = Memo::default();
+                    for (g, p, s) in ["buy", "sell"].into_iter().flat_map(|g| {
+                        ["99.5", "100", "101"]
+                            .into_iter()
+                            .flat_map(move |p| ["1", "2", "4", "9"].map(|s| (g, p, s)))
+                    }) {
+                        let b = bind(&[("g", subject(g)), ("p", decimal(p)), ("s", decimal(s))]);
+                        assert_eq!(
+                            answer(&figure, &state, &definitions, &b, Some(&memo)),
+                            answer(&figure, &state, &definitions, &b, None),
+                            "buy {buy:?}, sell {sell:?}, tie {tie:?}: g={g} p={p} s={s}"
+                        );
+                    }
+                    recognised += usize::from(memo.prefix_work() != (0, 0));
+                }
+            }
+        }
+        assert!(recognised > 0, "the sorted group answered some of them");
     }
 
     /// A condition of the guarded form with a sixth parameter, or a

@@ -99,6 +99,7 @@ committed = json.dumps(
     {
         "actor": {"type": "subject", "value": "café"},
         "asserted_claims": [],
+        "new_claims": 0,
         "emitted_intents": [],
         "drawn_subjects": [],
         "retracted_claims": [],
@@ -144,6 +145,7 @@ for request in sys.stdin:
                 {
                     "actor": {"type": "unknown-new-tag", "value": "a"},
                     "asserted_claims": [],
+                    "new_claims": 0,
                     "emitted_intents": [],
                     "drawn_subjects": [],
                     "retracted_claims": [],
@@ -182,6 +184,7 @@ for request in sys.stdin:
                 {
                     "actor": {"type": "subject", "value": "a"},
                     "asserted_claims": [],
+                    "new_claims": 0,
                     "emitted_intents": [],
                     "drawn_subjects": [],
                     "retracted_claims": [],

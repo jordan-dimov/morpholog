@@ -21,8 +21,9 @@ use crate::eval::{
 use crate::format;
 use crate::impact::Impact;
 use crate::ir::{
-    ArgDecl, Claim, Definition, Intent, IntentName, Invariant, InvariantName, PredicateName, Prop,
-    RuleName, Stmt, Subject, Term, Transformation, TransformationName, Var,
+    ArgDecl, Claim, DeclaredKind, Definition, Intent, IntentName, Invariant, InvariantName,
+    LoopBinding, PredicateName, Prop, RuleName, Stmt, Subject, Term, Transformation,
+    TransformationName, ValueExpr, Var,
 };
 use crate::state::{
     Bindings, Bound, Candidate, ClaimInstance, EvalValue, IntentInstance, State, StateRef,
@@ -76,7 +77,22 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WitnessBinding {
     pub var: Var,
+    /// For a variable bound by a loop over a list, the item's place in
+    /// it, counted from 0 as JSON does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
     pub value: EvalValue,
+}
+
+impl WitnessBinding {
+    #[must_use]
+    pub fn new(var: Var, value: EvalValue) -> Self {
+        Self {
+            var,
+            index: None,
+            value,
+        }
+    }
 }
 
 /// The two values a refused rule compared, where the diagnosis blames a
@@ -222,6 +238,14 @@ pub enum RejectionReason {
         /// As for `Invariant`; a `bind` is a claim pattern, so never.
         compared_branches: Vec<Compared>,
     },
+    /// An `emit` gave the same intent, name and arguments, as one before
+    /// it in the same act. One act sends a notification once, so a body
+    /// that asks for it twice is refused. `witness` holds the bindings at
+    /// the second.
+    RepeatedIntent {
+        rendered: String,
+        witness: Vec<WitnessBinding>,
+    },
 }
 
 impl std::fmt::Display for RejectionReason {
@@ -241,8 +265,138 @@ impl std::fmt::Display for RejectionReason {
                 Some(n) => write!(f, "bind `{n}` failed: {rendered} matched no candidates"),
                 None => write!(f, "bind_one failed: {rendered} matched no candidates"),
             },
+            RejectionReason::RepeatedIntent { rendered, .. } => write!(
+                f,
+                "emit failed: {rendered} repeats an intent this act already emits"
+            ),
         }
     }
+}
+
+impl RejectionReason {
+    /// The bindings the refusal was judged under, possibly none.
+    #[must_use]
+    pub fn witness(&self) -> &[WitnessBinding] {
+        match self {
+            Self::Invariant { witness, .. }
+            | Self::Require { witness, .. }
+            | Self::BindNone { witness, .. }
+            | Self::RepeatedIntent { witness, .. } => witness,
+        }
+    }
+
+    /// The comparison the refusal blames, or each branch of a failed `or`.
+    #[must_use]
+    pub fn compared(&self) -> (Option<&Compared>, &[Compared]) {
+        match self {
+            Self::Invariant {
+                compared,
+                compared_branches,
+                ..
+            }
+            | Self::Require {
+                compared,
+                compared_branches,
+                ..
+            }
+            | Self::BindNone {
+                compared,
+                compared_branches,
+                ..
+            } => (compared.as_ref(), compared_branches),
+            Self::RepeatedIntent { .. } => (None, &[]),
+        }
+    }
+
+    /// A refusal from inside a loop over a list says which item it was
+    /// at, and leaves the list out: the proposal's arguments hold it. An
+    /// inner loop over the item takes it for a list, so it is put back. A
+    /// name an inner loop gave again keeps the inner item: that one failed.
+    fn at_item(&mut self, item: &LoopBinding, bindings: &Bindings, list: &ValueExpr, index: usize) {
+        let (Self::Require { witness, .. }
+        | Self::BindNone { witness, .. }
+        | Self::RepeatedIntent { witness, .. }) = self
+        else {
+            return;
+        };
+        witness.retain(|bound| {
+            bound.index.is_some()
+                || (!item.names().any(|name| *name == bound.var)
+                    && !matches!(list, ValueExpr::Term(Term::Var(v)) if *v == bound.var))
+        });
+        for name in item.names() {
+            if witness.iter().any(|bound| bound.var == *name) {
+                continue;
+            }
+            if let Some(value) = bindings.get(name) {
+                witness.push(WitnessBinding {
+                    index: Some(index),
+                    ..WitnessBinding::new(name.clone(), EvalValue::clone(value))
+                });
+            }
+        }
+        witness.sort_by(|a, b| a.var.cmp(&b.var));
+    }
+}
+
+/// Bind what a loop names at `item`. A row's shape was held to its
+/// declaration before the body ran; a list that is not one is refused.
+fn bind_item(
+    binding: &LoopBinding,
+    item: EvalValue,
+    bindings: &mut Bindings,
+) -> Result<(), EvalError> {
+    match (binding, item) {
+        (LoopBinding::Item(name), item) => {
+            bindings.insert(name.clone(), Bound::from(item));
+        }
+        (LoopBinding::Row(places), EvalValue::Collection(values))
+            if values.len() == places.len() =>
+        {
+            for (place, value) in places.iter().zip(values) {
+                if let Some(name) = place {
+                    bindings.insert(name.clone(), Bound::from(value));
+                }
+            }
+        }
+        (LoopBinding::Row(places), _) => {
+            return Err(EvalError::TypeMismatch(format!(
+                "`for {binding}` expects a row of {} value(s)",
+                places.len()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `value` is a row of `fields`: a list with one value per
+/// field, in order, each of its field's kind.
+fn holds_row(fields: &[ArgDecl], value: &EvalValue) -> Result<(), String> {
+    let EvalValue::Collection(values) = value else {
+        return Err(format!(
+            "it is {}, not a list of a row's values",
+            value.kind()
+        ));
+    };
+    if values.len() != fields.len() {
+        let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+        return Err(format!(
+            "it has {} value(s), and a row has {}: {}",
+            values.len(),
+            fields.len(),
+            names.join(", ")
+        ));
+    }
+    for (field, value) in fields.iter().zip(values) {
+        let found = value.kind();
+        if !field.kind.holds(&found) {
+            return Err(format!(
+                "`{}` is declared {}, but the value passed there is {found}",
+                field.name, field.kind
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The failing part of a refused gate, rendered, the bindings it failed
@@ -351,8 +505,10 @@ pub enum TraceEntry {
     Emit {
         intent: IntentInstance,
     },
+    /// `binding` is what the loop names, as the surface writes it: `x`,
+    /// or `(day, cost)` over rows.
     For {
-        binding: Var,
+        binding: String,
         iterations: Vec<ForIterationTrace>,
     },
     /// One iteration per claim the pattern matched, each with the claim
@@ -733,13 +889,25 @@ pub(crate) fn stage_delta_inner(
     {
         if let Some(Some(declared)) = transformation.declared_kinds.get(i) {
             let found = val.kind();
-            if !declared.holds(&found) {
+            if !declared.kind().holds(&found) {
                 return Err(EvalError::ArgumentKindMismatch {
                     transformation: transformation.name.to_string(),
                     parameter: name.to_string(),
-                    declared: declared.clone(),
+                    declared: declared.kind().clone(),
                     found,
                 });
+            }
+            if let (DeclaredKind::Rows(fields), EvalValue::Collection(rows)) = (declared, val) {
+                for (row, value) in rows.iter().enumerate() {
+                    if let Err(problem) = holds_row(fields, value) {
+                        return Err(EvalError::ArgumentRowMismatch {
+                            transformation: transformation.name.to_string(),
+                            parameter: name.to_string(),
+                            row,
+                            problem,
+                        });
+                    }
+                }
             }
         }
     }
@@ -1069,10 +1237,7 @@ pub(crate) fn execute_stmt(
                     if trace.is_on() {
                         let mut sorted: Vec<WitnessBinding> = new_bindings
                             .iter()
-                            .map(|(k, v)| WitnessBinding {
-                                var: k.clone(),
-                                value: EvalValue::clone(v),
-                            })
+                            .map(|(k, v)| WitnessBinding::new(k.clone(), EvalValue::clone(v)))
                             .collect();
                         sorted.sort_by(|a, b| a.var.cmp(&b.var));
                         trace.push(TraceEntry::BindOne {
@@ -1168,11 +1333,11 @@ pub(crate) fn execute_stmt(
             let outer = bindings.clone();
             if trace.is_on() {
                 let mut iterations: Vec<ForIterationTrace> = vec![];
-                for item in items {
+                for (index, item) in items.into_iter().enumerate() {
                     crate::state::tally::binding_copy(outer.len());
                     bindings.clone_from(&outer);
                     let item_for_trace = item.clone();
-                    bindings.insert(binding.clone(), Bound::from(item));
+                    bind_item(binding, item, bindings)?;
                     let mut iter_entries: Vec<TraceEntry> = vec![];
                     // The block ends iter_sink's borrow before
                     // iter_entries moves.
@@ -1207,7 +1372,7 @@ pub(crate) fn execute_stmt(
                                 trace: iter_entries,
                             });
                             trace.push(TraceEntry::For {
-                                binding: binding.clone(),
+                                binding: binding.to_string(),
                                 iterations,
                             });
                             *bindings = outer;
@@ -1218,9 +1383,10 @@ pub(crate) fn execute_stmt(
                                 item: item_for_trace,
                                 trace: iter_entries,
                             });
-                            if let Some(r) = maybe_rejected {
+                            if let Some(mut r) = maybe_rejected {
+                                r.at_item(binding, bindings, collection, index);
                                 trace.push(TraceEntry::For {
-                                    binding: binding.clone(),
+                                    binding: binding.to_string(),
                                     iterations,
                                 });
                                 *bindings = outer;
@@ -1231,16 +1397,16 @@ pub(crate) fn execute_stmt(
                 }
                 *bindings = outer;
                 trace.push(TraceEntry::For {
-                    binding: binding.clone(),
+                    binding: binding.to_string(),
                     iterations,
                 });
                 Ok(StmtOutcome::Continue)
             } else {
                 let mut off = TraceSink::Off;
-                for item in items {
+                for (index, item) in items.into_iter().enumerate() {
                     crate::state::tally::binding_copy(outer.len());
                     bindings.clone_from(&outer);
-                    bindings.insert(binding.clone(), Bound::from(item));
+                    bind_item(binding, item, bindings)?;
                     for inner in body {
                         match execute_stmt(
                             vocabulary,
@@ -1257,7 +1423,8 @@ pub(crate) fn execute_stmt(
                             subjects,
                         )? {
                             StmtOutcome::Continue => {}
-                            StmtOutcome::Rejected(r) => {
+                            StmtOutcome::Rejected(mut r) => {
+                                r.at_item(binding, bindings, collection, index);
                                 *bindings = outer;
                                 return Ok(StmtOutcome::Rejected(r));
                             }
@@ -1374,6 +1541,14 @@ pub(crate) fn execute_stmt(
                 trace.push(TraceEntry::Emit {
                     intent: instance.clone(),
                 });
+            }
+            if emitted.contains(&instance) {
+                return Ok(StmtOutcome::Rejected(Box::new(
+                    RejectionReason::RepeatedIntent {
+                        rendered: format::format_intent(intent),
+                        witness: sorted_witness(bindings.clone()),
+                    },
+                )));
             }
             emitted.push(instance);
             Ok(StmtOutcome::Continue)

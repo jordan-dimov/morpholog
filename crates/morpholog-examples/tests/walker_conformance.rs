@@ -193,6 +193,27 @@ transformation release_all(batches, items):
             retract Held(item)
 ";
 
+/// Loops over a parameter that declares its rows, by place with a gap and
+/// by name, one inside the other: every walker must bind each place's
+/// name, and the round-trip must keep the declaration.
+const FOR_OVER_ROWS: &str = "\
+program for_over_rows
+predicate Cost(day: Date, item: Subject, amount: Decimal[GBP])
+predicate Known(item: Subject)
+define is_known(i):
+    Known(i)
+transformation know(item):
+    admit Known(item)
+transformation record(costs: Collection(day: Date, item: Subject, amount: Decimal[GBP]), limit):
+    for (_, i, _) in costs:
+        require known: is_known(i)
+        for (amount: a, item: i, ..) in costs:
+            require within: a <= limit
+    for (d, i, a) in costs:
+        retract Cost(d, i, _)
+        admit Cost(d, i, a)
+";
+
 /// An `if` whose condition calls a definition, with a gate, a mint, a
 /// nested loop and a retraction inside its branches: every walker must
 /// descend into both branches and the condition.
@@ -602,6 +623,7 @@ fn corpus() -> Vec<(&'static str, &'static str)> {
         ("for_with_defined_require", FOR_WITH_DEFINED_REQUIRE),
         ("retract_in_nested_for", RETRACT_IN_NESTED_FOR),
         ("if_across_branches", IF_ACROSS_BRANCHES),
+        ("for_over_rows", FOR_OVER_ROWS),
         ("for_over_a_pattern", FOR_OVER_A_PATTERN),
         ("figure_across_positions", FIGURE_ACROSS_POSITIONS),
         ("recursive_definition", RECURSIVE_DEFINITION),

@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 
 use anyhow::Context;
 use morpholog_core::{
-    ArgDecl, ParamKind, PredicateArgKind, Program, ValidatedProgram, Var,
+    ArgDecl, ParamKind, PredicateArgKind, Program, Transformation, ValidatedProgram, Var,
     transformation_param_kinds,
 };
 
@@ -230,6 +230,13 @@ fn sweep(program: &Program, validated: &ValidatedProgram<'_>) -> anyhow::Result<
                          generated client cannot type (it must be a single supported scalar)"
                     )),
                 },
+                ParamKind::Rows(fields) => {
+                    sweep_decl(
+                        &format!("{owner}, rows of `{param}`"),
+                        fields,
+                        &mut refusals,
+                    );
+                }
             }
         }
     }
@@ -255,6 +262,20 @@ fn sweep(program: &Program, validated: &ValidatedProgram<'_>) -> anyhow::Result<
         "transformation",
         "Request",
         program.transformations.iter().map(|t| t.name.as_str()),
+        &mut refusals,
+    );
+    let mut row_classes = Vec::new();
+    for transformation in &program.transformations {
+        for (param, kind) in param_kinds(validated, &transformation.name)? {
+            if matches!(kind, ParamKind::Rows(_)) {
+                row_classes.push(format!("{}_{param}", transformation.name));
+            }
+        }
+    }
+    sweep_class_collisions(
+        "rows parameter",
+        "Item",
+        row_classes.iter().map(String::as_str),
         &mut refusals,
     );
     sweep_class_collisions(
@@ -365,6 +386,47 @@ fn module_header(out: &mut String, what: &str, program: &Program) {
     );
 }
 
+/// The class one row of a declared rows parameter becomes.
+fn row_class(transformation: &Transformation, param: &Var) -> String {
+    camel(&format!("{}_{param}_item", transformation.name))
+}
+
+fn render_row(out: &mut String, transformation: &Transformation, param: &Var, fields: &[ArgDecl]) {
+    let _ = write!(
+        out,
+        "\n\n@dataclass(frozen=True)\nclass {}:\n    \"\"\"One row of `{param}`, for `{}`.\"\"\"\n\n",
+        row_class(transformation, param),
+        transformation.name
+    );
+    for field in fields {
+        let (annotation, _, qualifier) = kind_map(&field.kind);
+        let _ = writeln!(out, "    {}: {annotation}", field.name);
+        if let Some(qualifier) = qualifier {
+            let _ = writeln!(out, "    # {qualifier}");
+        }
+    }
+    let encodes: Vec<String> = fields.iter().map(|field| encode(&field.name)).collect();
+    render_to_args_named(out, &encodes);
+}
+
+/// One scalar field's line in `to_args_named`.
+fn encode(name: &str) -> String {
+    call(
+        12,
+        &format!("\"{name}\": values.encode_named"),
+        &[format!("self.{name}")],
+        ",",
+    )
+}
+
+fn render_to_args_named(out: &mut String, encodes: &[String]) {
+    let _ = write!(
+        out,
+        "\n    def to_args_named(self) -> dict[str, object]:\n        return {{\n{}\n        }}\n",
+        encodes.join("\n")
+    );
+}
+
 fn render_models(program: &Program, validated: &ValidatedProgram<'_>) -> anyhow::Result<String> {
     let mut out = String::new();
 
@@ -373,6 +435,11 @@ fn render_models(program: &Program, validated: &ValidatedProgram<'_>) -> anyhow:
     // itself for --args-named.
     for transformation in &program.transformations {
         let kinds = param_kinds(validated, &transformation.name)?;
+        for (param, kind) in &kinds {
+            if let ParamKind::Rows(fields) = kind {
+                render_row(&mut out, transformation, param, fields);
+            }
+        }
         let class = format!("{}Request", camel(transformation.name.as_str()));
         let _ = write!(
             out,
@@ -386,16 +453,7 @@ fn render_models(program: &Program, validated: &ValidatedProgram<'_>) -> anyhow:
             let (annotation, qualifier, encode) = match kind {
                 ParamKind::Concrete(concrete) => {
                     let (annotation, _, qualifier) = kind_map(concrete);
-                    (
-                        annotation.to_string(),
-                        qualifier,
-                        call(
-                            12,
-                            &format!("\"{param}\": values.encode_named"),
-                            &[format!("self.{param}")],
-                            ",",
-                        ),
-                    )
+                    (annotation.to_string(), qualifier, encode(param.as_str()))
                 }
                 ParamKind::Collection(element) => {
                     let ParamKind::Concrete(concrete) = element.as_ref() else {
@@ -410,6 +468,13 @@ fn render_models(program: &Program, validated: &ValidatedProgram<'_>) -> anyhow:
                         ),
                     )
                 }
+                ParamKind::Rows(_) => (
+                    format!("list[{}]", row_class(transformation, param)),
+                    None,
+                    format!(
+                        "            \"{param}\": [row.to_args_named() for row in self.{param}],"
+                    ),
+                ),
                 _ => unreachable!("the refusal sweep rejected non-concrete parameter kinds"),
             };
             let _ = writeln!(out, "    {param}: {annotation}");
@@ -418,11 +483,7 @@ fn render_models(program: &Program, validated: &ValidatedProgram<'_>) -> anyhow:
             }
             encodes.push(encode);
         }
-        let _ = write!(
-            out,
-            "\n    def to_args_named(self) -> dict[str, object]:\n        return {{\n{}\n        }}\n",
-            encodes.join("\n")
-        );
+        render_to_args_named(&mut out, &encodes);
     }
 
     // Read models: one per predicate, parsing values by declared kind.

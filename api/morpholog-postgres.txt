@@ -719,6 +719,7 @@ pub morpholog_postgres::PgProposalOutcome::Committed::actor: morpholog_core::ir:
 pub morpholog_postgres::PgProposalOutcome::Committed::asserted_claims: alloc::vec::Vec<morpholog_core::state::ClaimInstance>
 pub morpholog_postgres::PgProposalOutcome::Committed::drawn_subjects: alloc::vec::Vec<morpholog_core::ir::Subject>
 pub morpholog_postgres::PgProposalOutcome::Committed::emitted_intents: alloc::vec::Vec<morpholog_core::state::IntentInstance>
+pub morpholog_postgres::PgProposalOutcome::Committed::new_claims: usize
 pub morpholog_postgres::PgProposalOutcome::Committed::retracted_claims: alloc::vec::Vec<morpholog_core::state::ClaimInstance>
 pub morpholog_postgres::PgProposalOutcome::Committed::transition_id: uuid::Uuid
 pub morpholog_postgres::PgProposalOutcome::Rejected
@@ -1428,6 +1429,7 @@ pub morpholog_postgres::AtomicAct::actor: morpholog_core::ir::Subject
 pub morpholog_postgres::AtomicAct::asserted_claims: alloc::vec::Vec<morpholog_core::state::ClaimInstance>
 pub morpholog_postgres::AtomicAct::drawn_subjects: alloc::vec::Vec<morpholog_core::ir::Subject>
 pub morpholog_postgres::AtomicAct::emitted_intents: alloc::vec::Vec<morpholog_core::state::IntentInstance>
+pub morpholog_postgres::AtomicAct::new_claims: usize
 pub morpholog_postgres::AtomicAct::retracted_claims: alloc::vec::Vec<morpholog_core::state::ClaimInstance>
 pub morpholog_postgres::AtomicAct::row: u64
 pub morpholog_postgres::AtomicAct::transition_id: uuid::Uuid

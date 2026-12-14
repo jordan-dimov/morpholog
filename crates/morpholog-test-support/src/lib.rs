@@ -20,6 +20,7 @@
 
 pub mod differential;
 pub mod kinds;
+pub mod narrowing;
 
 use jiff::civil::Date;
 use morpholog_core::{

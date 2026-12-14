@@ -106,6 +106,9 @@ async fn by_the_kernel(
                 | morpholog_core::RejectionReason::BindNone { name, compared, .. } => {
                     (name.as_ref().unwrap().to_string(), format!("{compared:?}"))
                 }
+                repeated @ morpholog_core::RejectionReason::RepeatedIntent { .. } => {
+                    (repeated.to_string(), String::new())
+                }
             };
             Decision {
                 verdict: format!("rejected by {rule}"),

@@ -414,6 +414,14 @@ for i, bad in [(0, 7), (1, "1.5"), (2, at), (3, date(2026, 1, 2)), (4, 1), (5, 1
     refused(lambda: models.FillBookedPayload.from_args(args[:i] + [bad] + args[i + 1:]),
             f"argument {i}={bad!r}")
 refused(lambda: models.FillBookedPayload.from_args(args[:5]), "arity")
+
+# A row is a class of its own, and the request sends it as an object of
+# the same text the single act sends.
+one = models.BookRequest("o1", Decimal("1.5"), date(2026, 1, 2), at, True, Decimal("10"), took)
+row = models.BookAllFillsItem(*args[:5], Decimal("10"), took)
+sent = models.BookAllRequest(fills=[row, row]).to_args_named()
+assert sent == {"fills": [one.to_args_named()] * 2}, sent
+assert sent["fills"][0]["qty"] == "1.5" and sent["fills"][0]["firm"] is True, sent
 print("done")
 "#;
     let output = Command::new("python3")
@@ -513,6 +521,28 @@ fn class_name_collisions_are_refused_naming_both_sources() {
     assert!(
         !out.path().join("morpholog_client").exists(),
         "refusal must leave the out directory untouched"
+    );
+}
+
+/// A row's class is named for its act and its parameter, so the two names
+/// can meet in the middle.
+#[test]
+fn two_rows_parameters_that_share_a_class_name_are_refused() {
+    let (_dir, path) = refusal_fixture(
+        "program collisions\n\
+         predicate Priced(slot: Decimal)\n\
+         transformation publish(day_prices: Collection(slot: Decimal)):\n    \
+             for (slot) in day_prices:\n        admit Priced(slot)\n\
+         transformation publish_day(prices: Collection(slot: Decimal)):\n    \
+             for (slot) in prices:\n        admit Priced(slot)\n",
+    );
+    let out = tempfile::tempdir().unwrap();
+    let result = generate(&path, out.path());
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("all generate class `PublishDayPricesItem`"),
+        "got:\n{stderr}"
     );
 }
 

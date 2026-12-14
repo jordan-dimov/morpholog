@@ -142,6 +142,15 @@ pub enum EvalError {
         declared: crate::ir::PredicateArgKind,
         found: crate::ir::PredicateArgKind,
     },
+    /// An item of an argument that is not a row of the fields its
+    /// parameter declares, counted from 0.
+    #[error("transformation `{transformation}`, parameter `{parameter}`, row {row}: {problem}")]
+    ArgumentRowMismatch {
+        transformation: String,
+        parameter: String,
+        row: usize,
+        problem: String,
+    },
     /// A value emitted into an intent field it does not fit.
     #[error(
         "intent `{intent}` declares field `{field}` {declared}, but the value emitted there is {found}"
@@ -175,6 +184,7 @@ impl EvalError {
         "unknown_definition",
         "claim_kind_mismatch",
         "argument_kind_mismatch",
+        "argument_row_mismatch",
         "intent_kind_mismatch",
     ];
 
@@ -199,6 +209,7 @@ impl EvalError {
             EvalError::UnknownDefinition(_) => "unknown_definition",
             EvalError::ClaimKindMismatch { .. } => "claim_kind_mismatch",
             EvalError::ArgumentKindMismatch { .. } => "argument_kind_mismatch",
+            EvalError::ArgumentRowMismatch { .. } => "argument_row_mismatch",
             EvalError::IntentKindMismatch { .. } => "intent_kind_mismatch",
         }
     }

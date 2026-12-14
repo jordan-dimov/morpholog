@@ -5,8 +5,8 @@
 //! from its printed case.
 
 use morpholog_core::{
-    ClaimInstance, EvalError, EvalValue, Outcome, ParamKind, PredicateArgKind, Program, State,
-    Subject, SubjectSource, Transformation, TransformationName, ValidatedProgram,
+    ArgDecl, ClaimInstance, EvalError, EvalValue, Outcome, ParamKind, PredicateArgKind, Program,
+    State, Subject, SubjectSource, Transformation, TransformationName, ValidatedProgram,
     transformation_param_kinds,
 };
 
@@ -92,6 +92,21 @@ fn sample_param(kind: &ParamKind, salt: u64) -> Option<EvalValue> {
             sample_param(element, salt.wrapping_mul(5))?,
             sample_param(element, salt.wrapping_mul(5).wrapping_add(1))?,
         ])),
+        ParamKind::Rows(fields) => {
+            let row = |salt: u64| {
+                fields
+                    .iter()
+                    .zip(0u64..)
+                    .map(|(field, i)| sample_value(&field.kind, salt.wrapping_add(i)))
+                    .collect::<Option<Vec<_>>>()
+                    .map(EvalValue::Collection)
+            };
+            let salt = salt.wrapping_mul(5);
+            Some(EvalValue::Collection(vec![
+                row(salt)?,
+                row(salt.wrapping_add(1))?,
+            ]))
+        }
     }
 }
 
@@ -228,12 +243,22 @@ fn baseline(kind: &ParamKind, name: &str) -> EvalValue {
     match kind {
         ParamKind::Concrete(k) => baseline_concrete(k, name),
         ParamKind::Collection(inner) => crate::coll(vec![baseline(inner, name)]),
+        ParamKind::Rows(fields) => crate::coll(vec![baseline_row(fields, name)]),
         ParamKind::Polymorphic | ParamKind::Unconstrained => crate::subj(name),
         ParamKind::Ambiguous(kinds) => kinds
             .first()
             .map(|k| baseline_concrete(k, name))
             .unwrap_or_else(|| crate::subj(name)),
     }
+}
+
+fn baseline_row(fields: &[ArgDecl], name: &str) -> EvalValue {
+    crate::coll(
+        fields
+            .iter()
+            .map(|field| baseline_concrete(&field.kind, name))
+            .collect(),
+    )
 }
 
 fn baseline_concrete(kind: &PredicateArgKind, name: &str) -> EvalValue {
@@ -271,6 +296,28 @@ fn boundary_witnesses(kind: &ParamKind, name: &str) -> Vec<Witness> {
     match kind {
         ParamKind::Concrete(k) => boundary_concrete(k, name),
         ParamKind::Collection(_) => vec![ordinary(crate::coll(vec![]))],
+        // No rows, the same row twice, and each field's boundaries beside an ordinary row.
+        ParamKind::Rows(fields) => {
+            let row = baseline_row(fields, name);
+            let mut witnesses = vec![
+                ordinary(crate::coll(vec![])),
+                ordinary(crate::coll(vec![row.clone(), row.clone()])),
+            ];
+            for (i, field) in fields.iter().enumerate() {
+                for Witness { value, extreme } in boundary_concrete(&field.kind, name) {
+                    let mut varied: Vec<EvalValue> = fields
+                        .iter()
+                        .map(|field| baseline_concrete(&field.kind, name))
+                        .collect();
+                    varied[i] = value;
+                    witnesses.push(Witness {
+                        value: crate::coll(vec![row.clone(), crate::coll(varied)]),
+                        extreme,
+                    });
+                }
+            }
+            witnesses
+        }
         ParamKind::Polymorphic | ParamKind::Unconstrained => {
             vec![ordinary(crate::subj(SHARED_SUBJECT))]
         }
