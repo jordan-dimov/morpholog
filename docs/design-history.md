@@ -1849,3 +1849,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #1007. An act over a list can split a stock item twice. Both rows work out the remainder from the item as it was before the act, the two equal remainders are one claim, and 15 becomes 19 with nothing refused.
 
 **Landed:** `check` gives a hint where a loop replaces a claim with a figure resting on both the stored figure and the row's own value. A wider hint, for any loop that reads and replaces a claim, would have been wrong about example 28's corrections. The hint says which of the row's names two rows must share, and the test sends the kernel those two rows: each hinted loop admits them and keeps one change. It is silent where an intent the loop emits would be the same for both, since the second refuses the act. It misses a loop that adds a fixed step for each row.
+
+### A refusal is worded alike by both evaluators
+
+**Forced by:** #1001, found by the generated states of #965. Where an act wrote `2` and a stored row of the same case held `2.0`, `explain` named the act's figure and `propose` the row's. Where old rows made a rule fail with an error in two cases, the two could name different ones.
+
+**Landed:** the queries that explain a refusal also say which case a row belongs to. The case's values are then reported as the act wrote them, and an error is taken from the earliest case. The generated test compares the two answers word for word, with no exception left.

@@ -466,19 +466,34 @@ impl CompiledInvariantSet {
             if row.is_none() {
                 continue;
             }
-            for error_sql in inv.error_sqls(bound.as_deref(), steps)? {
-                let erroring = sqlx::query(sqlx::AssertSqlSafe(error_sql))
+            // The kernel finishes one case before the next, so a later
+            // scope's error wins where it lies in an earlier case.
+            let mut erroring: Option<(i32, sqlx::postgres::PgRow)> = None;
+            for error_sql in inv.error_sqls(bound.as_deref(), cases.as_ref(), steps)? {
+                let found = sqlx::query(sqlx::AssertSqlSafe(error_sql))
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(classify)?;
-                if let Some(erroring) = erroring {
-                    match decode_error(&erroring, &inv.values)? {
-                        Some(error) => return Err(PgError::Kernel(error)),
-                        None => match fallback.verdict(tx, &inv.name, steps).await? {
-                            Some(violation) => return Ok(Some(violation)),
-                            None => continue 'invariants,
-                        },
+                if let Some(found) = found {
+                    let case = match &cases {
+                        Some(_) => read_case(&found)?,
+                        None => 0,
+                    };
+                    if erroring.as_ref().is_none_or(|(first, _)| case < *first) {
+                        erroring = Some((case, found));
                     }
+                    if case == 0 {
+                        break;
+                    }
+                }
+            }
+            if let Some((_, erroring)) = erroring {
+                match decode_error(&erroring, &inv.values)? {
+                    Some(error) => return Err(PgError::Kernel(error)),
+                    None => match fallback.verdict(tx, &inv.name, steps).await? {
+                        Some(violation) => return Ok(Some(violation)),
+                        None => continue 'invariants,
+                    },
                 }
             }
             let d = inv.diagnose(tx, cases.as_ref(), bound, steps).await?;
@@ -982,12 +997,21 @@ pub(crate) struct BoundedCases {
     cases: Vec<Case>,
 }
 
-/// One case: the seek expression of each column it binds, and the key
-/// each must hold, in the same order.
+/// One case: the seek expression of each column it binds, the key each
+/// must hold, and the column with the value the act brought, in the same
+/// order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Case {
     seeks: Vec<String>,
     keys: Vec<String>,
+    brought: Vec<(ColRef, serde_json::Value)>,
+}
+
+/// The case a row was found in: [`BoundedCases::rank`], selected as
+/// `"case"`.
+fn read_case(row: &sqlx::postgres::PgRow) -> Result<i32, PgError> {
+    row.try_get("case")
+        .map_err(|e| PgError::InvalidState(format!("the case of a failing row: {e}")))
 }
 
 impl Case {
@@ -1089,7 +1113,7 @@ fn group_filter(seeks: &[String], members: &[&Case]) -> String {
     parts.join(" AND ")
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ColRef {
     alias: String,
     predicate: PredicateName,
@@ -1520,6 +1544,26 @@ impl Chosen {
         Ok(())
     }
 
+    /// Read the case's columns as the act wrote them. A stored row of the
+    /// case can spell an equal value another way, `2.0` for `2`, and the
+    /// kernel, which fixes the case before it matches, reports the act's.
+    fn keep_brought(&mut self, cases: &BoundedCases, case: i32) -> Result<(), PgError> {
+        let brought = usize::try_from(case)
+            .ok()
+            .and_then(|case| cases.cases.get(case))
+            .ok_or_else(|| PgError::InvalidState(format!("no case {case} to diagnose")))?;
+        for (col, value) in &brought.brought {
+            if let Some(cell) = self
+                .rows
+                .get_mut(&col.alias)
+                .and_then(|(_, _, args)| args.get_mut(col.position))
+            {
+                cell.clone_from(value);
+            }
+        }
+        Ok(())
+    }
+
     /// The chosen rows, pinned by primary key, ahead of `from`; no clause
     /// at all when there is nothing to read from.
     fn sources_clause(&self, from: &str) -> String {
@@ -1595,12 +1639,13 @@ impl CompiledInvariant {
 
     /// The error queries over the same obligation as the violation query,
     /// one per scope in the kernel's evaluation order, each ordered as the
-    /// kernel evaluates: rows loaded before the transitions, then each
-    /// step's admissions in statement order, alias by alias in the
+    /// kernel evaluates: case by case, and within one the rows loaded
+    /// before the transitions, then each step's admissions in statement order, alias by alias in the
     /// scope's nesting order.
     pub(crate) fn error_sqls(
         &self,
         case_filter: Option<&str>,
+        cases: Option<&BoundedCases>,
         steps: &[DeltaStep],
     ) -> Result<Vec<String>, PgError> {
         let order = |aliases: &[(String, PredicateName)]| -> Result<String, PgError> {
@@ -1615,6 +1660,9 @@ impl CompiledInvariant {
             .map(|scope| {
                 let report = error_report(&scope.probes, &order)?;
                 let mut sql = format!("SELECT {report}");
+                if let Some(cases) = cases {
+                    let _ = write!(sql, ",\n       {} AS \"case\"", cases.rank());
+                }
                 // A scope with no sources of its own reads its probes on
                 // the one empty binding: nothing to join, nothing to order.
                 if !scope.from.is_empty() {
@@ -1624,8 +1672,15 @@ impl CompiledInvariant {
                 if let Some(filter) = case_filter {
                     let _ = write!(sql, "\n  AND ({filter})");
                 }
+                let mut order_by = Vec::new();
+                if cases.is_some() {
+                    order_by.push("\"case\"".to_string());
+                }
                 if !scope.aliases.is_empty() {
-                    let _ = write!(sql, "\nORDER BY {}", order(&scope.aliases)?);
+                    order_by.push(order(&scope.aliases)?);
+                }
+                if !order_by.is_empty() {
+                    let _ = write!(sql, "\nORDER BY {}", order_by.join(", "));
                 }
                 sql.push_str("\nLIMIT 1");
                 Ok(sql)
@@ -1667,8 +1722,11 @@ impl CompiledInvariant {
         loop {
             let (level_cases, level_bound) = (bounded.take(), bound.take());
             if let Some(choice) = &level.choice {
+                let case = level_cases.map_or(String::new(), |cases| {
+                    format!(", {} AS \"case\"", cases.rank())
+                });
                 let mut sql = format!(
-                    "{label}\nSELECT {}{}\nWHERE {}",
+                    "{label}\nSELECT {}{case}{}\nWHERE {}",
                     Chosen::select(&choice.aliases),
                     chosen.sources_clause(&choice.from),
                     chosen.pins(&choice.where_)
@@ -1677,8 +1735,8 @@ impl CompiledInvariant {
                     let _ = write!(sql, "\n  AND ({bound})");
                 }
                 let mut order_by = Vec::new();
-                if let Some(cases) = level_cases {
-                    order_by.push(cases.rank());
+                if level_cases.is_some() {
+                    order_by.push("\"case\"".to_string());
                 }
                 if !choice.aliases.is_empty() {
                     order_by.push(order(&choice.aliases)?);
@@ -1688,7 +1746,12 @@ impl CompiledInvariant {
                 }
                 sql.push_str("\nLIMIT 1");
                 match fetch(tx, sql).await? {
-                    Some(row) => chosen.read(&choice.aliases, &row)?,
+                    Some(row) => {
+                        chosen.read(&choice.aliases, &row)?;
+                        if let Some(cases) = level_cases {
+                            chosen.keep_brought(cases, read_case(&row)?)?;
+                        }
+                    }
                     // The kernel found nothing to descend into and blames
                     // the conjunct as a unit.
                     None if chosen.rows.is_empty() => {
@@ -1802,6 +1865,7 @@ impl CompiledInvariant {
             let mut one = Case {
                 seeks: Vec::new(),
                 keys: Vec::new(),
+                brought: Vec::new(),
             };
             for (var, ev) in case {
                 let Some(col) = self.case_cols.get(var) else {
@@ -1812,6 +1876,10 @@ impl CompiledInvariant {
                 };
                 one.seeks.push(seek_sql(col));
                 one.keys.push(key);
+                let Ok(value) = serde_json::to_value(ev) else {
+                    return CaseFilter::Unbounded;
+                };
+                one.brought.push((col.clone(), value));
             }
             // Core lists each case once. A repeat would only lengthen the
             // SQL: an array entry or a rank arm twice changes no answer.
