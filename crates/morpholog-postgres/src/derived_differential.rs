@@ -441,7 +441,8 @@ transformation post(account, side, amount, units, price):
 /// (#1009): what is in stock less what is allocated, never below zero; an
 /// average over the rows that pass; a score whose `if` sits inside the
 /// arithmetic, its test a condition with an `or`; a choice between sums
-/// that can each raise; two choices compared; a choice in money; and a
+/// that can each raise; two choices compared; choices in money, one
+/// inside another; and a
 /// choice alone, whose test is that condition.
 const CALCULATIONS: &str = "program calculations
 predicate Part(part: Subject)
@@ -456,6 +457,7 @@ predicate Score(part: Subject, points: Decimal)
 predicate Chosen(part: Subject, quantity: Decimal)
 predicate Agreed(part: Subject, points: Decimal)
 predicate Due(part: Subject, amount: Decimal[GBP])
+predicate Settled(part: Subject, amount: Decimal[GBP])
 predicate Standing(part: Subject, standing: Subject)
 define in_stock(i):
     Item(i, _, q) and not Held(i) and 0 < q
@@ -480,6 +482,9 @@ derived Agreed(part):
 derived Due(part):
     over Part(part)
     value amount = sum(a | Owed(part, #in, a)) - if(breaks_limit(part), sum(a | Owed(part, #out, a)), 1 GBP)
+derived Settled(part):
+    over Part(part)
+    value amount = if(breaks_limit(part), if(sum(a | Owed(part, #in, a)) > 2 GBP, sum(a | Owed(part, #in, a)) / 3 * 3, 2 GBP), sum(a | Owed(part, #out, a))) - 1 GBP
 derived Standing(part):
     over Part(part)
     value standing = if(breaks_limit(part), #over, #within)
@@ -2038,19 +2043,20 @@ fn part_claims(dice: &mut Dice, part: &str) -> Vec<ClaimInstance> {
 /// that part's figure cannot be computed, and the view about both at once.
 #[tokio::test]
 async fn a_calculation_over_comparing_conditions_fails_its_own_key_alone() {
-    const FIGURES: [(&str, &str); 7] = [
+    const FIGURES: [(&str, &str); 8] = [
         ("Available", "value"),
         ("Average", "value"),
         ("Score", "value"),
         ("Chosen", "value"),
         ("Agreed", "value"),
         ("Due", "value"),
+        ("Settled", "value"),
         ("Standing", "scope"),
     ];
     let pool = test_pool().await;
     let program = morpholog_surface::parse_program(CALCULATIONS).unwrap();
     let validated = program.validated().unwrap();
-    assert_eq!(apply(&pool, &validated).await.expect("live").len(), 7);
+    assert_eq!(apply(&pool, &validated).await.expect("live").len(), 8);
     let mut seen = std::collections::BTreeMap::from(FIGURES.map(|(f, _)| (f, (0, 0))));
     for n in 0..200 {
         let mut dice = Dice(n);
@@ -2101,6 +2107,107 @@ async fn a_calculation_over_comparing_conditions_fails_its_own_key_alone() {
             computed > 50 && failed > 50,
             "{figure}: {computed} computed, {failed} failed"
         );
+    }
+}
+
+/// The cases a calculation could get wrong quietly, each against the
+/// kernel and against the figure worked out by hand: a branch not chosen
+/// that would fail, a third that only times three is a decimal again, and
+/// a choice inside a choice where one branch holds another currency.
+#[tokio::test]
+async fn a_calculation_keeps_an_unchosen_failure_and_an_exact_third_out_of_its_figure() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(CALCULATIONS).unwrap();
+    let validated = program.validated().unwrap();
+    assert!(apply(&pool, &validated).await.is_some(), "renders live");
+    let part = || claim_instance("Part", &[subj("p")]);
+    let item = |i: &str, q| claim_instance("Item", &[subj(i), subj("p"), q]);
+    let owed =
+        |side: &str, a, unit| claim_instance("Owed", &[subj("p"), subj(side), held_in(a, unit)]);
+    // Six is above one, so the first choice is taken.
+    let over = || {
+        vec![
+            part(),
+            item("i", dec(6)),
+            claim_instance("Limit", &[subj("p"), subj("above"), dec(1)]),
+        ]
+    };
+    let with = |mut claims: Vec<ClaimInstance>, more: Vec<ClaimInstance>| {
+        claims.extend(more);
+        claims
+    };
+    let cases: [(&str, &str, Vec<ClaimInstance>, Option<&str>); 7] = [
+        (
+            "the stock not chosen holds no number",
+            "Chosen",
+            vec![
+                part(),
+                item("i", subj("plenty")),
+                claim_instance("Allocated", &[subj("x"), subj("p"), dec(2)]),
+            ],
+            Some("3"),
+        ),
+        (
+            "ten thirds, three times",
+            "Average",
+            vec![
+                part(),
+                item("i", dec(1)),
+                item("j", dec(4)),
+                item("k", dec(5)),
+            ],
+            Some("10"),
+        ),
+        (
+            "the third inside two choices",
+            "Settled",
+            with(over(), vec![owed("in", "10", "GBP")]),
+            Some("9"),
+        ),
+        (
+            "euros where neither choice looks",
+            "Settled",
+            with(
+                over(),
+                vec![owed("in", "10", "GBP"), owed("out", "4", "EUR")],
+            ),
+            Some("9"),
+        ),
+        (
+            "the inner choice not taken",
+            "Settled",
+            with(over(), vec![owed("in", "1", "GBP")]),
+            Some("1"),
+        ),
+        (
+            "euros in the branch not chosen, at the outer choice",
+            "Settled",
+            vec![part(), owed("in", "4", "EUR"), owed("out", "5", "GBP")],
+            Some("4"),
+        ),
+        (
+            "euros in the branch chosen",
+            "Settled",
+            with(over(), vec![owed("in", "10", "EUR")]),
+            None,
+        ),
+    ];
+    for (case, figure, claims, expected) in cases {
+        crate::testing::reset_database(&pool).await.unwrap();
+        seed(&pool, &claims).await;
+        let shown = live_rows(&pool, &validated, figure).await;
+        let wanted = match expected {
+            Some(value) => (vec!["p".to_string(), value.to_string()], None),
+            None => (
+                vec!["p".to_string(), "NULL".to_string()],
+                Some("value".to_string()),
+            ),
+        };
+        assert_eq!(shown, std::slice::from_ref(&wanted), "{case}");
+        match validated.enumerate_derived(figure, &State::from_claims(claims)) {
+            Ok(rows) => assert_eq!(kernel_rows(&rows.expect("declared")), [wanted], "{case}"),
+            Err(e) => assert!(expected.is_none(), "{case}: {e}"),
+        }
     }
 }
 
