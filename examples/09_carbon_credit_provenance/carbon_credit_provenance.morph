@@ -170,7 +170,7 @@ transformation discharge_obligation(obligation, current_date):
     require not ObligationSatisfied(obligation)
     require not ObligationBreached(obligation)
     require current_date on_or_before due_on
-    require sum(q | Retired(c, account) and Issued(c, m, q)) >= quantity
+    require sum(q | Retired(c, account) and Issued(c, _, q)) >= quantity
     admit ObligationSatisfied(obligation)
 
 -- The outside-coordinator sweep. Past the due date, not already decided,
@@ -180,5 +180,5 @@ transformation sweep_obligation(obligation, current_date):
     require not ObligationSatisfied(obligation)
     require not ObligationBreached(obligation)
     require current_date after due_on
-    require sum(q | Retired(c, account) and Issued(c, m, q)) < quantity
+    require sum(q | Retired(c, account) and Issued(c, _, q)) < quantity
     admit ObligationBreached(obligation)

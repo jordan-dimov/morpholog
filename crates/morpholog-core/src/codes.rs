@@ -103,6 +103,7 @@ codes!(Lint {
     ChangeRechecksHistory => "change_rechecks_history",
     ClientName => "name_refused_by_client",
     RequireRematch => "require_rematch",
+    NameUsedOnce => "name_used_once",
     LargeGrid => "large_grid",
     BindOnlyToRetract => "bind_only_to_retract",
 });

@@ -288,6 +288,15 @@ impl SourceMap {
                 transformation,
                 self.statement_span(transformation, *bind),
             ),
+            Lint::NameUsedOnce {
+                transformation,
+                statement,
+                ..
+            } => self.part(
+                DeclKind::Transformation,
+                transformation,
+                self.statement_span(transformation, *statement),
+            ),
             // On the statement that matches afresh, where the fix (or the rename) goes.
             Lint::RequireRematch {
                 transformation,

@@ -204,6 +204,22 @@ pub enum Lint {
         again: usize,
     },
 
+    /// A name that stands in one pattern of a transformation and nowhere
+    /// else in it: it matches anything, as `_` does. Usually a parameter's
+    /// name misspelt, and then a gate asks for any claim at all.
+    /// `statement` is a 0-based top-level
+    /// index. A hint, because a name can be there for the reader; `_` says
+    /// the same and cannot be a slip. Inside a `sum`, `max` or `min` only a
+    /// claim's arguments are held to it: `_` in a call can change what is
+    /// counted ([`Lint::WildcardedCallUnderSum`]), and `sum(1 | x in list)`
+    /// is how a list is counted. Not raised in a rule, whose names say
+    /// what a case is.
+    NameUsedOnce {
+        transformation: String,
+        variable: String,
+        statement: usize,
+    },
+
     /// A `periods` grid whose window gate still allows a very large grid:
     /// every rule ranging over it runs once per period on every
     /// proposal. `periods` is the most the grid can hold under the gate's
@@ -332,6 +348,16 @@ impl std::fmt::Display for Lint {
                  the act must refuse then",
                 bind + 1,
                 retract + 1
+            ),
+            Lint::NameUsedOnce {
+                transformation,
+                variable,
+                statement,
+            } => write!(
+                f,
+                "`{variable}` at statement {} of `{transformation}` is used nowhere else in it, \
+                 so it matches anything; check its spelling, or write `_` if anything will do",
+                statement + 1
             ),
             Lint::RequireRematch {
                 transformation,
@@ -588,6 +614,7 @@ pub fn lints(prepared: &PreparedProgram) -> Vec<Lint> {
 
     client_name_findings(program, &mut out);
     for t in &program.transformations {
+        name_used_once_findings(t, &mut out);
         require_rematch_findings(t, &mut out);
         bind_only_to_retract_findings(program, t, &mut out);
     }
@@ -1274,6 +1301,71 @@ fn mentions(stmt: &crate::ir::Stmt) -> BTreeSet<&crate::ir::Var> {
         }
     });
     out
+}
+
+/// Each name one pattern of `t` has to itself, at that pattern.
+fn name_used_once_findings(t: &crate::ir::Transformation, out: &mut Vec<Lint>) {
+    use crate::fold::Node;
+    // Every place the transformation writes a name, and the last pattern
+    // that does, by top-level statement.
+    let mut uses: std::collections::BTreeMap<&Var, (usize, Option<usize>)> = t
+        .parameters
+        .iter()
+        .map(|parameter| (parameter, (1, None)))
+        .collect();
+    for (index, stmt) in t.body.iter().enumerate() {
+        let mut exempt: BTreeSet<*const Term> = BTreeSet::new();
+        crate::fold::walk_stmt(stmt, &mut |node| {
+            let mut seen = |name, pattern: Option<usize>| {
+                let (count, at) = uses.entry(name).or_default();
+                *count += 1;
+                *at = pattern.or(*at);
+            };
+            match node {
+                Node::Slot(term @ Term::Var(name)) => {
+                    let exempt = exempt.contains(&std::ptr::from_ref(term));
+                    seen(name, (!exempt).then_some(index));
+                }
+                Node::Value(ValueExpr::Term(Term::Var(name))) | Node::Binder(name) => {
+                    seen(name, None);
+                }
+                Node::Stmt(Stmt::Let { name, .. } | Stmt::LetNewSubject { name }) => {
+                    seen(name, None);
+                }
+                Node::Stmt(Stmt::For { binding, .. }) => {
+                    for name in binding.names() {
+                        seen(name, None);
+                    }
+                }
+                Node::Value(aggregate @ (ValueExpr::Sum { .. } | ValueExpr::Extremum { .. })) => {
+                    crate::fold::walk_value(aggregate, &mut |inner| {
+                        if let Node::Prop(Prop::Defined { args, .. }) = inner {
+                            exempt.extend(args.iter().map(std::ptr::from_ref));
+                        }
+                        // `sum(1 | x in list)` is how a list is counted.
+                        if let Node::Prop(Prop::In(element, _)) = inner {
+                            exempt.insert(std::ptr::from_ref(element));
+                        }
+                    });
+                }
+                Node::Slot(_) | Node::Value(_) | Node::Prop(_) | Node::Stmt(_) => {}
+            }
+        });
+    }
+    let mut found: Vec<(usize, &Var)> = uses
+        .into_iter()
+        .filter_map(|(name, (count, at))| at.filter(|_| count == 1).map(|at| (at, name)))
+        .collect();
+    found.sort_unstable();
+    out.extend(
+        found
+            .into_iter()
+            .map(|(statement, variable)| Lint::NameUsedOnce {
+                transformation: t.name.to_string(),
+                variable: variable.to_string(),
+                statement,
+            }),
+    );
 }
 
 fn require_rematch_findings(t: &crate::ir::Transformation, out: &mut Vec<Lint>) {

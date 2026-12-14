@@ -1126,10 +1126,6 @@ impl CheckCtx<'_> {
             } => {
                 self.refuse_name_in_use(scope, binding, "forall");
                 self.walk_closed(scope, |cx, scoped| {
-                    // The binding is the loop's own name: its uses type
-                    // the source collection's elements, not an outer
-                    // name it shadows.
-                    scoped.kinds.rebind(binding, &mut cx.cells);
                     cx.walk_prop(source, scoped);
                     cx.walk_prop(body, scoped);
                     if let Prop::In(_, ValueExpr::Term(Term::Var(collection))) = source.as_ref()

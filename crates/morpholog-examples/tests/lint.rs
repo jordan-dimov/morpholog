@@ -37,6 +37,7 @@ fn unsupplied_missing(found: &[Lint]) -> Vec<&str> {
             | Lint::SharedWriter { .. }
             | Lint::CaseWiderThanClaim { .. }
             | Lint::RequireRematch { .. }
+            | Lint::NameUsedOnce { .. }
             | Lint::LargeGrid { .. }
             | Lint::WildcardedCallUnderSum { .. }
             | Lint::OverlappingOrUnderSum { .. }
@@ -64,6 +65,7 @@ fn governing_finding(found: &[Lint]) -> Option<(&str, Vec<&str>)> {
         | Lint::SharedWriter { .. }
         | Lint::CaseWiderThanClaim { .. }
         | Lint::RequireRematch { .. }
+        | Lint::NameUsedOnce { .. }
         | Lint::LargeGrid { .. }
         | Lint::WildcardedCallUnderSum { .. }
         | Lint::OverlappingOrUnderSum { .. }
@@ -2163,4 +2165,76 @@ transformation note(x, q):
         vec![claim_instance("SameNumber", &[subj("a"), dec(10)])],
         "5.0 and 5.00 are one number at runtime, and 5 counts twice"
     );
+}
+
+fn used_once(body: &str) -> Vec<(usize, String)> {
+    let source = format!(
+        "program expenses
+
+predicate Expense(expense: Subject, owner: Subject, amount: Decimal)
+predicate Approved(expense: Subject, by: Subject)
+
+define owned(expense, owner): Expense(expense, owner, _)
+
+transformation act(expense, others):
+{body}
+"
+    );
+    lints_of(&source)
+        .into_iter()
+        .filter_map(|l| match l {
+            Lint::NameUsedOnce {
+                statement,
+                variable,
+                ..
+            } => Some((statement, variable)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A name one pattern has to itself matches anything, wherever the
+/// transformation matches: a gate then asks for any claim at all.
+#[test]
+fn a_name_used_once_in_a_transformation_is_a_hint() {
+    for pattern in [
+        "    require Expense(expense: expnse, ..)",
+        "    require not Approved(expnse, _)",
+        "    require owned(expnse, actor)",
+        "    require expnse in others",
+        "    require expense in others or (exists o: Expense(expnse, o, _) and o = actor)",
+        "    require sum(q | Expense(expnse, actor, q)) <= 10",
+        "    bind Expense(expense: expnse, ..)",
+        "    let total = sum(q | Expense(expnse, actor, q))\n    require total <= 10",
+        "    if Expense(expense: expnse, ..):\n        admit Approved(expense, actor)",
+        "    for Expense(expnse, _, _):\n        admit Approved(expense, actor)",
+    ] {
+        let found = used_once(&format!("    require expense = expense\n{pattern}"));
+        assert_eq!(found, [(1, "expnse".to_string())], "{pattern}");
+    }
+}
+
+/// Silent where the name is used again, where the author wrote `_`, where
+/// a sum's count can depend on the name, and in a rule, whose names say
+/// what its case is.
+#[test]
+fn a_name_used_twice_or_for_a_reason_is_not_a_hint() {
+    for pattern in [
+        "    require Expense(expense, owner, q) and q > 0 and not (owner = actor)",
+        "    require Expense(expense: expense, ..)",
+        "    require Expense(_, actor, _)",
+        "    bind Expense(expense, owner, _)\n    admit Approved(expense, owner)",
+        "    require sum(1 | owned(e, actor)) <= 3",
+        "    require sum(1 | o in others) <= 3",
+        "    for other in others:\n        admit Approved(expense, actor)",
+        "    require forall o in others: Approved(o, _)",
+    ] {
+        assert_eq!(used_once(pattern), [], "{pattern}");
+    }
+    let rule = lints_of(
+        "program p\npredicate Paid(invoice: Subject, amount: Decimal)\n\
+         invariant amounts_are_positive: Paid(invoice, amount) implies amount > 0\n\
+         transformation pay(invoice, amount):\n    admit Paid(invoice, amount)\n",
+    );
+    assert!(!rule.iter().any(|l| matches!(l, Lint::NameUsedOnce { .. })));
 }
