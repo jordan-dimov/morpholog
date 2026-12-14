@@ -211,7 +211,8 @@ impl Side {
         let (value, foreign, unit) = match (domain, operand.dd, operand.ordered) {
             (OrderedDomain::Decimal, Some((amount, unit)), _) => {
                 let foreign = format!("{amount} IS NULL");
-                (amount, foreign, format!("COALESCE({unit}, '')"))
+                // No unit is told from every unit, an empty one too.
+                (amount, foreign, format!("COALESCE('=' || {unit}, '')"))
             }
             (
                 OrderedDomain::Timestamp,

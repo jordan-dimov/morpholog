@@ -58,7 +58,7 @@ const DECIMAL: Values = Values {
         .map(|d| tagged("decimal", d))
         .to_vec()
     },
-    foreign: || vec![tagged("subject", "2"), amount("2", "GBP")],
+    foreign: || vec![tagged("subject", "2"), amount("2", "GBP"), amount("2", "")],
 };
 
 const QUANTITY: Values = Values {
@@ -67,6 +67,7 @@ const QUANTITY: Values = Values {
     foreign: || {
         vec![
             amount("5", "USD"),
+            amount("5", ""),
             tagged("decimal", "5"),
             tagged("subject", "5"),
         ]
@@ -311,5 +312,60 @@ async fn a_check_narrowed_by_extremes_gives_the_answers_of_the_pairs() {
             BTreeSet::from(["Invariant", "holds", "raises"].map(String::from)),
             "`{rule}` is held, broken and unanswerable somewhere"
         );
+    }
+}
+
+/// Nothing forbids a unit with no letters, and the kernel orders such an
+/// amount with no plain number. The act's plain number meets the stored
+/// amount from each side.
+#[tokio::test]
+async fn an_amount_whose_unit_is_empty_is_not_a_plain_number() {
+    let pool = test_pool().await;
+    let source = programme(
+        "Decimal",
+        "Low(_, k, _, x) and High(_, k, _, y) implies x < y",
+    );
+    let program = morpholog_surface::parse_program(&source).expect("parses");
+    let validated = program.validated().expect("validates");
+    let narrowed = compile_invariants(&validated).expect("compiles");
+    let (pairs, _) = compile_invariants(&validated)
+        .expect("compiles")
+        .without_extremes();
+    let prepared = PreparedProgram::new(program).expect("valid");
+    let row = |v: Value| {
+        json!([
+            tagged("subject", "r"),
+            tagged("subject", "a"),
+            tagged("subject", "b"),
+            v
+        ])
+    };
+    let none = || list(&[]);
+    let (one, two) = (tagged("decimal", "1"), tagged("decimal", "2"));
+    for (predicate, stored, act) in [
+        ("High", amount("2", ""), [list(&[row(one)]), none(), none()]),
+        ("Low", amount("1", ""), [none(), list(&[row(two)]), none()]),
+    ] {
+        crate::testing::reset_database(&pool)
+            .await
+            .expect("truncate");
+        insert(&pool, predicate, &row(stored)).await;
+        let Judged { kernel, sets } = judge(
+            &pool,
+            &prepared,
+            &[&narrowed, &pairs],
+            "change",
+            act.to_vec(),
+        )
+        .await
+        .expect("judged")
+        .expect("the body admits");
+        assert!(kernel.is_err(), "the kernel cannot order them: {kernel:?}");
+        let [(full, case_bound), (full_by_pairs, case_bound_by_pairs)] = &sets[..] else {
+            unreachable!("two sets were judged")
+        };
+        assert_eq!(decided(&said(case_bound_by_pairs)), "raises");
+        assert_eq!(said(case_bound), said(case_bound_by_pairs), "the cases");
+        assert_eq!(said(full), said(full_by_pairs), "the whole state");
     }
 }
