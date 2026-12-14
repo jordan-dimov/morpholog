@@ -3314,10 +3314,11 @@ fn render_defined(
     {
         return render_binding_call(name, args, env, ctx);
     }
-    // A domain that opens with a call has nothing bound yet, so the body is
-    // evaluated once, as if written there, and its rows are the domain's:
-    // each says itself whether it raises. Asked of the body whole, as for a
-    // caller's row below, one bad value would mark every key (#1013).
+    // Where nothing in a domain is bound yet, at its start or past
+    // conditions that bind nothing, the body is evaluated as if written
+    // there, and its rows are the domain's: each says itself whether it
+    // raises. Asked of the body whole, as for a caller's row below, one
+    // bad value would mark every key (#1013).
     let unbound_domain = ctx.in_domain && env.is_empty();
     let truth = render_prop(body, frame.clone(), ctx)?;
     let mut env = env;
