@@ -78,6 +78,28 @@ transformation post(account, side, amount):
     admit Entry(account, side, amount)
 ";
 
+/// Many claims behind each key (#1011): a key of two fields, one named
+/// after a field the other claims share, four figures over the key, one
+/// of them often over nothing, and a domain that compares, so a key can
+/// hold a certain row and an undecided one.
+const STATEMENTS: &str = "program statements
+predicate Entry(entry: Subject, account: Subject, currency: Subject, amount: Decimal, on: Date)
+predicate Refund(refund: Subject, account: Subject, currency: Subject, amount: Decimal)
+predicate Statement(account: Subject, currency: Subject, total: Decimal, entries: Decimal, refunded: Decimal, net: Decimal)
+derived Statement(account, currency):
+    over Entry(_, account, currency, _, _)
+    value total = sum(a | Entry(_, account, currency, a, _))
+    value entries = sum(1 | Entry(_, account, currency, _, _))
+    value refunded = sum(a | Refund(_, account, currency, a))
+    value net = sum(a | Entry(_, account, currency, a, _)) - sum(a | Refund(_, account, currency, a))
+predicate Settled(currency: Subject, account: Subject, total: Decimal)
+derived Settled(currency, account):
+    over Entry(_, account, currency, _, day) and day after @2026-01-01
+    value total = sum(a | Entry(_, account, currency, a, _))
+transformation enter(entry, account, currency, amount: Decimal, day: Date):
+    admit Entry(entry, account, currency, amount, day)
+";
+
 /// InvenTree's order progress (#802): the lines that pass a comparison,
 /// the lines whose own allocations, a sum under the sum, pass one, and
 /// the lines a condition with an `or` holds for, through a call the sum
@@ -416,8 +438,8 @@ transformation post(account, side, amount, units, price):
 
 fn programs() -> Vec<Program> {
     let mut out: Vec<Program> = [
-        SPIKE, EDGES, ORDERS, MEMBERS, CHOICES, ROLES, EXTREMA, TOTALS, KEYED, RATES, BRANCHES,
-        FIELDS, MONEY,
+        SPIKE, EDGES, STATEMENTS, ORDERS, MEMBERS, CHOICES, ROLES, EXTREMA, TOTALS, KEYED, RATES,
+        BRANCHES, FIELDS, MONEY,
     ]
     .iter()
     .map(|s| morpholog_surface::parse_program(s).expect("fragment parses"))
@@ -564,6 +586,54 @@ fn kernel_rows(rows: &[ClaimInstance]) -> Vec<(Vec<String>, Option<String>)> {
         .collect()
 }
 
+/// A filter on a key, which PostgreSQL applies before it computes a
+/// figure, keeps the rows it would keep of the whole view.
+async fn filters_keep_the_views_own_rows(
+    pool: &PgPool,
+    validated: &ValidatedProgram<'_>,
+    predicate: &str,
+    label: &str,
+) {
+    let program = validated.as_program();
+    let keys = program
+        .derived_claims
+        .iter()
+        .find(|d| d.predicate.as_str() == predicate)
+        .map_or(0, |d| d.keys.len());
+    let head = program
+        .predicates
+        .iter()
+        .find(|p| p.name.as_str() == predicate)
+        .unwrap();
+    let view = format!(
+        "{SCHEMA}.{}",
+        crate::sql_quote::quote_ident(&crate::sql_views::view_name(predicate))
+    );
+    for arg in &head.args[..keys] {
+        let column = crate::sql_quote::quote_ident(&arg.name);
+        // Safe: identifiers are quoted, the schema is this test's constant.
+        let values: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT DISTINCT {column}::text FROM {view} WHERE {column} IS NOT NULL ORDER BY 1 LIMIT 3"
+        )))
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        for value in values {
+            let test = format!("{column} = {}", crate::sql_quote::quote_literal(&value));
+            let (filtered, kept): (Vec<String>, Vec<String>) =
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT ARRAY(SELECT v::text FROM {view} v WHERE {test} ORDER BY 1),
+                            ARRAY(SELECT w::text FROM (SELECT * FROM {view} OFFSET 0) w WHERE {test} ORDER BY 1)"
+                )))
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            assert!(!kept.is_empty(), "{label}: {predicate} where {test}");
+            assert_eq!(filtered, kept, "{label}: {predicate} where {test}");
+        }
+    }
+}
+
 /// Hold every live view of `validated` to the kernel over `state`.
 async fn agree(
     pool: &PgPool,
@@ -585,6 +655,7 @@ async fn agree(
     for predicate in &derived {
         let mut live = live_rows(pool, validated, predicate).await;
         live.sort();
+        filters_keep_the_views_own_rows(pool, validated, predicate, label).await;
         match validated.enumerate_derived(predicate, state) {
             Ok(None) => panic!("{label}: nothing derives {predicate}"),
             Ok(Some(rows)) => {
@@ -661,6 +732,7 @@ async fn live_views_compute_the_kernels_rows_over_generated_states() {
     }
     for fragment in [
         "edge_shapes",
+        "statements",
         "members",
         "choices",
         "roles",
@@ -774,6 +846,88 @@ async fn live_views_agree_on_built_edge_states() {
     assert_eq!(agree(&pool, &edges_v, &state, "edges range").await, 1);
     let rows = live_rows(&pool, &edges_v, "Balance").await;
     assert_eq!(rows[0].1.as_deref(), Some("sum_range"), "{rows:?}");
+}
+
+/// Entries share an account or a currency, never both, with another key.
+/// Where one key cannot be computed, or decided, the kernel gives no
+/// rows, and the view gives the other keys' figures and names that one.
+#[tokio::test]
+async fn a_key_of_many_claims_is_one_row_and_fails_alone() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(STATEMENTS).unwrap();
+    let validated = program.validated().unwrap();
+    let day = |text: &str| EvalValue::Date(text.parse().unwrap());
+    let entry = |id: &str, account: &str, currency: &str, amount: EvalValue, on: EvalValue| {
+        claim_instance(
+            "Entry",
+            &[subj(id), subj(account), subj(currency), amount, on],
+        )
+    };
+    let good = vec![
+        entry("e1", "ann", "eur", dec(10), day("2026-02-01")),
+        entry("e2", "ann", "eur", dec(10), day("2026-02-02")),
+        entry("e3", "ann", "eur", dec(5), day("2025-02-02")),
+        entry("e4", "ann", "gbp", dec(7), day("2025-02-02")),
+        entry("e5", "bob", "eur", dec(9), day("2026-02-02")),
+        claim_instance("Refund", &[subj("r1"), subj("ann"), subj("eur"), dec(3)]),
+    ];
+    let statement =
+        |rows: &[&str]| -> Vec<String> { rows.iter().map(ToString::to_string).collect() };
+    let shown = |rows: Vec<(Vec<String>, Option<String>)>| -> Vec<String> {
+        let mut out: Vec<String> = rows
+            .into_iter()
+            .map(|(cells, error)| {
+                format!("{} {}", cells.join(" "), error.unwrap_or_default())
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let state = State::from_claims(good.clone());
+    assert_eq!(agree(&pool, &validated, &state, "statements").await, 2);
+    assert_eq!(
+        shown(live_rows(&pool, &validated, "Statement").await),
+        statement(&["ann eur 25 3 3 22", "ann gbp 7 1 0 7", "bob eur 9 1 0 9"])
+    );
+
+    let mut foreign = good.clone();
+    foreign.push(entry("e6", "bob", "eur", subj("lots"), day("2026-02-03")));
+    let state = State::from_claims(foreign);
+    assert!(validated.enumerate_derived("Statement", &state).is_err());
+    agree(
+        &pool,
+        &validated,
+        &state,
+        "statements, one amount no number",
+    )
+    .await;
+    let rows = shown(live_rows(&pool, &validated, "Statement").await);
+    assert_eq!(
+        rows[..2],
+        statement(&["ann eur 25 3 3 22", "ann gbp 7 1 0 7"])
+    );
+    assert!(
+        rows[2].starts_with("bob eur") && rows[2].ends_with("sum_kind"),
+        "{rows:?}"
+    );
+
+    let mut undecided = good;
+    undecided.push(entry("e7", "ann", "eur", dec(1), subj("someday")));
+    let state = State::from_claims(undecided);
+    assert!(validated.enumerate_derived("Settled", &state).is_err());
+    agree(&pool, &validated, &state, "statements, one day no date").await;
+    let rows = live_rows(&pool, &validated, "Settled").await;
+    let errors: Vec<(&str, &str, Option<&str>)> = rows
+        .iter()
+        .map(|(cells, error)| (&*cells[0], &*cells[1], error.as_deref()))
+        .collect();
+    assert_eq!(
+        errors,
+        [("eur", "ann", Some("domain")), ("eur", "bob", None)],
+        "{rows:?}"
+    );
 }
 
 /// A governed history: the spike fragment's acts committed one by one

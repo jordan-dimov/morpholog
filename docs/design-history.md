@@ -1801,3 +1801,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #970. The guide tells a reader to read a page's keys and then the view by those keys, and ten orders took 230 to 430 milliseconds where two took 6 to 10. Each value's error test stood in the view twice (#805), once for the error column and once for the value, and past a few keys PostgreSQL answered each copy by reading every line there is.
 
 **Landed:** each test is a column of its own `LATERAL`, read wherever the row needs it. A `LATERAL` alone does not keep it single: PostgreSQL copies the expression back into both places, and `OFFSET 0` is what prevents that. A test counts the rows a page handles, since the plan and not the SQL text is the claim. Computing a value and its test in one pass over the same claims was measured and left out: at most a millisecond on a page, for a second account of the order in which the kernel raises.
+
+### A live view computes each key's figures once
+
+**Forced by:** #1011. The plainest total, `over Invoice(_, customer, _)` and a sum, got four times dearer when a customer had twice the invoices. The view computed every figure for each claim that matched the `over` line, and kept one row per key only afterwards.
+
+**Landed:** the view finds its distinct keys first and computes each key's figures over them. One customer's total among 100,000 invoices went from 39 seconds to 41 milliseconds. A test counts the rows handled, and the comparison with the kernel now also holds every filter on a key to the whole view.

@@ -1097,6 +1097,63 @@ transformation rest(order, contract, side, price):
     );
 }
 
+/// A total was computed once for every claim its key matched (#1011): a
+/// customer with twice the invoices cost four times the work. A key's
+/// values are computed once, however many claims share it.
+#[tokio::test]
+async fn a_live_views_total_is_computed_once_for_its_key() {
+    const BILLING: &str = "program billing
+predicate Invoice(invoice: Subject, customer: Subject, amount: Decimal)
+    unique by (invoice)
+predicate CustomerTotal(customer: Subject, total: Decimal)
+derived CustomerTotal(customer):
+    over Invoice(_, customer, _)
+    value total = sum(a | Invoice(_, customer, a))
+transformation bill(invoice, customer, amount: Decimal):
+    admit Invoice(invoice, customer, amount)
+";
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let program = morpholog_surface::parse_program(BILLING).expect("parses");
+    let pg = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+    provision_indexes(&pool, &[&pg], false).await.unwrap();
+    for invoices in [200, 400] {
+        sqlx::query(
+            "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+             SELECT 'Invoice', jsonb_build_array(
+                 jsonb_build_object('type', 'subject', 'value', $1 || '-' || i),
+                 jsonb_build_object('type', 'subject', 'value', $1),
+                 jsonb_build_object('type', 'decimal', 'value', '1')), gen_random_uuid()
+             FROM generate_series(1, $2) i",
+        )
+        .bind(format!("c{invoices}"))
+        .bind(invoices)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::raw_sql("ANALYZE morpholog.claims")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let validated = program.validated().unwrap();
+    assert!(apply(&pool, &validated).await.is_some(), "renders live");
+    for invoices in [200, 400] {
+        let handled = rows_handled(
+            &pool,
+            &format!(
+                "SELECT customer, total FROM {SCHEMA}.customer_total WHERE customer = 'c{invoices}'"
+            ),
+        )
+        .await;
+        let allowed = f64::from(invoices * 20);
+        assert!(
+            handled < allowed,
+            "{invoices} invoices: {handled} rows handled, {allowed} allowed"
+        );
+    }
+}
+
 /// A page of ten orders took a hundred times as long as two (#970). Each
 /// value's error test stood in the view twice, and past a few keys
 /// PostgreSQL answered each copy by reading every line there is. Asked

@@ -2,14 +2,16 @@
 //! rows, computed by PostgreSQL from `morpholog.claims` at read time.
 //!
 //! The kernel's rows are the distinct key tuples of the domain's matches,
-//! each value evaluated under that tuple. The rendering is `SELECT
-//! DISTINCT ON` the keys' columns and seek expressions over the domain's
-//! joins, each value a computed expression with its sums as LATERAL
-//! items, the way the compiled checks render a comparison's operands. Where a value's
-//! probes say the kernel would raise on the row, the value is NULL and
-//! `_morpholog_error` names the class of failure; everywhere else it is
-//! NULL. What the renderer cannot express refuses by name, as an
-//! invariant does.
+//! each value evaluated under that tuple. The rendering finds the keys
+//! first, as `SELECT DISTINCT ON` their columns and seek expressions over
+//! the domain's joins, and computes each key's values over that table,
+//! their sums as LATERAL items, the way the compiled checks render a
+//! comparison's operands. Where a value's probes say the kernel would raise
+//! on the row, the value is NULL and `_morpholog_error` names the class of
+//! failure; everywhere else it is NULL. What the renderer cannot express
+//! refuses by name, as an invariant does.
+
+use std::fmt::Write as _;
 
 use morpholog_core::{
     DerivedClaim, ExtremumOp, PredicateArgKind, PredicateDecl, PredicateName, Prop, Term, Value,
@@ -18,9 +20,9 @@ use morpholog_core::{
 
 use super::arith::unit_sql;
 use super::{
-    Bound, ColRef, CompileReason, Ctx, Env, ErrorReport, Pending, Rendered, ScopeDraft, from_list,
-    joined, lift, nested_scope, or_all, outside_consequent, quote_literal, render_claim,
-    render_prop, seek_sql, value_call_frame, value_sql, violated,
+    Bound, CALL_TABLE_PREFIX, ColRef, CompileReason, Ctx, Env, ErrorReport, Pending, Rendered,
+    ScopeDraft, from_list, joined, lift, nested_scope, or_all, outside_consequent, quote_literal,
+    render_claim, render_prop, seek_sql, tagged_sql, value_call_frame, value_sql, violated,
 };
 use crate::sql_views::{column_sql_at, stored_kind_test};
 
@@ -42,6 +44,10 @@ pub(crate) const LIVE_METADATA: [(&str, &str); 2] = [
     ("_morpholog_error", "text"),
 ];
 
+/// The table of a live view's distinct keys: each key as its claim stores
+/// it, at the key's position in `arguments`.
+const KEYS: &str = "k";
+
 /// Render `derived` as a live view body over `morpholog.claims`. `head`
 /// is the declared predicate the derived claim computes, whose kinds type
 /// the key columns.
@@ -59,13 +65,7 @@ pub(crate) fn compile_derived(
     let domain = render_prop(&derived.domain, Env::new(), &mut ctx);
     ctx.in_domain = false;
     let domain = nested_scope(domain?)?;
-    // Each test of a row is asked once, in a LATERAL of its own, and read
-    // wherever the row needs the answer.
-    let mut laterals: Vec<String> = Vec::new();
-    let undecided = undecided(&domain)?.map(|raises| {
-        laterals.push(once(&raises, "d"));
-        "d.e"
-    });
+    let undecided = undecided(&domain)?;
     if domain.disjoins {
         return Err(CompileReason::DisjunctionShape {
             detail: "a derived domain ending in `or`",
@@ -77,6 +77,10 @@ pub(crate) fn compile_derived(
         });
     }
 
+    let keys_table = PredicateName::from(format!("{CALL_TABLE_PREFIX}{}", head.name));
+    let mut stored = Vec::with_capacity(derived.keys.len());
+    let mut decoded = Vec::new();
+    let mut keys = Env::new();
     let mut leads = Vec::with_capacity(derived.keys.len());
     let mut seeks = Vec::with_capacity(derived.keys.len());
     let mut columns = vec![format!(
@@ -88,7 +92,9 @@ pub(crate) fn compile_derived(
     // the error column. Where the row may not be one at all comes first,
     // then its keys, then each value's first failure.
     let mut failures: Vec<(String, &'static str)> = Vec::new();
-    failures.extend(undecided.map(|u| (u.to_string(), "domain")));
+    if undecided.is_some() {
+        failures.push((format!("{KEYS}.e"), "domain"));
+    }
     for (i, key) in derived.keys.iter().enumerate() {
         let Some(Bound::Col(col)) = domain.env.get(key) else {
             return Err(CompileReason::UnvalidatedShape {
@@ -102,8 +108,8 @@ pub(crate) fn compile_derived(
                 detail: format!("head arity under the keys of {}", head.name),
             })?
             .kind;
-        let qualifier = format!("{}.", col.alias);
-        let mut column = column_sql_at(kind, &qualifier, col.position).expr;
+        let claim = format!("{}.", col.alias);
+        let mut column = column_sql_at(kind, &format!("{KEYS}."), i).expr;
         // A column decoded only where the stored value is of the key's
         // kind is equal wherever the value key is: two values with one value
         // key share a tag, since the key begins with it, so both are decoded
@@ -113,24 +119,65 @@ pub(crate) fn compile_derived(
         // scale while its column is the raw JSON, and an `Any` value has no
         // kind to decode, so those keys keep the value key alone.
         if !matches!(kind, PredicateArgKind::Collection)
-            && let Some(test) = stored_kind_test(kind, &qualifier, col.position)
+            && let Some(test) = stored_kind_test(kind, &claim, col.position)
         {
-            column = format!("CASE WHEN {test} THEN {column} END");
-            failures.push((format!("(({test}) IS NOT TRUE)"), "value"));
-            leads.push(column.clone());
+            let lead = format!(
+                "CASE WHEN {test} THEN {} END",
+                column_sql_at(kind, &claim, col.position).expr
+            );
+            decoded.push(format!("{lead} AS k{i}"));
+            leads.push(lead);
+            column = format!("{KEYS}.k{i}");
+            if let Some(test) = stored_kind_test(kind, &format!("{KEYS}."), i) {
+                failures.push((format!("(({test}) IS NOT TRUE)"), "value"));
+            }
         }
         seeks.push(seek_sql(col));
+        stored.push(tagged_sql(col));
+        keys.insert(
+            key.clone(),
+            Bound::Col(ColRef {
+                alias: KEYS.to_string(),
+                predicate: keys_table.clone(),
+                position: i,
+                kind: col.kind.clone(),
+            }),
+        );
         key_columns.push(format!("{column} AS {}", quote_ident(&head.args[i].name)));
     }
     // PostgreSQL moves a filter on a column into a `DISTINCT ON` only when
     // the column is one it is distinct on. A key column equal wherever its
     // value keys are equal changes no row by leading, and lets a read of
     // one key compute that key alone.
-    let distinct: Vec<String> = leads.into_iter().chain(seeks).collect();
+    let distinct = leads
+        .into_iter()
+        .chain(seeks)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut kept = vec![format!(
+        "jsonb_build_array({}) AS arguments",
+        stored.join(", ")
+    )];
+    kept.extend(decoded);
+    let mut joins = from_list(&domain);
+    let mut order = distinct.clone();
+    if let Some(raises) = &undecided {
+        // A row the domain cannot decide stands for its key, so that a
+        // certain row of the same key does not hide it.
+        let _ = write!(joins, ", {}", once(raises, "d"));
+        kept.push("d.e".to_string());
+        order.push_str(", d.e DESC");
+    }
+    let keys_found = format!(
+        "(SELECT DISTINCT ON ({distinct}) {} FROM {joins} WHERE {} ORDER BY {order}) {KEYS}",
+        kept.join(", "),
+        joined(&violated(&domain, "true".to_string())),
+    );
 
     // Each value: its expression under the keys, its sums as LATERAL
     // items, and the conditions under which the kernel would raise on
     // the row.
+    let mut laterals: Vec<String> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     let mut value_columns = Vec::with_capacity(derived.values.len());
     for (j, value) in derived.values.iter().enumerate() {
@@ -140,9 +187,10 @@ pub(crate) fn compile_derived(
                 detail: format!("head arity under the values of {}", head.name),
             }
         })?;
-        let rendered = live_value(&value.expr, declared, &domain.env, &mut ctx, &mut laterals)?;
+        let rendered = live_value(&value.expr, declared, &keys, &mut ctx, &mut laterals)?;
         let own: Vec<String> = undecided
-            .map(str::to_string)
+            .is_some()
+            .then(|| format!("{KEYS}.e"))
             .into_iter()
             .chain((!rendered.failures.is_empty()).then(|| format!("e{j}.e IS NOT NULL")))
             .collect();
@@ -184,23 +232,18 @@ pub(crate) fn compile_derived(
     columns.extend(key_columns);
     columns.extend(value_columns);
 
-    let mut from = vec![from_list(&domain)];
+    let mut from = vec![keys_found];
     from.extend(laterals);
-    // A row the domain cannot decide stands for its key, so that a
-    // certain row of the same key does not hide it.
-    let first = undecided.map(|u| format!(", {u} DESC")).unwrap_or_default();
     let select = format!(
-        "SELECT DISTINCT ON ({distinct})\n    {columns}\nFROM {from}\nWHERE {where_}\nORDER BY {distinct}{first}",
-        distinct = distinct.join(", "),
-        columns = columns.join(",\n    "),
-        from = from.join(", "),
-        where_ = joined(&violated(&domain, "true".to_string())),
+        "SELECT\n    {}\nFROM {}",
+        columns.join(",\n    "),
+        from.join(", ")
     );
     // A synthetic call table's columns are no predicate's positions.
     let required = ctx
         .required
         .into_iter()
-        .filter(|(predicate, _)| !predicate.as_str().starts_with(super::CALL_TABLE_PREFIX))
+        .filter(|(predicate, _)| !predicate.as_str().starts_with(CALL_TABLE_PREFIX))
         .collect();
     Ok(LiveDerived { select, required })
 }
