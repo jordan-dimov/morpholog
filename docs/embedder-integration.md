@@ -809,11 +809,11 @@ derived LatestTerms(trade, version, mw):
 
 A record from an older programme can hold a `d` that is no date. The kernel then cannot say which version is the latest, and fails the whole read. The view answers for each key: it shows every version of that one trade with `_morpholog_error = 'domain'`, and every other trade as usual. A marked row keeps the fields named in the derived claim's parentheses, `mw` among them here, since they say which row it is; what a `value` line computes is NULL. So a sum that ignores the mark counts an `mw` that may not belong. It marks a key wherever the kernel would fail on one of the rows behind it, even if another row of the same key is certain. So if no row names an error, the view is the whole claim.
 
-Filtering the marked rows out is enough to list what is established. It is not enough for a total, a settlement or a risk figure, which would be short without saying so. Ask for both in one statement, so that both are read from one state of the record, and use the figure only when `undecided` is zero:
+Filtering the marked rows out is enough to list what is established. It is not enough for a total, a settlement or a risk figure, which would be short without saying so. Let the query give no figure where a row is marked. One statement reads the rows and the marks from one state of the record:
 
 ```sql
-SELECT sum(mw) FILTER (WHERE _morpholog_error IS NULL) AS mw,
-       count(*) FILTER (WHERE _morpholog_error IS NOT NULL) AS undecided
+SELECT CASE WHEN count(_morpholog_error) = 0 THEN sum(mw) END AS mw,
+       count(_morpholog_error) AS undecided
 FROM morpholog_views.latest_terms;
 ```
 

@@ -458,6 +458,109 @@ async fn a_live_view_shows_an_undecided_candidate_as_one() {
     }
 }
 
+/// The guide's example, with a number in its key: the number says which
+/// row is undecided, so it stays, and only what is computed is NULL.
+#[tokio::test]
+async fn an_undecided_row_keeps_the_number_in_its_key() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(
+        "program latest
+predicate Terms(trade: Subject, version: Subject, effective_from: Date, mw: Decimal)
+predicate LatestTerms(trade: Subject, version: Subject, mw: Decimal, hourly: Decimal)
+derived LatestTerms(trade, version, mw):
+    over Terms(trade, version, d, mw) and not (exists later: Terms(trade, _, later, _) and later after d)
+    value hourly = mw * 24
+transformation agree(trade, version, effective_from: Date, mw: Decimal):
+    admit Terms(trade, version, effective_from, mw)
+",
+    )
+    .expect("parses");
+    let validated = program.validated().expect("validates");
+    assert!(apply(&pool, &validated).await.is_some(), "renders live");
+    crate::testing::reset_database(&pool).await.unwrap();
+    let terms = |trade: &str, version: &str, from: Value, mw: &str| -> ClaimInstance {
+        serde_json::from_value(json!({"predicate": "Terms", "args": [
+            {"type": "subject", "value": trade},
+            {"type": "subject", "value": version},
+            from,
+            {"type": "decimal", "value": mw},
+        ]}))
+        .expect("a claim")
+    };
+    let date = |d: &str| json!({"type": "date", "value": d});
+    let no_date = json!({"type": "subject", "value": "2026-03-01"});
+    seed(
+        &pool,
+        &[
+            terms("a", "v1", date("2026-01-01"), "80"),
+            terms("a", "v2", date("2026-02-01"), "100"),
+            terms("a", "v2", date("2026-02-01"), "120.5"),
+            terms("a", "v3", no_date, "150"),
+            terms("b", "v1", date("2026-01-01"), "7"),
+            terms("b", "v2", date("2026-02-01"), "9"),
+        ],
+    )
+    .await;
+
+    type Row = (String, String, String, Option<String>, Option<String>);
+    let read = async |filter: &str| -> Vec<Row> {
+        // Safe: the filter is this test's own text.
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT trade, version, mw::text, hourly::text, _morpholog_error
+             FROM {SCHEMA}.latest_terms {filter} ORDER BY 1, 2, mw"
+        )))
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let undecided = |version: &str, mw: &str| -> Row {
+        (
+            "a".into(),
+            version.into(),
+            mw.into(),
+            None,
+            Some("domain".into()),
+        )
+    };
+    let of_a = vec![
+        undecided("v1", "80"),
+        undecided("v2", "100"),
+        undecided("v2", "120.5"),
+        undecided("v3", "150"),
+    ];
+    let of_b: Row = (
+        "b".into(),
+        "v2".into(),
+        "9".into(),
+        Some("216".into()),
+        None,
+    );
+    assert_eq!(read("WHERE trade = 'a'").await, of_a);
+    assert_eq!(read("WHERE trade = 'b'").await, vec![of_b.clone()]);
+    assert_eq!(read("WHERE mw = 120.5").await, vec![of_a[2].clone()]);
+    assert_eq!(read("").await, [of_a, vec![of_b]].concat());
+
+    // The guide's query, read from the guide: no figure where a row is marked.
+    let guide = include_str!("../../../docs/embedder-integration.md");
+    let start = guide
+        .find("SELECT CASE WHEN count(_morpholog_error)")
+        .unwrap();
+    let query = guide[start..].split(';').next().unwrap();
+    let query = query.replace("morpholog_views.", &format!("{SCHEMA}."));
+    for (only, expected) in [
+        ("", (None, 4)),
+        (" WHERE trade = 'b'", (Some("9".to_string()), 0)),
+    ] {
+        let query = format!("SELECT mw::text, undecided FROM ({query}{only}) q");
+        // Safe: the guide's own text and this test's.
+        let total: (Option<String>, i64) = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(total, expected);
+    }
+}
+
 /// A row must be there to be shown as undecided. Where a claim is still
 /// to be joined when the kernel raises, there may be none to join, so the
 /// view is refused rather than left a row short.
