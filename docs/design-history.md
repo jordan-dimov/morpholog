@@ -1813,3 +1813,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #1013. A trading application named the condition its derived claims share. The view then asked whether the condition could fail for anyone: one stored value of another kind marked every key undecided, and reading one organisation read them all.
 
 **Landed:** a call in a domain with nothing bound yet is rendered as if its body stood there, so each row says itself whether it raises. The kernel is untouched and still fails the whole claim. A later call is still asked whole for each row before it, as the kernel evaluates it. The model of undecided rows, which knows neither the kernel nor the SQL, now also covers the called forms.
+
+### A live view reads a calculation whose conditions compare
+
+**Forced by:** #1009 and the plan to remove the derived cache. A stock application's "in stock less allocated, never below zero" and all four figures of a contest platform were refused live: a sum whose condition compares, or an `if`, inside arithmetic.
+
+**Landed:** in a live view, arithmetic over a sum whose body raises, or over an `if` whose test raises, has no amount, as it already had none where a sum met a value of another kind. The row names `value`. Whether either raises is computed once for the key, since arithmetic repeats its operands' text. An `if` reads its test only for whether it holds, so a condition that is an `or` may be the test. The compiled checks of invariants are unchanged: there the kernel decides what raises, and is given no account of a body.

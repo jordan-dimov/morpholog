@@ -19,6 +19,7 @@ use sqlx::{PgPool, Row};
 
 use crate::attestation::Proposal;
 use crate::compiled_differential::test_pool;
+use crate::history_reference::Dice;
 use crate::load_differential::seed;
 use crate::program::PgProgram;
 use crate::propose::propose_against_pg;
@@ -436,10 +437,73 @@ transformation post(account, side, amount, units, price):
     admit Line(account, units, price)
 ";
 
+/// Figures an application calculates from conditions that compare
+/// (#1009): what is in stock less what is allocated, never below zero; an
+/// average over the rows that pass; a score whose `if` sits inside the
+/// arithmetic, its test a condition with an `or`; a choice between sums
+/// that can each raise; two choices compared; a choice in money; and a
+/// choice alone, whose test is that condition.
+const CALCULATIONS: &str = "program calculations
+predicate Part(part: Subject)
+predicate Item(item: Subject, part: Subject, quantity: Decimal)
+predicate Held(item: Subject)
+predicate Allocated(item: Subject, part: Subject, quantity: Decimal)
+predicate Limit(part: Subject, side: Subject, level: Decimal)
+predicate Owed(part: Subject, side: Subject, amount: Decimal[GBP])
+predicate Available(part: Subject, quantity: Decimal)
+predicate Average(part: Subject, quantity: Decimal)
+predicate Score(part: Subject, points: Decimal)
+predicate Chosen(part: Subject, quantity: Decimal)
+predicate Agreed(part: Subject, points: Decimal)
+predicate Due(part: Subject, amount: Decimal[GBP])
+predicate Standing(part: Subject, standing: Subject)
+define in_stock(i):
+    Item(i, _, q) and not Held(i) and 0 < q
+define breaks_limit(part):
+    (Limit(part, #above, level) and Item(_, part, q) and q > level)
+    or (Limit(part, #below, level) and Item(_, part, q) and q < level)
+derived Available(part):
+    over Part(part)
+    value quantity = max(0, sum(q | Item(i, part, q) and in_stock(i)) - sum(q | Allocated(_, part, q)))
+derived Average(part):
+    over Part(part)
+    value quantity = sum(q | Item(_, part, q) and 0 < q) / sum(1 | Item(_, part, q) and 0 < q) * 3
+derived Score(part):
+    over Part(part)
+    value points = 100 - 200 * (1 - if(breaks_limit(part), 1, 0)) * if(sum(q | Allocated(_, part, q)) > 1, 1 / 4, 2)
+derived Chosen(part):
+    over Part(part)
+    value quantity = 1 + if(breaks_limit(part), sum(q | Item(_, part, q) and 0 < q), sum(q | Allocated(_, part, q) and 0 < q))
+derived Agreed(part):
+    over Part(part)
+    value points = if(if(breaks_limit(part), 1, 0) = if(sum(q | Allocated(_, part, q) and 0 < q) > 1, 1, 0), 5, 7)
+derived Due(part):
+    over Part(part)
+    value amount = sum(a | Owed(part, #in, a)) - if(breaks_limit(part), sum(a | Owed(part, #out, a)), 1 GBP)
+derived Standing(part):
+    over Part(part)
+    value standing = if(breaks_limit(part), #over, #within)
+transformation stock(item, part, quantity):
+    admit Item(item, part, quantity)
+";
+
 fn programs() -> Vec<Program> {
     let mut out: Vec<Program> = [
-        SPIKE, EDGES, STATEMENTS, ORDERS, MEMBERS, CHOICES, ROLES, EXTREMA, TOTALS, KEYED, RATES,
-        BRANCHES, FIELDS, MONEY,
+        SPIKE,
+        EDGES,
+        STATEMENTS,
+        ORDERS,
+        MEMBERS,
+        CHOICES,
+        ROLES,
+        EXTREMA,
+        TOTALS,
+        KEYED,
+        RATES,
+        BRANCHES,
+        FIELDS,
+        MONEY,
+        CALCULATIONS,
     ]
     .iter()
     .map(|s| morpholog_surface::parse_program(s).expect("fragment parses"))
@@ -742,6 +806,7 @@ async fn live_views_compute_the_kernels_rows_over_generated_states() {
         "branches",
         "fields",
         "money",
+        "calculations",
     ] {
         assert!(
             live.iter().any(|n| n == fragment),
@@ -1924,6 +1989,118 @@ async fn a_computed_target_that_raises_names_why() {
         assert_eq!(agree(&pool, &validated, &state, label).await, 4);
         let (text, error) = raw(&pool, view, column, "o").await;
         assert_eq!((text, error.as_deref()), (None, Some(class)), "{label}");
+    }
+}
+
+/// One part's claims, small amounts and now and then one of another
+/// kind.
+fn part_claims(dice: &mut Dice, part: &str) -> Vec<ClaimInstance> {
+    let amount = |dice: &mut Dice| match dice.roll(9) {
+        0 => subj("plenty"),
+        n => dec(i64::try_from(n).unwrap() - 3),
+    };
+    let side = |dice: &mut Dice, a: &str, b: &str| subj(if dice.roll(2) == 0 { a } else { b });
+    let mut claims = vec![claim_instance("Part", &[subj(part)])];
+    for i in 0..dice.roll(4) {
+        let item = subj(&format!("{part}{i}"));
+        let quantity = amount(dice);
+        claims.push(claim_instance(
+            "Item",
+            &[item.clone(), subj(part), quantity],
+        ));
+        if dice.roll(4) == 0 {
+            claims.push(claim_instance("Held", &[item]));
+        }
+    }
+    for i in 0..dice.roll(3) {
+        let item = subj(&format!("{part}x{i}"));
+        let quantity = amount(dice);
+        claims.push(claim_instance("Allocated", &[item, subj(part), quantity]));
+    }
+    for _ in 0..dice.roll(3) {
+        let (side, level) = (side(dice, "above", "below"), amount(dice));
+        claims.push(claim_instance("Limit", &[subj(part), side, level]));
+    }
+    for i in 0..dice.roll(3) {
+        let side = side(dice, "in", "out");
+        let owed = match dice.roll(7) {
+            0 => held_in("4", "EUR"),
+            _ => held_in(&format!("{}", i + 2), "GBP"),
+        };
+        claims.push(claim_instance("Owed", &[subj(part), side, owed]));
+    }
+    claims
+}
+
+/// A calculation is the kernel's, or its row names `value`, part by part;
+/// a choice alone names its test's own failure.
+/// The kernel is asked about each part alone, where it fails exactly when
+/// that part's figure cannot be computed, and the view about both at once.
+#[tokio::test]
+async fn a_calculation_over_comparing_conditions_fails_its_own_key_alone() {
+    const FIGURES: [(&str, &str); 7] = [
+        ("Available", "value"),
+        ("Average", "value"),
+        ("Score", "value"),
+        ("Chosen", "value"),
+        ("Agreed", "value"),
+        ("Due", "value"),
+        ("Standing", "scope"),
+    ];
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(CALCULATIONS).unwrap();
+    let validated = program.validated().unwrap();
+    assert_eq!(apply(&pool, &validated).await.expect("live").len(), 7);
+    let mut seen = std::collections::BTreeMap::from(FIGURES.map(|(f, _)| (f, (0, 0))));
+    for n in 0..200 {
+        let mut dice = Dice(n);
+        let parts = ["a", "b"].map(|part| {
+            let mut claims = part_claims(&mut dice, part);
+            claims.sort_by_key(|c| format!("{c:?}"));
+            claims.dedup();
+            State::from_claims(claims)
+        });
+        crate::testing::reset_database(&pool).await.unwrap();
+        seed(
+            &pool,
+            &parts
+                .iter()
+                .flat_map(|p| p.claims().to_vec())
+                .collect::<Vec<_>>(),
+        )
+        .await;
+        for (figure, class) in FIGURES {
+            let live = live_rows(&pool, &validated, figure).await;
+            assert_eq!(live.len(), 2, "state {n}: {figure}");
+            for (part, state) in ["a", "b"].iter().zip(&parts) {
+                let shown = live.iter().find(|(cells, _)| cells[0] == *part).unwrap();
+                let counts = seen.get_mut(figure).unwrap();
+                match validated.enumerate_derived(figure, state) {
+                    Ok(rows) => {
+                        counts.0 += 1;
+                        assert_eq!(
+                            *shown,
+                            kernel_rows(&rows.expect("declared"))[0],
+                            "state {n}: {figure} of {part}"
+                        );
+                    }
+                    Err(e) => {
+                        counts.1 += 1;
+                        let failed = (
+                            vec![(*part).to_string(), "NULL".to_string()],
+                            Some(class.to_string()),
+                        );
+                        assert_eq!(*shown, failed, "state {n}: {figure} of {part}: {e}");
+                    }
+                }
+            }
+        }
+    }
+    for (figure, (computed, failed)) in seen {
+        assert!(
+            computed > 50 && failed > 50,
+            "{figure}: {computed} computed, {failed} failed"
+        );
     }
 }
 
