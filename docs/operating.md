@@ -279,7 +279,9 @@ executor is a valid choice, as that step says.
   same predicate).
 - The report is the verdict: `evaluate` and `rehearse` exit zero when
   they produced a report; read `totals` and the per-invariant counts.
-- A single `propose` exits 1 on a business rejection and 3, only 3, when
-  the commit outcome is unknown; a batch exits zero when every row was
+- A single `propose` exits 1 on a business rejection, and also when
+  another transaction got in its way and the same act should be sent
+  again: [only stdout tells them apart](embedder-integration.md#morpholog-propose).
+  It exits 3, only 3, when the commit outcome is unknown; a batch exits zero when every row was
   processed, whatever each row decided
   ([batch proposals](embedder-integration.md#batch-proposals-propose---batch)).

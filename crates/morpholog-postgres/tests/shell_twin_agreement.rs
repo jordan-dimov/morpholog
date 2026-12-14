@@ -28,6 +28,9 @@ const CASES: &[&str] = &[
     "postgres://:5432/db?port=55432",
     "postgres:///db?port=55432&host=/tmp",
     "postgres:///db?port=55432&hostaddr=127.0.0.1",
+    "postgres:///db?hostaddr=192.0.2.7&hostaddr=2001:db8::7",
+    "postgres:///db?hostaddr=",
+    "postgres://localhost/db?hostaddr=127.0.0.1",
     "postgres:///db?hostx=1&port=55432",
     "postgres://localhost:55432/db",
     "not-a-url",
@@ -218,8 +221,8 @@ fn claim_socket_name() -> (u32, Created) {
 
 /// The socket branch, on any machine: a file named as a server socket for
 /// a port nothing uses, in the last directory sqlx looks in, so both sides
-/// must find it and name that directory as the host. With `PGHOST` set,
-/// both must leave the host alone instead.
+/// must find it and name that directory as the host. With `PGHOST` or
+/// `PGHOSTADDR` set no socket is looked for, and only agreement is checked.
 #[test]
 fn the_twin_names_the_socket_directory_identically() {
     let (port, _socket) = claim_socket_name();
@@ -228,9 +231,12 @@ fn the_twin_names_the_socket_directory_identically() {
     let shell = shell_sqlx_url(&path, &url);
     let rust = morpholog_postgres::with_connection_defaults(&url);
     assert_eq!(shell, rust, "the twin disagrees on {url}");
-    let pghost = ["PGHOSTADDR", "PGHOST"]
+    if ["PGHOSTADDR", "PGHOST"]
         .iter()
-        .any(|key| std::env::var(key).is_ok_and(|v| !v.is_empty()));
+        .any(|key| std::env::var(key).is_ok_and(|v| !v.is_empty()))
+    {
+        return;
+    }
     let dir = ["/var/run/postgresql", "/private/tmp", "/tmp"]
         .into_iter()
         .find(|d| {
@@ -240,19 +246,12 @@ fn the_twin_names_the_socket_directory_identically() {
                     .exists()
         })
         .expect("/tmp is a candidate");
-    let expected = if pghost {
-        url.clone()
-    } else {
-        format!("{url}&host={dir}")
-    };
-    assert_eq!(rust, expected);
-    if !pghost {
-        let opts: sqlx::postgres::PgConnectOptions = rust.parse().expect("the filled URL parses");
-        assert_eq!(
-            opts.get_socket().map(|p| p.to_string_lossy().into_owned()),
-            Some(dir.to_string()),
-            "sqlx connects through the socket directory"
-        );
-        assert_eq!(opts.get_port(), u16::try_from(port).unwrap());
-    }
+    assert_eq!(rust, format!("{url}&host={dir}"));
+    let opts: sqlx::postgres::PgConnectOptions = rust.parse().expect("the filled URL parses");
+    assert_eq!(
+        opts.get_socket().map(|p| p.to_string_lossy().into_owned()),
+        Some(dir.to_string()),
+        "sqlx connects through the socket directory"
+    );
+    assert_eq!(opts.get_port(), u16::try_from(port).unwrap());
 }

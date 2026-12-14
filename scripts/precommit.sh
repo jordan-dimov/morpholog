@@ -154,7 +154,7 @@ sqlx_cache() {
         echo '  DATABASE_URL not set; skipping (CI checks the cache against the schema).'
     elif ! cargo sqlx --version >/dev/null 2>&1; then
         echo '  sqlx-cli not installed; skipping. Install it with:'
-        echo '    cargo install sqlx-cli --version 0.9.0 --no-default-features --features postgres,rustls'
+        echo '    cargo install sqlx-cli --version 0.9.1 --no-default-features --features postgres,rustls'
     else
         CARGO_TARGET_DIR=target/gate-sqlx DATABASE_URL="$(sqlx_url "$DATABASE_URL")" \
             SQLX_OFFLINE=false \
