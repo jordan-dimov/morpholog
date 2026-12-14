@@ -164,8 +164,8 @@ async fn assert_required_indexes_used(pool: &PgPool, program: &Program, planner_
     ];
     for inv in &set.invariants {
         let filter = match inv.case_filter(&asserted, &[]) {
-            CaseFilter::Bounded(cases) => Some(cases.filter()),
-            CaseFilter::Unbounded => None,
+            CaseFilter::Bounded(cases) => inv.bound(Some(&cases)),
+            CaseFilter::Unbounded => inv.bound(None),
             CaseFilter::Untouched => {
                 panic!("{}: the probe delta touches every ledger rule", inv.name)
             }
@@ -970,5 +970,127 @@ transformation add_line(x, line, q):
     assert_eq!(
         relation_locks, 0,
         "the case-bound check took a relation lock"
+    );
+}
+
+/// The rows every step of a plan handled, kept or dropped, as the run
+/// counted them: the work, whatever plan the planner chose.
+async fn rows_handled(pool: &PgPool, sql: &str) -> f64 {
+    fn walk(node: &serde_json::Value) -> f64 {
+        match node {
+            serde_json::Value::Object(map) => {
+                let read = |key: &str| map.get(key).and_then(serde_json::Value::as_f64);
+                let own: f64 = [
+                    "Actual Rows",
+                    "Rows Removed by Filter",
+                    "Rows Removed by Join Filter",
+                ]
+                .iter()
+                .filter_map(|key| read(key))
+                .sum();
+                own * read("Actual Loops").unwrap_or(0.0) + map.values().map(walk).sum::<f64>()
+            }
+            serde_json::Value::Array(items) => items.iter().map(walk).sum(),
+            _ => 0.0,
+        }
+    }
+    let plan: serde_json::Value = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, FORMAT JSON) {sql}"
+    )))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+    .get(0);
+    walk(&plan)
+}
+
+/// Ten orders on a resting book compared every buy with every sell on
+/// the contracts they touched: 2.4 seconds at 8,000 orders, and a first
+/// act of 8,000 orders had not ended after ten minutes (#965). Asked for
+/// the highest bid and the lowest ask first, the check handles each
+/// resting order a few times, whichever plan serves it.
+#[tokio::test]
+async fn a_check_of_one_side_against_the_other_handles_orders_not_pairs() {
+    const BOOK: &str = "program book
+predicate Resting(order: Subject, contract: Subject, side: Subject, price: Decimal)
+    unique by (order)
+invariant never_crossed:
+    Resting(_, c, #buy, bid) and Resting(_, c, #sell, ask) implies bid < ask
+transformation rest(order, contract, side, price):
+    admit Resting(order, contract, side, price)
+";
+    const HELD: i64 = 8000;
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let program = morpholog_surface::parse_program(BOOK).expect("parses");
+    let pg = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+    provision_indexes(&pool, &[&pg], false).await.unwrap();
+    sqlx::query(
+        "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+         SELECT 'Resting', jsonb_build_array(
+                    jsonb_build_object('type', 'subject', 'value', 'o' || i),
+                    jsonb_build_object('type', 'subject', 'value', 'c' || (i % 20)),
+                    jsonb_build_object('type', 'subject', 'value',
+                                       CASE WHEN i % 40 < 20 THEN 'buy' ELSE 'sell' END),
+                    jsonb_build_object('type', 'decimal', 'value',
+                                       (CASE WHEN i % 40 < 20 THEN 50 - i % 9 ELSE 51 + i % 9 END)::text)),
+                gen_random_uuid()
+         FROM generate_series(1, $1) i",
+    )
+    .bind(HELD)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("ANALYZE morpholog.claims")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let set = compiled_set(&program);
+    let inv = set
+        .invariants
+        .iter()
+        .find(|i| i.name.as_str() == "never_crossed")
+        .unwrap();
+    // Orders already in the book, so the state is the one after the act.
+    let act: Vec<_> = [1, 21, 41, 61, 81, 2, 22, 42, 62, 82]
+        .into_iter()
+        .map(|i| {
+            let (side, price) = if i % 40 < 20 {
+                ("buy", 50 - i % 9)
+            } else {
+                ("sell", 51 + i % 9)
+            };
+            claim_instance(
+                "Resting",
+                &[
+                    subj(&format!("o{i}")),
+                    subj(&format!("c{}", i % 20)),
+                    subj(side),
+                    dec(price),
+                ],
+            )
+        })
+        .collect();
+    let CaseFilter::Bounded(cases) = inv.case_filter(&act, &[]) else {
+        panic!("the orders bound the rule to their contracts");
+    };
+    #[expect(clippy::cast_precision_loss, reason = "a small count")]
+    let held = HELD as f64;
+    // Two contracts of twenty are touched.
+    for (what, bound, orders) in [
+        ("the orders' cases", inv.bound(Some(&cases)), held / 10.0),
+        ("the whole book", inv.bound(None), held),
+    ] {
+        let handled = rows_handled(&pool, &inv.violation_sql(bound.as_deref())).await;
+        assert!(
+            handled < 10.0 * orders,
+            "{what}: {handled} rows handled for {orders} orders"
+        );
+    }
+    let pairs = rows_handled(&pool, &inv.violation_sql(Some(&cases.filter()))).await;
+    assert!(
+        pairs > 10.0 * held,
+        "the pairs are what the extremes save: {pairs}"
     );
 }

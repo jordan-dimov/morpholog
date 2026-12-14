@@ -47,6 +47,8 @@ mod derived_differential;
 mod error;
 #[cfg(test)]
 mod exact_oracle;
+#[cfg(test)]
+mod extremes_differential;
 mod history;
 #[cfg(test)]
 mod history_differential;

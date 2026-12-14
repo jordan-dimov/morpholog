@@ -82,6 +82,8 @@ use uuid::Uuid;
 use crate::error::{PgError, classify};
 use crate::sql_quote::{quote_ident, quote_literal};
 
+use extremes::Extremes;
+
 /// Why one invariant is outside the compiled fragment. Typed so tests and
 /// callers dispatch on the variant, never on message text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,6 +378,18 @@ pub(crate) async fn disable_jit(tx: &mut Transaction<'_, Postgres>) -> Result<()
 }
 
 impl CompiledInvariantSet {
+    /// The same checks with no extremes to narrow them, and how many had
+    /// any: what the differential holds the narrowed ones to.
+    #[cfg(test)]
+    pub(crate) fn without_extremes(mut self) -> (Self, usize) {
+        let narrowed = self
+            .invariants
+            .iter_mut()
+            .filter_map(|i| i.extremes.take())
+            .count();
+        (self, narrowed)
+    }
+
     /// The first violating invariant in programme order with its witness,
     /// or `None` when every check holds. Runs inside the caller's
     /// transaction, over the claims table after the delta was written. The
@@ -440,8 +454,8 @@ impl CompiledInvariantSet {
                     CaseFilter::Unbounded => None,
                 },
             };
-            let case_filter = cases.as_ref().map(BoundedCases::filter);
-            let sql = inv.violation_sql(case_filter.as_deref());
+            let bound = inv.bound(cases.as_ref());
+            let sql = inv.violation_sql(bound.as_deref());
             // Safe: this module renders the SQL from a validated programme,
             // with identifiers quoted, literals escaped and the name comment
             // neutralised.
@@ -452,7 +466,7 @@ impl CompiledInvariantSet {
             if row.is_none() {
                 continue;
             }
-            for error_sql in inv.error_sqls(case_filter.as_deref(), steps)? {
+            for error_sql in inv.error_sqls(bound.as_deref(), steps)? {
                 let erroring = sqlx::query(sqlx::AssertSqlSafe(error_sql))
                     .fetch_optional(&mut **tx)
                     .await
@@ -467,7 +481,7 @@ impl CompiledInvariantSet {
                     }
                 }
             }
-            let d = inv.diagnose(tx, cases.as_ref(), steps).await?;
+            let d = inv.diagnose(tx, cases.as_ref(), bound, steps).await?;
             return Ok(Some(SqlViolation {
                 name: inv.name.clone(),
                 version: inv.version,
@@ -978,7 +992,12 @@ struct Case {
 
 impl Case {
     fn conjunction(&self) -> String {
-        self.seeks
+        self.over(&self.seeks)
+    }
+
+    /// The case over `seeks`, another rendering of its columns.
+    fn over(&self, seeks: &[String]) -> String {
+        seeks
             .iter()
             .zip(&self.keys)
             .map(|(seek, key)| format!("({seek}) = {key}"))
@@ -999,6 +1018,18 @@ impl BoundedCases {
     /// as many groups as shapes of case, a handful, so finding a case's
     /// group is no search over the cases.
     pub(crate) fn filter(&self) -> String {
+        let groups = self.groups();
+        if groups.is_empty() {
+            return "(false)".to_string();
+        }
+        let arms: Vec<String> = groups
+            .iter()
+            .map(|(seeks, members)| group_filter(seeks, members))
+            .collect();
+        format!("({})", arms.join(") OR ("))
+    }
+
+    fn groups(&self) -> Vec<(&[String], Vec<&Case>)> {
         let mut groups: Vec<(&[String], Vec<&Case>)> = Vec::new();
         for case in &self.cases {
             match groups
@@ -1009,17 +1040,7 @@ impl BoundedCases {
                 None => groups.push((&case.seeks, vec![case])),
             }
         }
-        if groups.is_empty() {
-            return "(false)".to_string();
-        }
-        let arms: Vec<String> = groups
-            .iter()
-            .map(|(seeks, members)| match members.as_slice() {
-                [only] => only.conjunction(),
-                _ => group_filter(seeks, members),
-            })
-            .collect();
-        format!("({})", arms.join(") OR ("))
+        groups
     }
 
     /// The index of the first case a row matches, for an `ORDER BY`.
@@ -1037,6 +1058,9 @@ impl BoundedCases {
 /// cases give it, and, over more than one column, the tuple one of the
 /// cases'.
 fn group_filter(seeks: &[String], members: &[&Case]) -> String {
+    if let [only] = members {
+        return only.over(seeks);
+    }
     let mut parts: Vec<String> = seeks
         .iter()
         .enumerate()
@@ -1083,6 +1107,8 @@ pub(crate) struct CompiledInvariant {
     case_cols: BTreeMap<Var, ColRef>,
     sql_select_from_where: String,
     sql_order_limit: String,
+    /// The keys the rule can fail for, where two patterns' extremes tell.
+    extremes: Option<Extremes>,
     /// The scopes the kernel could raise in, in its evaluation order,
     /// asked one at a time only after a violation row was found: the
     /// violation query stops at its first row, and an error must win over
@@ -1539,8 +1565,18 @@ impl Chosen {
 }
 
 impl CompiledInvariant {
+    /// What every query of this check is narrowed to: the touched cases,
+    /// and the keys whose extremes say the rule can fail there.
+    pub(crate) fn bound(&self, cases: Option<&BoundedCases>) -> Option<String> {
+        let extremes = self.extremes.as_ref().and_then(|e| e.condition(cases));
+        match (cases.map(BoundedCases::filter), extremes) {
+            (Some(filter), Some(extremes)) => Some(format!("({filter})\n  AND {extremes}")),
+            (filter, extremes) => filter.or(extremes),
+        }
+    }
+
     /// The violation query. `case_filter` is a bound from
-    /// [`Self::case_filter`]; `None` is the full check.
+    /// [`Self::bound`]; `None` is the full check, its rows unnarrowed.
     pub(crate) fn violation_sql(&self, case_filter: Option<&str>) -> String {
         let stage = if case_filter.is_some() { 2 } else { 1 };
         let mut sql = format!(
@@ -1604,6 +1640,7 @@ impl CompiledInvariant {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         cases: Option<&BoundedCases>,
+        mut bound: Option<String>,
         steps: &[DeltaStep],
     ) -> Result<Diagnosed, PgError> {
         let Some(d) = &self.diagnosis else {
@@ -1628,7 +1665,7 @@ impl CompiledInvariant {
         let mut bounded = cases;
         let mut witness = BTreeMap::new();
         loop {
-            let level_cases = bounded.take();
+            let (level_cases, level_bound) = (bounded.take(), bound.take());
             if let Some(choice) = &level.choice {
                 let mut sql = format!(
                     "{label}\nSELECT {}{}\nWHERE {}",
@@ -1636,8 +1673,8 @@ impl CompiledInvariant {
                     chosen.sources_clause(&choice.from),
                     chosen.pins(&choice.where_)
                 );
-                if let Some(cases) = level_cases {
-                    let _ = write!(sql, "\n  AND ({})", cases.filter());
+                if let Some(bound) = level_bound {
+                    let _ = write!(sql, "\n  AND ({bound})");
                 }
                 let mut order_by = Vec::new();
                 if let Some(cases) = level_cases {
@@ -2509,6 +2546,17 @@ fn compile_invariant(
         | Prop::In(..)) => generic_denial(other, &mut ctx)?,
     };
 
+    let extremes = if let Prop::Implies { left, right }
+    | Prop::Forall {
+        source: left,
+        body: right,
+        ..
+    } = &inv.body
+    {
+        Extremes::of(left, right, &case_cols, &mut ctx)?
+    } else {
+        None
+    };
     let plan = ImpactPlan::with_definitions(inv, definitions);
     let (required_indexes, case_indexes) = match uniqueness_key(inv) {
         // Every case pins the key on the first row, and the second joins
@@ -2543,6 +2591,7 @@ fn compile_invariant(
         case_cols,
         sql_select_from_where: select_from_where,
         sql_order_limit: order_limit,
+        extremes,
         probe_scopes: error,
         diagnosis,
         values: ctx.values,
@@ -3726,6 +3775,16 @@ fn exact_amount(operand: &Operand) -> Option<String> {
     })
 }
 
+/// The SQL operator of an ordering.
+fn in_order(op: CompareOp) -> &'static str {
+    match op {
+        CompareOp::Le => "<=",
+        CompareOp::Lt => "<",
+        CompareOp::Ge => ">=",
+        CompareOp::Gt => ">",
+    }
+}
+
 /// An ordered comparison. Where the kernel raises (an operand of another
 /// kind, two quantities of two units), the SQL carries it as data.
 fn ordered_sql(
@@ -3742,12 +3801,7 @@ fn ordered_sql(
     ctx.materialise = outside;
     let (l, r) = rendered?;
     let exact = l.exact || r.exact;
-    let op = match op {
-        CompareOp::Le => "<=",
-        CompareOp::Lt => "<",
-        CompareOp::Ge => ">=",
-        CompareOp::Gt => ">",
-    };
+    let op = in_order(op);
     // Decimals and quantities compare by their values' flavour, not the
     // declaration's: an amount and the unit each value carries, ordered
     // only where the kernel would order them. What a literal or a sum
@@ -4218,6 +4272,7 @@ fn literal_operand(value: &Value) -> Result<Operand, CompileReason> {
 }
 
 mod arith;
+mod extremes;
 mod live;
 pub(crate) use live::{LIVE_METADATA, compile_derived};
 
