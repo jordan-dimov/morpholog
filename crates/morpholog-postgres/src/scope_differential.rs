@@ -726,13 +726,14 @@ transformation t(out, item):
 ",
     ),
     (
-        "exists_shadows_parameter",
-        "program exists_shadows_parameter
+        "called_exists_shares_a_name",
+        "program called_exists_shares_a_name
 predicate Ship(s: Subject, order: Subject)
 predicate Sent(s: Subject)
 predicate Out(t: Subject)
+define unsent(order): exists s: Ship(s, order) and not Sent(s)
 transformation t(out, order, s):
-    require not (exists s: Ship(s, order) and not Sent(s))
+    require not unsent(order)
     admit Out(out)
 ",
     ),
@@ -1972,8 +1973,9 @@ fn a_key_found_inside_a_proposition_keys_the_reads_after_it() {
         keyed_by(&[&[(0, field_of("Alloc", 0, &by_item))]])
     );
 
-    // The binder of an `exists` is its own, not the parameter it shadows.
-    let p = plan_of("exists_shadows_parameter");
+    // The binder of an `exists` in a definition is its own, not the
+    // caller's parameter of that name.
+    let p = plan_of("called_exists_shares_a_name");
     assert_eq!(
         p.reads[&"Sent".into()],
         keyed_by(&[&[(0, field_of("Ship", 0, &[(1, param_of("order"))]))]])
