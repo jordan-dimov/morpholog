@@ -6,8 +6,9 @@
 use chumsky::input::ValueInput;
 use chumsky::prelude::*;
 use morpholog_core::{
-    ArgDecl, Definition, DerivedClaim, DerivedValue, Discipline, IntentDecl, Invariant,
-    InvariantOrigin, PredicateArgKind, PredicateDecl, Program, Transformation, Unit, Var,
+    ArgDecl, DeclaredKind, Definition, DerivedClaim, DerivedValue, Discipline, IntentDecl,
+    Invariant, InvariantOrigin, PredicateArgKind, PredicateDecl, Program, Transformation, Unit,
+    Var,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -483,7 +484,11 @@ where
     // intent_decl ::= "intent" Ident "(" arg_list? ")"
     let intent_decl = just(Token::KwIntent)
         .ignore_then(ident)
-        .then(arg_list.delimited_by(just(Token::LParen), just(Token::RParen)))
+        .then(
+            arg_list
+                .clone()
+                .delimited_by(just(Token::LParen), just(Token::RParen)),
+        )
         .map_with(|(name, args), e| {
             let span: SimpleSpan = e.span();
             TopLevelDecl::Intent(
@@ -641,14 +646,19 @@ where
         });
 
     // transformation_decl ::= "transformation" Ident "(" param-list ")" ":" Indent stmt+ Dedent
-    // param ::= Ident (":" kind_with_unit)?
+    // param ::= Ident (":" (kind_with_unit | "Collection" "(" arg_list ")"))?
     //
-    // A parameter may declare its kind; one that does not has it inferred from the body.
+    // A parameter may declare its kind, or the fields of the rows it holds; one that does not
+    // has its kind inferred from the body.
+    let rows = just(Token::Kind(PredicateArgKind::Collection))
+        .ignore_then(arg_list.delimited_by(just(Token::LParen), just(Token::RParen)))
+        .map(DeclaredKind::Rows);
+    let declared_kind = rows.or(kind_with_unit.map(DeclaredKind::Value));
     let param_list = ident
-        .then(just(Token::Colon).ignore_then(kind_with_unit).or_not())
+        .then(just(Token::Colon).ignore_then(declared_kind).or_not())
         .separated_by(just(Token::Comma))
         .allow_trailing()
-        .collect::<Vec<(String, Option<PredicateArgKind>)>>();
+        .collect::<Vec<(String, Option<DeclaredKind>)>>();
     // Keep each top-level statement's span, so a finding can point at the statement.
     let transformation_body = just(Token::Indent)
         .ignore_then(
@@ -669,7 +679,7 @@ where
         .then(transformation_body)
         .map_with(|((name, parameters), body), e| {
             let span: SimpleSpan = e.span();
-            let (parameters, declared_kinds): (Vec<String>, Vec<Option<PredicateArgKind>>) =
+            let (parameters, declared_kinds): (Vec<String>, Vec<Option<DeclaredKind>>) =
                 parameters.into_iter().unzip();
             let (body, stmt_spans): (Vec<_>, Vec<_>) =
                 super::mint::name_the_mints(&parameters, body)

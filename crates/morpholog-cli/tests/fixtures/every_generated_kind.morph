@@ -10,3 +10,8 @@ intent FillBooked(order_id: Subject, qty: Decimal, on: Date, at: Timestamp, firm
 transformation book(order_id, qty, on, at, firm, cost, took):
     admit Fill(order_id, qty, on, at, firm, cost, took)
     emit FillBooked(order_id, qty, on, at, firm, cost, took)
+
+-- The same kinds as the fields of a row.
+transformation book_all(fills: Collection(order_id: Subject, qty: Decimal, on: Date, at: Timestamp, firm: Bool, cost: Decimal[USD], took: Duration)):
+    for (order_id, qty, on, at, firm, cost, took) in fills:
+        admit Fill(order_id, qty, on, at, firm, cost, took)

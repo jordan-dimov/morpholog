@@ -43,6 +43,7 @@ def committed(row: int) -> str:
         {
             "actor": {"type": "subject", "value": "teller"},
             "asserted_claims": [],
+            "new_claims": 0,
             "emitted_intents": [],
             "drawn_subjects": [],
             "retracted_claims": [],

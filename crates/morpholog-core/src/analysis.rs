@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::definitions::DefinitionTable;
 use crate::fold::{Node, walk_prop, walk_prop_scoped, walk_stmt, walk_value, walk_value_scoped};
 use crate::ir::{
-    CompareOp, Definition, DefinitionName, DerivedClaim, OrderedDomain, PredicateArgKind,
+    ArgDecl, CompareOp, Definition, DefinitionName, DerivedClaim, OrderedDomain, PredicateArgKind,
     PredicateName, Program, Prop, Stmt, Term, TransformationName, ValueExpr, Var,
 };
 use crate::validate::ValidatedProgram;
@@ -672,6 +672,10 @@ pub enum ParamKind {
     /// nest. If the loop variable's kind is never known, the parameter
     /// stays `Concrete(Collection)` instead.
     Collection(Box<ParamKind>),
+    /// A parameter that declares its rows: `Collection(day: Date, ..)`.
+    /// The declaration is the whole contract; the body cannot widen or
+    /// narrow it.
+    Rows(Vec<ArgDecl>),
 }
 
 /// Errors from per-transformation argument-kind analysis. Validation errors
@@ -895,7 +899,10 @@ fn related_in(body: &[Stmt], mut env: Deps, rule: &str, found: &mut Option<BTree
                 body,
             } => {
                 let mut inner = env.clone();
-                inner.insert(binding.clone(), reads(&names_in_value(collection), &env));
+                let read = reads(&names_in_value(collection), &env);
+                for name in binding.names() {
+                    inner.insert(name.clone(), read.clone());
+                }
                 related_in(body, inner, rule, found);
             }
             Stmt::ForEach { args, body, .. } => {

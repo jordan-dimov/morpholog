@@ -234,6 +234,7 @@
         "transition_id",
         "actor",
         "asserted_claims",
+        "new_claims",
         "retracted_claims",
         "emitted_intents",
         "drawn_subjects"
@@ -243,6 +244,7 @@
         "transition_id": { "type": "string", "format": "uuid" },
         "actor": { "$ref": "#/$defs/tagged_value" },
         "asserted_claims": { "type": "array", "items": { "$ref": "#/$defs/claim_instance" } },
+        "new_claims": { "type": "integer", "minimum": 0, "description": "How many claims the record holds that it did not hold before the act. An admission of a claim already held, a repeat, and a claim retracted and admitted again are in `asserted_claims` and not counted here." },
         "retracted_claims": { "type": "array", "items": { "$ref": "#/$defs/claim_instance" } },
         "emitted_intents": { "type": "array", "items": { "$ref": "#/$defs/intent_instance" } },
         "drawn_subjects": {
@@ -295,6 +297,7 @@
         "transition_id",
         "actor",
         "asserted_claims",
+        "new_claims",
         "retracted_claims",
         "emitted_intents",
         "drawn_subjects"
@@ -304,6 +307,7 @@
         "transition_id": { "type": "string", "format": "uuid" },
         "actor": { "$ref": "#/$defs/tagged_value" },
         "asserted_claims": { "type": "array", "items": { "$ref": "#/$defs/claim_instance" } },
+        "new_claims": { "type": "integer", "minimum": 0, "description": "How many claims the record holds that it did not hold before the act. An admission of a claim already held, a repeat, and a claim retracted and admitted again are in `asserted_claims` and not counted here." },
         "retracted_claims": { "type": "array", "items": { "$ref": "#/$defs/claim_instance" } },
         "emitted_intents": { "type": "array", "items": { "$ref": "#/$defs/intent_instance" } },
         "drawn_subjects": {
@@ -760,6 +764,7 @@
             "transition_id",
             "actor",
             "asserted_claims",
+            "new_claims",
             "retracted_claims",
             "emitted_intents",
             "drawn_subjects"
@@ -770,6 +775,7 @@
             "transition_id": { "type": "string", "format": "uuid" },
             "actor": { "$ref": "#/$defs/tagged_value" },
             "asserted_claims": { "type": "array", "items": { "$ref": "#/$defs/claim_instance" } },
+            "new_claims": { "type": "integer", "minimum": 0, "description": "How many claims the record holds that it did not hold before the act. An admission of a claim already held, a repeat, and a claim retracted and admitted again are in `asserted_claims` and not counted here." },
             "retracted_claims": { "type": "array", "items": { "$ref": "#/$defs/claim_instance" } },
             "emitted_intents": { "type": "array", "items": { "$ref": "#/$defs/intent_instance" } },
             "drawn_subjects": {
@@ -878,7 +884,7 @@
         "pre_state_unavailable", "subject_source_exhausted", "division_by_zero",
         "round_quantum_not_positive", "period_span_not_positive", "period_index_not_whole",
         "arith_out_of_range", "empty_extremum",
-        "unknown_definition", "claim_kind_mismatch", "argument_kind_mismatch",
+        "unknown_definition", "claim_kind_mismatch", "argument_kind_mismatch", "argument_row_mismatch",
         "intent_kind_mismatch"
       ]
     },

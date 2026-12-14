@@ -112,6 +112,17 @@ transformation unflag(order, confirmed: Bool):
     require Flagged(order)
     retract Flagged(order)
 
+transformation place_all(desk, orders: Collection(id: Subject, qty: Decimal)):
+    -- A parameter may declare its rows: the fields a caller sends for
+    -- each. The loop takes a row apart by place, or by field name with
+    -- `..` for the rest. A refusal inside says which row it was at.
+    require within_mandate: Mandate(actor, desk, _)
+    for (id, qty) in orders:
+        require whole: qty % 1 = 0
+        admit Order(id, actor, qty)
+    for (id: placed, ..) in orders:
+        require unflagged: not Flagged(placed)
+
 transformation withdraw_mandate(trader, desk):
     -- A retract takes a pattern: name the key, elide the rest with `..`.
     -- Every claim that matches goes; none matching is a no-op, so the
@@ -129,7 +140,9 @@ or `emit` argument takes it; a fresh subject matches nothing, so a
 An `if` tests its condition as a `require` does, keeps nothing it
 matched, and runs one block or the other. The `else:` block may be
 left out. A `for` over a pattern runs its block once per claim the
-pattern matches, as `for o in orders` runs it once per element. A gate
+pattern matches, as `for o in orders` runs it once per element, and
+`for (id, qty) in orders` once per row of a parameter that declares its
+rows. A gate
 inside holds for every match. No match is no pass. Every statement
 reads the state as it was when the act began: a claim admitted two
 lines up is not visible to a `require` below it, and every branch and

@@ -283,7 +283,7 @@ impl<'a> Target<'a> {
 fn fixed_value(kind: &ParamKind, text: &str) -> Value {
     let typed = match kind {
         ParamKind::Concrete(PredicateArgKind::Bool) => text.parse::<bool>().ok().map(Value::Bool),
-        ParamKind::Collection(_) => serde_json::from_str::<Value>(text)
+        ParamKind::Collection(_) | ParamKind::Rows(_) => serde_json::from_str::<Value>(text)
             .ok()
             .filter(Value::is_array),
         ParamKind::Concrete(_)

@@ -549,6 +549,7 @@ fn propose_outcome_serialises_with_status_tag() {
             predicate: "Foo".into(),
             args: vec![],
         }],
+        new_claims: 1,
         retracted_claims: vec![],
         emitted_intents: vec![],
         drawn_subjects: vec![],

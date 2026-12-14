@@ -20,9 +20,9 @@
 use morpholog_core::ir_builder::*;
 use morpholog_core::{
     ArgDecl, ArithOp, Claim, CompareOp, Definition, DerivedClaim, DerivedValue, Discipline,
-    IntentDecl, Invariant, OrderedDomain, PredicateArgKind, PredicateDecl, PredicateName, Program,
-    Prop, Stmt, SumSeed, Term, Transformation, ValidationError, Value, ValueExpr, Var,
-    lower_sum_seeds,
+    IntentDecl, Invariant, LoopBinding, OrderedDomain, PredicateArgKind, PredicateDecl,
+    PredicateName, Program, Prop, Stmt, SumSeed, Term, Transformation, ValidationError, Value,
+    ValueExpr, Var, lower_sum_seeds,
 };
 use proptest::prelude::*;
 
@@ -232,7 +232,7 @@ fn arb_stmt() -> impl Strategy<Value = Stmt> {
             prop::collection::vec(inner, 1..3),
         )
             .prop_map(|(binding, collection, body)| Stmt::For {
-                binding: binding.into(),
+                binding: LoopBinding::Item(binding.into()),
                 collection,
                 body,
             })
@@ -509,7 +509,7 @@ fn deeply_nested_for_statements_are_rejected_not_overflowed() {
     })];
     for _ in 0..DEPTH {
         body = vec![Stmt::For {
-            binding: "x".into(),
+            binding: LoopBinding::Item("x".into()),
             collection: ValueExpr::Term(Term::Var("c".into())),
             body,
         }];
@@ -547,7 +547,7 @@ fn a_body_too_deep_for_any_stack_is_refused_before_it_is_walked() {
     })];
     for _ in 0..HOSTILE {
         deep_for = vec![Stmt::For {
-            binding: "x".into(),
+            binding: LoopBinding::Item("x".into()),
             collection: ValueExpr::Term(Term::Var("c".into())),
             body: deep_for,
         }];

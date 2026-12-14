@@ -661,7 +661,7 @@ pub fn format_stmt_source(p: &Program, s: &Stmt, depth: usize) -> String {
     )
 }
 
-fn fmt_value(e: &ValueExpr, ctx: FormatContext) -> String {
+pub(crate) fn fmt_value(e: &ValueExpr, ctx: FormatContext) -> String {
     match e {
         ValueExpr::Term(t) => format_term(t),
         ValueExpr::Sum {

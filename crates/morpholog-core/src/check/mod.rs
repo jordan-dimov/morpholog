@@ -26,13 +26,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::analysis::{ParamKind, project};
 use crate::fold;
-use crate::format::{arith_token, compare_token};
+use crate::format::{FormatContext, arith_token, compare_token, fmt_value};
 
 pub(crate) mod grid;
+mod rows;
 use crate::ir::{
-    ArithOp, Builtin, CompareOp, OrderedDomain, PredicateArgKind, PredicateDecl, Program, Prop,
-    RuleName, Stmt, SumSeed, Term, Value, ValueExpr, Var, arith_result_kind,
-    arith_unique_counterpart,
+    ArithOp, Builtin, CompareOp, DeclaredKind, LoopBinding, OrderedDomain, PredicateArgKind,
+    PredicateDecl, Program, Prop, RuleName, Stmt, SumSeed, Term, Transformation, Value, ValueExpr,
+    Var, arith_result_kind, arith_unique_counterpart,
 };
 use crate::validate::{ValidationContext, ValidationError, VocabularyKind};
 
@@ -336,6 +337,12 @@ impl Scope {
     fn new() -> Self {
         Self::default()
     }
+
+    /// Bind a loop's name: its own, whatever the name meant outside.
+    fn bind_fresh(&mut self, name: &Var, cells: &mut Cells) {
+        self.bound.bind(name);
+        self.kinds.rebind(name, cells);
+    }
 }
 
 /// Whether a reference binds its variables or consumes them. A claim
@@ -371,6 +378,8 @@ struct CheckCtx<'a> {
     /// Each transformation's input contract, read off its parameters'
     /// cells after the walk.
     param_kinds: BTreeMap<String, Vec<(Var, ParamKind)>>,
+    /// The transformation being walked, for what its parameters declare.
+    transformation: Option<&'a Transformation>,
     sum_seeds: HashMap<*const ValueExpr, SumSeed>,
 }
 
@@ -429,6 +438,7 @@ pub(crate) struct Checked {
 /// order of diagnostics is predictable.
 pub(crate) fn check_program(program: &Program) -> Checked {
     let mut cx = CheckCtx {
+        transformation: None,
         derived_heads: program
             .derived_claims
             .iter()
@@ -742,6 +752,8 @@ pub(crate) fn check_program(program: &Program) -> Checked {
     }
 
     for transformation in &program.transformations {
+        cx.errors.extend(rows::declaration_errors(transformation));
+        cx.transformation = Some(transformation);
         let mut scope = Scope::new();
         // Parameters arrive bound and untyped, so their kind refines on
         // first use.
@@ -754,7 +766,8 @@ pub(crate) fn check_program(program: &Program) -> Checked {
             let declared = transformation
                 .declared_kinds
                 .get(i)
-                .and_then(Option::as_ref);
+                .and_then(Option::as_ref)
+                .map(DeclaredKind::kind);
             let entry = match declared {
                 Some(PredicateArgKind::Any) | None => InferredKind::UnknownOrAny,
                 Some(kind) => InferredKind::Known(kind.clone()),
@@ -814,6 +827,8 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                 statement: Some(index),
             };
             decision_time_misuse(stmt, &cx.context, &mut cx.errors);
+            cx.errors
+                .extend(rows::use_errors(transformation, stmt, &cx.context));
             cx.walk_stmt(stmt, &mut scope);
         }
 
@@ -841,9 +856,10 @@ pub(crate) fn check_program(program: &Program) -> Checked {
             .iter()
             .zip(param_cells)
             .map(|(param, cell)| {
-                let kind = match cell {
-                    Some(cell) => cx.cells.contract(cell),
-                    None => ParamKind::Unconstrained,
+                let kind = match (transformation.declared_kind(param), cell) {
+                    (Some(DeclaredKind::Rows(fields)), _) => ParamKind::Rows(fields.clone()),
+                    (_, Some(cell)) => cx.cells.contract(cell),
+                    (_, None) => ParamKind::Unconstrained,
                 };
                 (param.clone(), kind)
             })
@@ -1307,15 +1323,42 @@ impl CheckCtx<'_> {
                 // A clone, so loop bindings do not leak out. The binding
                 // is the loop's own name, as in `forall`.
                 let mut scoped = scope.clone();
-                scoped.bound.bind(binding);
-                scoped.kinds.rebind(binding, &mut self.cells);
-                if let Some(element) = self.generated_element(collection, scope) {
-                    self.observe_or_report(&mut scoped, binding, InferredKind::Known(element));
+                let fields = self
+                    .transformation
+                    .and_then(|t| rows::declared_rows(t, collection));
+                if let Some(problem) = rows::loop_problem(
+                    binding,
+                    &fmt_value(collection, FormatContext::DIAGNOSTIC),
+                    fields,
+                ) {
+                    self.errors.push(ValidationError::RowLoop {
+                        problem,
+                        context: self.context.clone(),
+                    });
+                }
+                match binding {
+                    LoopBinding::Item(name) => {
+                        scoped.bind_fresh(name, &mut self.cells);
+                        if let Some(element) = self.generated_element(collection, scope) {
+                            self.observe_or_report(&mut scoped, name, InferredKind::Known(element));
+                        }
+                    }
+                    LoopBinding::Row(places) => {
+                        for (i, name) in places.iter().enumerate() {
+                            let Some(name) = name else { continue };
+                            scoped.bind_fresh(name, &mut self.cells);
+                            if let Some(field) = fields.and_then(|f| f.get(i)) {
+                                let kind = InferredKind::Known(field.kind.clone());
+                                self.observe_or_report(&mut scoped, name, kind);
+                            }
+                        }
+                    }
                 }
                 for inner in body {
                     self.walk_stmt(inner, &mut scoped);
                 }
                 if let ValueExpr::Term(Term::Var(over)) = collection
+                    && let LoopBinding::Item(binding) = binding
                     && let (Some(over), Some(each)) =
                         (scope.kinds.cell(over), scoped.kinds.cell(binding))
                 {
@@ -2746,7 +2789,9 @@ fn decision_time_misuse(
         {
             errors.push(named("a let value"));
         }
-        fold::Node::Stmt(Stmt::For { binding, .. }) if binding.as_str() == DECIDED_AT => {
+        fold::Node::Stmt(Stmt::For { binding, .. })
+            if binding.names().any(|name| name.as_str() == DECIDED_AT) =>
+        {
             errors.push(named("a for binder"));
         }
         fold::Node::Binder(v) if v.as_str() == DECIDED_AT => {

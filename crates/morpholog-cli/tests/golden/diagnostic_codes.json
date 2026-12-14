@@ -69,6 +69,8 @@
   "reserved_predicate_misdeclared",
   "retracts_append_only",
   "round_quantum_not_positive",
+  "row_declaration",
+  "row_loop",
   "shared_writer",
   "stored_field_count",
   "stored_field_kind",

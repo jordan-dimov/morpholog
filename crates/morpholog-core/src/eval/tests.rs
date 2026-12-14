@@ -877,6 +877,12 @@ fn every_kernel_error_has_one_published_kind() {
             declared: PredicateArgKind::Bool,
             found: PredicateArgKind::Decimal,
         },
+        EvalError::ArgumentRowMismatch {
+            transformation: String::new(),
+            parameter: String::new(),
+            row: 0,
+            problem: String::new(),
+        },
         EvalError::IntentKindMismatch {
             intent: String::new(),
             field: String::new(),

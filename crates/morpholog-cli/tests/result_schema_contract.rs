@@ -170,6 +170,7 @@ fn committed_outcome() -> PgProposalOutcome {
         transition_id: sample_uuid(),
         actor: Subject::from("alex"),
         asserted_claims: vec![kitchen_sink_claim()],
+        new_claims: 1,
         retracted_claims: vec![ClaimInstance {
             predicate: "Flag".into(),
             args: vec![EvalValue::Subject(Subject::from("acct_1"))],
@@ -206,6 +207,7 @@ fn atomic_committed() -> PgAtomicOutcome {
             AtomicAct {
                 actor: actor.clone(),
                 asserted_claims,
+                new_claims: 1,
                 drawn_subjects: sample_draws(),
                 emitted_intents: Vec::new(),
                 retracted_claims: Vec::new(),
@@ -215,6 +217,7 @@ fn atomic_committed() -> PgAtomicOutcome {
             AtomicAct {
                 actor,
                 asserted_claims: Vec::new(),
+                new_claims: 0,
                 drawn_subjects: Vec::new(),
                 emitted_intents,
                 retracted_claims,
@@ -671,6 +674,13 @@ fn traced_run(
                 } => PgProposalOutcome::Committed {
                     transition_id: sample_uuid(),
                     actor: transition.actor.clone(),
+                    new_claims: morpholog_core::effective_delta(
+                        pre,
+                        &asserted_claims,
+                        &retracted_claims,
+                    )
+                    .asserted
+                    .len(),
                     asserted_claims,
                     retracted_claims,
                     emitted_intents,
@@ -3674,34 +3684,34 @@ fn a_gate_row_cannot_carry_an_invariant_version() {
     validate(&with_witness, def, defs, "rejection_row").expect("a gate row with a witness");
 }
 
-/// A committed receipt without `drawn_subjects` is refused: single,
-/// atomic, or a batch row. The goldens carry the key, so they alone would still validate
-/// against a schema that had stopped requiring it.
+/// A committed receipt without its draws or its count of new claims is
+/// refused: single, atomic, or a batch row. The goldens carry both keys,
+/// so they alone would still validate against a schema that had stopped
+/// requiring one.
 #[test]
-fn a_committed_receipt_without_its_draws_is_refused() {
+fn a_committed_receipt_without_a_required_field_is_refused() {
     let schema = result_schema();
     let defs = &schema["$defs"];
     let read = |name: &str| -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(golden_dir().join(name)).unwrap()).unwrap()
     };
-
-    let mut committed = read("committed.json");
-    validate(&committed, &defs["committed"], defs, "committed").expect("the golden validates");
-    committed.as_object_mut().unwrap().remove("drawn_subjects");
-    let err = validate(&committed, &defs["committed"], defs, "committed").unwrap_err();
-    assert!(err.contains("drawn_subjects"), "{err}");
-
-    let mut act = read("transact_committed.json")["acts"][0].clone();
-    validate(&act, &defs["atomic_act"], defs, "atomic_act").expect("the golden's act validates");
-    act.as_object_mut().unwrap().remove("drawn_subjects");
-    let err = validate(&act, &defs["atomic_act"], defs, "atomic_act").unwrap_err();
-    assert!(err.contains("drawn_subjects"), "{err}");
-
-    let mut row = read("batch_committed_receipt.json");
-    validate(&row, &defs["batch_receipt"], defs, "batch_receipt").expect("the golden validates");
-    row.as_object_mut().unwrap().remove("drawn_subjects");
-    let err = validate(&row, &defs["batch_receipt"], defs, "batch_receipt").unwrap_err();
-    assert!(err.contains("drawn_subjects"), "{err}");
+    let receipts = [
+        ("committed", read("committed.json")),
+        (
+            "atomic_act",
+            read("transact_committed.json")["acts"][0].clone(),
+        ),
+        ("batch_receipt", read("batch_committed_receipt.json")),
+    ];
+    for (def, golden) in receipts {
+        validate(&golden, &defs[def], defs, def).expect("the golden validates");
+        for field in ["drawn_subjects", "new_claims"] {
+            let mut without = golden.clone();
+            without.as_object_mut().unwrap().remove(field);
+            let err = validate(&without, &defs[def], defs, def).unwrap_err();
+            assert!(err.contains(field), "{def}: {err}");
+        }
+    }
 }
 
 /// Only `invalid_arguments` may name a parameter: the same receipt under

@@ -71,6 +71,8 @@ codes!(ValidationError {
     DefinitionYieldsNoValue => "definition_yields_no_value",
     InSourceShape => "in_source_not_a_collection",
     DeclaredKindsMisaligned => "declared_kinds_misaligned",
+    RowDeclaration => "row_declaration",
+    RowLoop => "row_loop",
     ParameterNotReferenced => "parameter_not_referenced",
     DuplicateParameter => "duplicate_parameter",
     DuplicateArgName => "duplicate_field",

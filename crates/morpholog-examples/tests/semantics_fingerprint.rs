@@ -117,6 +117,17 @@ fn error(e: &EvalError) -> Value {
             "declared": declared.to_string(),
             "found": found.to_string(),
         }),
+        EvalError::ArgumentRowMismatch {
+            transformation,
+            parameter,
+            row,
+            problem: _,
+        } => json!({
+            "error": "argument_row_mismatch",
+            "transformation": transformation,
+            "parameter": parameter,
+            "row": row,
+        }),
         EvalError::IntentKindMismatch {
             intent,
             field,
@@ -1246,6 +1257,59 @@ transformation tell_both(a, b):
     }
 }
 
+/// Declared rows: each place bound by a loop, every row read against the
+/// record as the act began, and a row that is not one refused before the
+/// body runs.
+fn row_fixtures(out: &mut BTreeMap<String, Fingerprints>) {
+    use morpholog_test_support::{claim_instance, coll, date, dec};
+    let program = morpholog_surface::parse_program(
+        "
+program rows
+
+predicate Cost(day: Date, amount: Decimal)
+    unique by (day)
+
+transformation set(costs: Collection(day: Date, amount: Decimal)):
+    for (d, a) in costs:
+        require positive: a > 0
+        retract Cost(d, _)
+        admit Cost(d, a)
+",
+    )
+    .unwrap();
+    let set = program.transformation("set").unwrap();
+    let (one, two) = (date("2026-01-01"), date("2026-01-02"));
+    let state = State::from_claims(vec![claim_instance("Cost", &[one.clone(), dec(5)])]);
+    let cases = [
+        ("none", vec![]),
+        (
+            "each_replaces_its_own",
+            vec![vec![one.clone(), dec(6)], vec![two.clone(), dec(7)]],
+        ),
+        (
+            "two_for_one_key",
+            vec![vec![one.clone(), dec(6)], vec![one.clone(), dec(7)]],
+        ),
+        (
+            "a_gate_at_the_second",
+            vec![vec![one.clone(), dec(6)], vec![two.clone(), dec(0)]],
+        ),
+        (
+            "a_field_short",
+            vec![vec![one.clone(), dec(6)], vec![two.clone()]],
+        ),
+        (
+            "a_field_of_another_kind",
+            vec![vec![one, dec(6)], vec![dec(7), two]],
+        ),
+    ];
+    for (case, rows) in cases {
+        let args = vec![coll(rows.into_iter().map(coll).collect())];
+        let (input, decided) = proposal_case(&program, set, args, &state);
+        record(out, format!("fixture/rows/{case}"), &input, &decided);
+    }
+}
+
 /// Decimal arithmetic at the edge of what a decimal can hold: a product
 /// and a rounding whose exact result does not fit, beside one that does.
 fn arithmetic_fixtures(out: &mut BTreeMap<String, Fingerprints>) {
@@ -1381,6 +1445,7 @@ fn corpus() -> BTreeMap<String, Fingerprints> {
     exact_fixtures(&mut out);
     bounded_fixtures(&mut out);
     repeated_intent_fixture(&mut out);
+    row_fixtures(&mut out);
     kind_fixtures(&mut out);
     digest_cases(&mut out);
     recursion_cases(&mut out);

@@ -40,11 +40,10 @@ pub(super) fn names_in_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
     walk_stmt(stmt, &mut |n| {
         var_into(&n, out);
         binder_into(&n, out);
-        if let Node::Stmt(
-            Stmt::Let { name, .. } | Stmt::LetNewSubject { name } | Stmt::For { binding: name, .. },
-        ) = n
-        {
+        if let Node::Stmt(Stmt::Let { name, .. } | Stmt::LetNewSubject { name }) = n {
             out.insert(name.to_string());
+        } else if let Node::Stmt(Stmt::For { binding, .. }) = n {
+            out.extend(binding.names().map(ToString::to_string));
         }
     });
 }

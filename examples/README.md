@@ -12,7 +12,7 @@ want to write in a `.morph` file.
 | Find out, from the outside world's own record, whether an action got past the system | [Closed-loop execution](21_closed_loop_execution/) |
 | Let an explorer change how a problem is represented, and keep what the record verified apart from what a checker told it | [Residue classes](22_residue_classes/) |
 | Govern a trade from capture to settlement | [Trade lifecycle](10_trade_lifecycle/) |
-| Accept a batch only if it is complete, not just correct line by line | [Margin call run](14_margin_call_run/) |
+| Accept a batch only if it is complete, not just correct line by line | [Margin call run](14_margin_call_run/), [Published prices](28_published_prices/) |
 | Check authority at the moment someone acts, and withdraw it later | [Trade lifecycle](10_trade_lifecycle/), [Approval controls](04_approval_controls/) |
 | Correct a figure without rewriting decisions made on the old one | [Verified revenue](02_verified_revenue/), [Trade lifecycle](10_trade_lifecycle/) |
 | Find which decisions late evidence affects, and correct them beside the originals | [Gas day cash-out](27_gas_day_cash_out/) |
@@ -43,6 +43,7 @@ want to write in a `.morph` file.
 - [Covenant reporting](17_covenant_reporting/) - a loan's reporting calendar, three calendar months at a time, with overdue notices that must count the days correctly.
 - [Laytime and demurrage](12_laytime_demurrage/) - shipping's argument about minutes: exact times, computed deadlines, tonnes of cargo and dollars of delay.
 - [Gas day cash-out](27_gas_day_cash_out/) - the GB gas day from 05:00 London time, a nomination judged on when the network received it, and a cash-out price that a late trade makes stale, with the statement that used it flagged and corrected beside the original.
+- [Published prices](28_published_prices/) - a day's half-hourly power prices taken as one document: all of them or none, 46 or 50 when the clocks change, and a later correction that revises only the prices it changed.
 - [Order blotter](24_order_blotter/) - a cancel recorded by mistake on an append-only blotter: marked in error by an appointed corrector, never removed, and the fill it blocked admitted afterwards.
 
 **Evidence, authority and regulation**
@@ -77,6 +78,7 @@ one act is a margin-call run.
 | ...do this | ...look here | the construct |
 |---|---|---|
 | admit a whole set of records in one act, all or nothing | [14_margin_call_run](14_margin_call_run/) | a collection parameter, plus `for x in c: admit ...` |
+| take a document of many rows in one act, each row with named fields | [28_published_prices](28_published_prices/) | a parameter declared `Collection(slot: Decimal, price: Decimal[GBP])`, then `for (slot, price) in prices:` |
 | find the version of a rate or term in force on a date | [10_trade_lifecycle](10_trade_lifecycle/) | `effective by (keys) on (date)` |
 | promise that a dated record always exists where a rule needs one | [10_trade_lifecycle](10_trade_lifecycle/) | `total over P` on the invariant that guarantees it |
 | correct a figure without rewriting what was decided on the old one | [02_verified_revenue](02_verified_revenue/) | `current pointer by` plus `superseded via` |

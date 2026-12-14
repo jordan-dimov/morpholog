@@ -11,8 +11,8 @@ use crate::disciplines::append_only_predicates;
 use crate::fold;
 use crate::impact::ImpactPlan;
 use crate::ir::{
-    DefinitionName, Discipline, Invariant, InvariantOrigin, PredicateName, Program, Prop, Stmt,
-    Term, Value, ValueExpr, Var,
+    DeclaredKind, DefinitionName, Discipline, Invariant, InvariantOrigin, PredicateName, Program,
+    Prop, Stmt, Term, Value, ValueExpr, Var,
 };
 use crate::prepared::PreparedProgram;
 use crate::state::EvalValue;
@@ -945,7 +945,7 @@ fn binding_sites<'a>(node: fold::Node<'a>, out: &mut Vec<&'a Var>) {
             return;
         }
         fold::Node::Stmt(Stmt::For { binding, .. }) => {
-            out.push(binding);
+            out.extend(binding.names());
             return;
         }
         fold::Node::Stmt(Stmt::ForEach { args, .. }) => args,
@@ -1022,6 +1022,16 @@ fn client_name_findings(program: &Program, out: &mut Vec<Lint>) {
                 format!("a parameter of transformation `{}`", t.name),
                 param.as_str(),
             );
+        }
+        for declared in t.declared_kinds.iter().flatten() {
+            if let DeclaredKind::Rows(fields) = declared {
+                for field in fields {
+                    push(
+                        format!("a field of the rows of transformation `{}`", t.name),
+                        &field.name,
+                    );
+                }
+            }
         }
     }
 }
@@ -1331,7 +1341,7 @@ impl<'a> Rematch<'a, '_> {
             }
             Stmt::For { binding, body, .. } => {
                 let mut inner = bound.clone();
-                inner.insert(binding);
+                inner.extend(binding.names());
                 for s in body {
                     self.visit(s, index, &mut inner);
                 }

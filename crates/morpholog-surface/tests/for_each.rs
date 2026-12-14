@@ -73,7 +73,7 @@ fn a_for_over_a_collection_still_parses_beside_it() {
     let body = body(
         "transformation t(order, lines):\n    for line in lines:\n        admit Seen(line)\n    for Line(line, order, _):\n        admit Seen(line)\n",
     );
-    assert!(matches!(&body[0], Stmt::For { binding, .. } if binding.as_str() == "line"));
+    assert!(matches!(&body[0], Stmt::For { binding, .. } if binding.to_string() == "line"));
     assert!(matches!(&body[1], Stmt::ForEach { .. }));
 }
 

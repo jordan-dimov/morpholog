@@ -414,6 +414,14 @@ for i, bad in [(0, 7), (1, "1.5"), (2, at), (3, date(2026, 1, 2)), (4, 1), (5, 1
     refused(lambda: models.FillBookedPayload.from_args(args[:i] + [bad] + args[i + 1:]),
             f"argument {i}={bad!r}")
 refused(lambda: models.FillBookedPayload.from_args(args[:5]), "arity")
+
+# A row is a class of its own, and the request sends it as an object of
+# the same text the single act sends.
+one = models.BookRequest("o1", Decimal("1.5"), date(2026, 1, 2), at, True, Decimal("10"), took)
+row = models.BookAllFillsItem(*args[:5], Decimal("10"), took)
+sent = models.BookAllRequest(fills=[row, row]).to_args_named()
+assert sent == {"fills": [one.to_args_named()] * 2}, sent
+assert sent["fills"][0]["qty"] == "1.5" and sent["fills"][0]["firm"] is True, sent
 print("done")
 "#;
     let output = Command::new("python3")

@@ -36,6 +36,11 @@ pub enum PgProposalOutcome {
         #[serde(with = "morpholog_core::actor_repr")]
         actor: Subject,
         asserted_claims: Vec<ClaimInstance>,
+        /// How many claims the record holds that it did not hold before
+        /// the act: an admission of a claim already held, a repeat, and a
+        /// claim retracted and admitted again are in `asserted_claims`
+        /// and not counted here.
+        new_claims: usize,
         retracted_claims: Vec<ClaimInstance>,
         emitted_intents: Vec<IntentInstance>,
         /// The subjects the act drew from `new Subject()`, in draw order,
@@ -663,6 +668,7 @@ pub(crate) enum Decided {
     Checked {
         transition_id: Uuid,
         asserted: Vec<ClaimInstance>,
+        new_claims: usize,
         retracted: Vec<ClaimInstance>,
         operations: Vec<Operation>,
         emitted: Vec<IntentInstance>,
@@ -722,6 +728,7 @@ pub(crate) async fn decide_act(
                 None => Decided::Checked {
                     transition_id,
                     asserted,
+                    new_claims: effective.asserted.len(),
                     retracted,
                     operations,
                     emitted,
@@ -736,6 +743,7 @@ pub(crate) async fn decide_act(
 pub(crate) struct Admitted {
     pub(crate) transition_id: Uuid,
     pub(crate) asserted: Vec<ClaimInstance>,
+    pub(crate) new_claims: usize,
     pub(crate) retracted: Vec<ClaimInstance>,
     pub(crate) emitted: Vec<IntentInstance>,
     candidate: Option<State>,
@@ -773,7 +781,7 @@ pub(crate) async fn record_act(
             candidate_state,
         }) => {
             let transition_id = Uuid::now_v7();
-            write_accepted(
+            let new_claims = write_accepted(
                 tx,
                 transition_id,
                 transformation,
@@ -789,6 +797,7 @@ pub(crate) async fn record_act(
             Ok(Ok(Admitted {
                 transition_id,
                 asserted: asserted_claims,
+                new_claims,
                 retracted: retracted_claims,
                 emitted: emitted_intents,
                 candidate: Some(candidate_state),
@@ -797,6 +806,7 @@ pub(crate) async fn record_act(
         Decided::Checked {
             transition_id,
             asserted,
+            new_claims,
             retracted,
             operations,
             emitted,
@@ -818,6 +828,7 @@ pub(crate) async fn record_act(
             Ok(Ok(Admitted {
                 transition_id,
                 asserted,
+                new_claims,
                 retracted,
                 emitted,
                 candidate: None,
@@ -987,6 +998,7 @@ async fn finalise_outcome(
                 transition_id: admitted.transition_id,
                 actor: transition.actor.clone(),
                 asserted_claims: admitted.asserted,
+                new_claims: admitted.new_claims,
                 retracted_claims: admitted.retracted,
                 emitted_intents: admitted.emitted,
                 drawn_subjects: draws.subjects(),
@@ -1747,7 +1759,7 @@ async fn write_accepted(
     emitted_intents: &[IntentInstance],
     draws: &DrawRecord,
     login_role: &LoginRole,
-) -> Result<(), PgError> {
+) -> Result<usize, PgError> {
     crate::actor_policy::authorise_policy_writes(
         tx,
         transition,
@@ -1756,7 +1768,7 @@ async fn write_accepted(
         retracted_claims,
     )
     .await?;
-    let (_, operations) =
+    let (effective, operations) =
         write_claim_delta(tx, transition_id, asserted_claims, retracted_claims).await?;
     write_acceptance_record(
         tx,
@@ -1771,7 +1783,8 @@ async fn write_accepted(
         draws,
         login_role,
     )
-    .await
+    .await?;
+    Ok(effective.asserted.len())
 }
 
 /// The record of an admitted transition: the audit row and one outbox row

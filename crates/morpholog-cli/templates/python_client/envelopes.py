@@ -343,6 +343,9 @@ class Committed:
     transition_id: str
     actor: str
     asserted_claims: list[ClaimInstance]
+    # How many claims the record did not hold before the act. A claim already
+    # held is in `asserted_claims` and not counted here.
+    new_claims: int
     retracted_claims: list[ClaimInstance]
     emitted_intents: list[IntentInstance]
     # What the act drew from `new Subject()`, in draw order. A draw that
@@ -359,6 +362,7 @@ class Committed:
                 "transition_id",
                 "actor",
                 "asserted_claims",
+                "new_claims",
                 "retracted_claims",
                 "emitted_intents",
                 "drawn_subjects",
@@ -369,6 +373,7 @@ class Committed:
             transition_id=data.text("transition_id"),
             actor=data.actor("actor"),
             asserted_claims=data.array("asserted_claims", ClaimInstance.from_json),
+            new_claims=data.integer("new_claims", minimum=0),
             retracted_claims=data.array("retracted_claims", ClaimInstance.from_json),
             emitted_intents=data.array("emitted_intents", IntentInstance.from_json),
             drawn_subjects=data.texts("drawn_subjects"),
@@ -520,6 +525,7 @@ class AtomicAct:
                 "transition_id",
                 "actor",
                 "asserted_claims",
+                "new_claims",
                 "retracted_claims",
                 "emitted_intents",
                 "drawn_subjects",
@@ -1222,6 +1228,7 @@ KERNEL_ERROR_KINDS = frozenset(
         "claim_kind_mismatch",
         "intent_kind_mismatch",
         "argument_kind_mismatch",
+        "argument_row_mismatch",
     }
 )
 

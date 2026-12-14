@@ -921,7 +921,7 @@ pub enum Stmt {
     /// `collection` is evaluated as a value (it must yield an
     /// `EvalValue::Collection`); `binding` ranges over its items.
     For {
-        binding: Var,
+        binding: LoopBinding,
         collection: ValueExpr,
         body: Vec<Stmt>,
     },
@@ -946,6 +946,86 @@ pub enum Stmt {
     Emit(Intent),
 }
 
+/// What a `for .. in` loop names at each item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoopBinding {
+    /// `for x in xs`: the item itself.
+    Item(Var),
+    /// `for (day, cost) in rows`: a row's fields, in the order the
+    /// parameter declares them, `None` where the loop names none. Only a
+    /// parameter that declares its rows is ranged over this way.
+    Row(Vec<Option<Var>>),
+}
+
+impl LoopBinding {
+    /// The names the loop binds at each item.
+    pub fn names(&self) -> impl Iterator<Item = &Var> {
+        let (item, places) = match self {
+            LoopBinding::Item(name) => (Some(name), [].as_slice()),
+            LoopBinding::Row(places) => (None, places.as_slice()),
+        };
+        item.into_iter().chain(places.iter().flatten())
+    }
+}
+
+/// As the surface writes it: `x`, or `(day, _)`.
+impl std::fmt::Display for LoopBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LoopBinding::Item(name) => write!(f, "{name}"),
+            LoopBinding::Row(places) => {
+                let names: Vec<&str> = places
+                    .iter()
+                    .map(|place| place.as_ref().map_or("_", Var::as_str))
+                    .collect();
+                write!(f, "({})", names.join(", "))
+            }
+        }
+    }
+}
+
+/// What a transformation's parameter is declared to hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredKind {
+    /// `flag: Bool`.
+    Value(PredicateArgKind),
+    /// `rows: Collection(day: Date, gbp: Decimal[GBP])`: a collection
+    /// whose every item is a row of these fields, held as a list in this
+    /// order. Not a kind: nothing else can be declared so.
+    Rows(Vec<ArgDecl>),
+}
+
+impl DeclaredKind {
+    /// The kind of the argument as a whole.
+    pub fn kind(&self) -> &PredicateArgKind {
+        match self {
+            DeclaredKind::Value(kind) => kind,
+            DeclaredKind::Rows(_) => &PredicateArgKind::Collection,
+        }
+    }
+}
+
+impl From<PredicateArgKind> for DeclaredKind {
+    fn from(kind: PredicateArgKind) -> Self {
+        DeclaredKind::Value(kind)
+    }
+}
+
+impl std::fmt::Display for DeclaredKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DeclaredKind::Value(kind) => write!(f, "{kind}"),
+            DeclaredKind::Rows(fields) => {
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|field| format!("{}: {}", field.name, field.kind))
+                    .collect();
+                write!(f, "Collection({})", fields.join(", "))
+            }
+        }
+    }
+}
+
 /// A named, parameterised proposal to change admitted state: the only way
 /// governed state changes. Run via [`crate::PreparedProgram::propose`], its [`Stmt`]s read a
 /// snapshot of the pre-state, stage admissions, retractions, and intents,
@@ -960,13 +1040,13 @@ pub struct Transformation {
     /// The kind each parameter declares, by position, `None` where the
     /// body infers it. One entry per parameter; validation refuses a
     /// mismatch in length.
-    pub declared_kinds: Vec<Option<PredicateArgKind>>,
+    pub declared_kinds: Vec<Option<DeclaredKind>>,
     pub body: Vec<Stmt>,
 }
 
 impl Transformation {
     /// The kind `parameter` declares, if it declares one.
-    pub fn declared_kind(&self, parameter: &Var) -> Option<&PredicateArgKind> {
+    pub fn declared_kind(&self, parameter: &Var) -> Option<&DeclaredKind> {
         self.parameters
             .iter()
             .position(|p| p == parameter)

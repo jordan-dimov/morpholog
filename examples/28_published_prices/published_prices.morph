@@ -1,0 +1,137 @@
+-- Published prices: one document, many figures, one decision.
+--
+-- Power is priced by the half-hour. A market's price for tomorrow is
+-- not one number but forty-eight, one for each half-hour SLOT of the
+-- day, numbered from 1. The market publishes them together: the day's
+-- prices arrive as one document, and a business that buys, sells or
+-- bills at those prices copies them into its own record.
+--
+-- Two days a year have another length. When the clocks go forward the
+-- day has 46 slots, and when they go back it has 50. A copy that held
+-- 48 prices for a 46-slot day would look right and be wrong.
+--
+-- Publishers also correct themselves. A CORRECTION arrives later, again
+-- as a document: a few slots with new prices, or the whole day sent
+-- again with a few of them changed. Whatever was billed on the old
+-- price has to stay explainable, so a corrected price is a new REVISION
+-- beside the old one, never an edit.
+--
+-- What the business needs is all or nothing. A document is one thing
+-- someone sent and someone answers for. If one of its prices is wrong,
+-- none of it should count: half a day's prices is worse than none,
+-- because every total over that day would quietly be too small.
+--
+-- So here a document is one ACT. It takes a list of ROWS, each a slot
+-- and its price, and the record takes them all or refuses them all.
+--
+-- Three words that recur below. The runtime stores CLAIMS, statements
+-- it has agreed to admit because they obey the rules, never "facts": a
+-- price here is what the publisher said. An INVARIANT is a rule the
+-- runtime will not let any change break. A `require` is a gate on one
+-- act: a yes-or-no question asked before it may go ahead.
+
+program published_prices
+
+-- Who may publish.
+predicate Publisher(publisher: Subject)
+
+-- How many slots the day has: 48, or 46 or 50 when the clocks change.
+-- It comes from the calendar, not from the document, so a document that
+-- is short cannot also say that it is complete.
+predicate DayLength(day: Date, slots: Decimal)
+    unique by (day)
+    append only
+
+-- A document that was taken into the record, and whose it was.
+predicate Document(document: Subject, day: Date, publisher: Subject)
+    unique by (document)
+    append only
+
+-- The day has been published: its first full set of prices is in.
+predicate Published(day: Date)
+    append only
+
+-- What a document said of one slot. Revision 1 is the first price, and
+-- each correction is the next. Append only: an old price is never
+-- removed, because something may have been settled on it.
+predicate SlotPrice(day: Date, slot: Decimal, revision: Decimal, price: Decimal[GBP], document: Subject)
+    unique by (day, slot, revision)
+    append only
+
+-- The price in force. It moves when a correction lands, so there is
+-- one for each slot.
+predicate PriceInForce(day: Date, slot: Decimal, revision: Decimal, price: Decimal[GBP])
+    current pointer by (day, slot)
+
+-- Tells whoever used the old price that it has changed.
+intent PriceCorrected(day: Date, slot: Decimal, price: Decimal[GBP])
+
+-- A published day is whole: as many slots have a price as the day has
+-- slots. This is a rule about the set of rows together, and no look at
+-- one row could check it. It is also what makes a short document
+-- refuse, whichever row it left out.
+invariant a_published_day_is_whole:
+    Published(day) and DayLength(day, slots)
+    implies sum(1 | PriceInForce(day, _, _, _)) = slots
+
+-- And a day is published only once its length is known.
+invariant a_published_day_has_a_length:
+    Published(day) implies DayLength(day, _)
+
+-- The price in force is one that a document gave.
+invariant the_price_in_force_was_published:
+    PriceInForce(day, slot, revision, price)
+    implies SlotPrice(day, slot, revision, price, _)
+
+-- A day's average price, over the prices in force.
+predicate DayAverage(day: Date, price: Decimal[GBP])
+derived DayAverage(day):
+    over Published(day)
+    value price = sum(p | PriceInForce(day, _, _, p)) / sum(1 | PriceInForce(day, _, _, _))
+
+transformation appoint(publisher):
+    admit Publisher(publisher)
+
+transformation declare_day(day, slots):
+    admit DayLength(day, slots)
+
+-- The first document of a day. `prices` declares its ROWS: the names
+-- and kinds of what each one holds. That declaration is what a sender
+-- sees and fills in. The names in the loop are this act's own, and
+-- could be changed without anybody outside noticing.
+--
+-- The gate inside the loop asks about one row, so its refusal says
+-- which row it was: the fourth, say, for slot 51 of a 50-slot day.
+-- Whether the rows make a whole day is the first rule's business.
+transformation publish(document, day, prices: Collection(slot: Decimal, price: Decimal[GBP])):
+    require may_publish: Publisher(actor)
+    require not_published_yet: not Published(day)
+    bind day_is_known: DayLength(day, slots)
+    admit Document(document, day, actor)
+    for (slot, price) in prices:
+        require slot_is_in_the_day: 1 <= slot and slot <= slots and slot % 1 = 0
+        admit SlotPrice(day, slot, 1, price, document)
+        admit PriceInForce(day, slot, 1, price)
+    admit Published(day)
+
+-- A correction, as a few rows or as the whole day again. A row whose
+-- price has not changed does nothing, so sending a day twice is
+-- harmless. A row whose price has changed becomes the next revision.
+--
+-- Every row is judged against the record as it stood when the act
+-- began: a row cannot see an earlier row of its own document. So a
+-- document that gives one slot two new prices would make two different
+-- claims to the same revision, and `unique by` refuses it. That is the
+-- right answer. One document has said two things about one slot, and
+-- which of them it meant is the sender's to say.
+transformation correct(document, day, prices: Collection(slot: Decimal, price: Decimal[GBP])):
+    require may_publish: Publisher(actor)
+    admit Document(document, day, actor)
+    for (slot, price) in prices:
+        bind slot_has_a_price: PriceInForce(day, slot, revision, before)
+        if price != before:
+            let next = revision + 1
+            admit SlotPrice(day, slot, next, price, document)
+            retract PriceInForce(day, slot, _, _)
+            admit PriceInForce(day, slot, next, price)
+            emit PriceCorrected(day, slot, price)

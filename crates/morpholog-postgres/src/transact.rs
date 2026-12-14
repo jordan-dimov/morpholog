@@ -33,6 +33,9 @@ pub struct AtomicAct {
     #[serde(with = "morpholog_core::actor_repr")]
     pub actor: Subject,
     pub asserted_claims: Vec<ClaimInstance>,
+    /// As on the single-run committed outcome, against the record as the
+    /// acts before this one left it.
+    pub new_claims: usize,
     /// As on the single-run committed outcome: this act's own draws.
     pub drawn_subjects: Vec<Subject>,
     pub emitted_intents: Vec<IntentInstance>,
@@ -182,6 +185,7 @@ pub async fn propose_all_against_pg(
         receipts.push(AtomicAct {
             actor: transition.actor.clone(),
             asserted_claims: admitted.asserted,
+            new_claims: admitted.new_claims,
             drawn_subjects: draws.subjects(),
             emitted_intents: admitted.emitted,
             retracted_claims: admitted.retracted,

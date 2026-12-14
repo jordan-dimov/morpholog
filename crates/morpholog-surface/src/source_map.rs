@@ -150,6 +150,7 @@ impl SourceMap {
             | ValidationError::DefinitionYieldsValue { context, .. }
             | ValidationError::DefinitionYieldsNoValue { context, .. }
             | ValidationError::InSourceShape { context }
+            | ValidationError::RowLoop { context, .. }
             | ValidationError::PreNotAvailable { context }
             | ValidationError::CalendarSpanEscapesExpression { context, .. }
             | ValidationError::RetractsAppendOnly { context, .. }
@@ -178,6 +179,10 @@ impl SourceMap {
                 self.place(DeclKind::Definition, name)
             }
             ValidationError::DeclaredKindsMisaligned {
+                transformation: name,
+                ..
+            }
+            | ValidationError::RowDeclaration {
                 transformation: name,
                 ..
             } => self.place(DeclKind::Transformation, name),
