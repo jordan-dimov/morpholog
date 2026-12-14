@@ -70,17 +70,21 @@ async fn initialise(
     Ok(InitOutcome::Initialised)
 }
 
-/// A connection string with what sqlx 0.9 gets wrong about the standard
+/// A connection string with what sqlx gets wrong about the standard
 /// short form `postgres:///mydb?port=N` filled in, so it connects as psql
 /// would:
 ///
-/// - **The user**, when the URL names none. sqlx connects an unnamed user
-///   as `anonymous`, a peer-authentication failure.
+/// - **The user**, when the URL names none. sqlx takes a set but empty
+///   `PGUSER` as the name, where psql takes it as unset.
 /// - **The socket directory**, when the URL names no host. sqlx looks for
 ///   the default port's socket, not the URL's, so with nothing listening
 ///   on 5432 it falls back to TCP on localhost, which may want a password
-///   the socket does not. `PGHOSTADDR` or `PGHOST`, which sqlx reads
-///   first, leaves the host to sqlx.
+///   the socket does not. `PGHOST`, which sqlx reads first, leaves the
+///   host to sqlx.
+/// - **The host**, when only an address is given, by `hostaddr` or
+///   `PGHOSTADDR`. sqlx would look for a local socket first, and take it
+///   over the address: another server's command would reach this
+///   machine's database.
 ///
 /// **Not libpq parity.** libpq uses the effective OS account; this reads
 /// `PGUSER`, then `USER`, then `LOGNAME`, which can differ under `sudo`, a
@@ -108,7 +112,8 @@ fn with_socket_host(url: &str) -> String {
     let set = |key| std::env::var(key).ok().filter(|v| !v.is_empty());
     apply_socket_host(
         url,
-        set("PGHOSTADDR").or(set("PGHOST")).is_some(),
+        set("PGHOSTADDR").as_deref(),
+        set("PGHOST").as_deref(),
         set("PGPORT").as_deref(),
         &|port| {
             SOCKET_DIRS.into_iter().find(|dir| {
@@ -120,10 +125,11 @@ fn with_socket_host(url: &str) -> String {
     )
 }
 
-/// The socket rule itself, without the environment or the filesystem.
+/// The host rules themselves, without the environment or the filesystem.
 fn apply_socket_host(
     url: &str,
-    pghost: bool,
+    pghostaddr: Option<&str>,
+    pghost: Option<&str>,
     pgport: Option<&str>,
     socket_dir: &dyn Fn(&str) -> Option<&'static str>,
 ) -> String {
@@ -137,12 +143,28 @@ fn apply_socket_host(
         .split_once('?')
         .map(|(_, query)| query.split('&').collect())
         .unwrap_or_default();
-    let names_host = params.iter().any(|p| {
-        ["host", "hostaddr"]
-            .iter()
-            .any(|key| *p == *key || p.starts_with(&format!("{key}=")))
-    });
-    if !host.is_empty() || names_host || pghost {
+    let names_host = params
+        .iter()
+        .any(|p| *p == "host" || p.starts_with("host="));
+    if !host.is_empty() || names_host {
+        return url.to_string();
+    }
+    let separator = if rest.contains('?') { '&' } else { '?' };
+    let address = params
+        .iter()
+        .filter_map(|p| p.strip_prefix("hostaddr="))
+        .next_back()
+        .or(pghostaddr)
+        .filter(|a| !a.is_empty());
+    if let Some(address) = address {
+        // A socket directory in `PGHOST` would win over the address too.
+        return match pghost {
+            Some(name) if !name.starts_with('/') => url.to_string(),
+            _ if address.contains(':') => format!("{url}{separator}host=[{address}]"),
+            _ => format!("{url}{separator}host={address}"),
+        };
+    }
+    if pghost.is_some() {
         return url.to_string();
     }
     // A `port` parameter overrides the authority's, as sqlx reads them.
@@ -157,7 +179,6 @@ fn apply_socket_host(
     let Some(dir) = socket_dir(port) else {
         return url.to_string();
     };
-    let separator = if rest.contains('?') { '&' } else { '?' };
     format!("{url}{separator}host={dir}")
 }
 
@@ -204,7 +225,7 @@ fn apply_default_user(url: &str, user: Option<&str>) -> String {
     // Userinfo present, or a `user` query parameter: the caller has
     // spoken. Matched at a parameter boundary, so a database or option
     // named `...user` (`clusteruser=`, `superuser=1`) does not silently
-    // suppress the fill-in and leave the caller connecting as anonymous.
+    // suppress the fill-in.
     let has_user_param = rest.split_once('?').is_some_and(|(_, query)| {
         query
             .split('&')
@@ -1120,9 +1141,7 @@ mod redaction_tests {
 mod default_user_tests {
     use super::apply_default_user;
 
-    // sqlx 0.9 connects an unnamed user as `anonymous`, where libpq and
-    // psql use the OS user. These pin the shim that restores the short URL
-    // form's meaning: "this database, as me".
+    // These pin the short URL form's meaning: "this database, as me".
 
     #[test]
     fn a_socket_url_gains_the_supplied_user_as_a_query_parameter() {
@@ -1224,7 +1243,7 @@ mod socket_host_tests {
     }
 
     fn fill(url: &str) -> String {
-        apply_socket_host(url, false, None, &only_55432)
+        apply_socket_host(url, None, None, None, &only_55432)
     }
 
     // sqlx looks for the default port's socket whatever port the URL
@@ -1258,7 +1277,7 @@ mod socket_host_tests {
             "postgres://:55432/db?port=5432"
         );
         assert_eq!(
-            apply_socket_host("postgres:///db", false, Some("55432"), &only_55432),
+            apply_socket_host("postgres:///db", None, None, Some("55432"), &only_55432),
             "postgres:///db?host=/var/run/postgresql"
         );
         assert_eq!(
@@ -1274,16 +1293,51 @@ mod socket_host_tests {
             "postgres://localhost:55432/db",
             "postgres://carol@db.example:55432/db",
             "postgres:///db?port=55432&host=/tmp",
-            "postgres:///db?port=55432&hostaddr=127.0.0.1",
+            "postgres://db.example/db?hostaddr=127.0.0.1",
             "postgres:///db?port=55432&host",
             "not-a-url",
         ] {
             assert_eq!(fill(url), url);
         }
         assert_eq!(
-            apply_socket_host("postgres:///db?port=55432", true, None, &only_55432),
+            apply_socket_host(
+                "postgres:///db?port=55432",
+                None,
+                Some("db.example"),
+                None,
+                &only_55432
+            ),
             "postgres:///db?port=55432"
         );
+    }
+
+    // With no host, sqlx 0.9.1 takes a local socket over the address: a
+    // command meant for another server reached this machine's.
+    #[test]
+    fn an_address_alone_is_the_host_and_never_a_local_socket() {
+        let reaches = |url: &str, pghostaddr, pghost| {
+            let filled = apply_socket_host(url, pghostaddr, pghost, None, &only_55432);
+            let options: sqlx::postgres::PgConnectOptions = filled.parse().unwrap();
+            options.get_host().to_string()
+        };
+        let here = "postgres:///db?port=55432";
+        for (address, host) in [("192.0.2.7", "192.0.2.7"), ("2001:db8::7", "[2001:db8::7]")] {
+            let named = format!("{here}&hostaddr={address}");
+            assert_eq!(reaches(&named, None, None), host);
+            assert_eq!(reaches("postgres:///db", Some(address), None), host);
+            assert_eq!(reaches(here, Some(address), Some("/tmp")), host);
+        }
+        assert_eq!(
+            reaches(
+                &format!("{here}&hostaddr=192.0.2.7"),
+                Some("192.0.2.8"),
+                None
+            ),
+            "192.0.2.7",
+            "the URL's address before the environment's"
+        );
+        let named = "postgres://db.example/db?hostaddr=192.0.2.7";
+        assert_eq!(reaches(named, None, None), "db.example");
     }
 
     #[test]

@@ -174,6 +174,18 @@ The traced and untraced envelopes are intentionally asymmetric; the embedder sho
 
 Anything else - nothing on stdout, output that does not parse, a crash, a signal, a usage error (exit `2`) - means the binary could not say what happened, so treat the outcome as unknown. The process may have died after COMMIT was sent. A reader that closed stdout ends the binary with `141`, as a pipe's writer ends; that too leaves the outcome unknown, since the commit may have landed before the receipt failed to write. The prose on stderr is for a person; never parse it. The generated client applies exactly this rule: `MorphologRequestError` only for a published code other than `commit_outcome_unknown`, and `MorphologOutcomeUnknown` for everything else, a client-side timeout included.
 
+**Exit `1` covers answers that need opposite responses.** Either the rules refused the act, and sending it again changes nothing; or another transaction got in the way, nothing was decided, and the same act should be sent again. A wrapper that reads only the exit code reports a lawful act as forbidden, and only when two requests overlap, so tests that send one at a time never show it. Read stdout first:
+
+```bash
+reply=$(morpholog propose rules.morph "$act" --args-named "$args" --actor "$actor" --database-url "$DATABASE_URL")
+case "$(jq -r '.code // .status' <<<"$reply")" in
+    committed) echo "done" ;;
+    rejected) echo "refused by $(jq -r .rule <<<"$reply")" ;;
+    serialization_failure|deadlock_detected) echo "send the same act again" ;;
+    *) echo "no decision: see the table below" ;;
+esac
+```
+
 The proposal-row codes, which `propose`, `propose --batch`, `transact` and the session share (`propose_error_code` in `schema --result` is the source):
 
 | Code | What happened | Re-submit |

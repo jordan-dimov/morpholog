@@ -9,12 +9,12 @@ use anyhow::Context;
 use morpholog_postgres::{
     LockPolicy, MigrateMode, MigrationReport, PgError, PgPool, activation_preflight,
     apply_migrations_with, deployment_roles, migration_status, other_sessions,
-    single_connection_pool, with_connection_defaults,
+    single_connection_pool,
 };
 
 use crate::MigrateArgs;
 use crate::commands::{
-    AlreadyReported, connect_failed, preflight_code, preflight_failed, print_json,
+    AlreadyReported, connect_failed, connection_url, preflight_code, preflight_failed, print_json,
     warn_if_roles_shared, warn_on_identity,
 };
 use morpholog_cli::envelopes::PreflightCode;
@@ -25,9 +25,10 @@ const STAGED_VERSION: i32 = 27;
 pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
     // One connection, so the sessions census never counts this command's
     // own second one.
-    let pool = single_connection_pool(&with_connection_defaults(&args.db.database_url))
+    let url = connection_url(&args.db.database_url).map_err(|err| preflight_failed(true, err))?;
+    let pool = single_connection_pool(&url)
         .await
-        .map_err(|err| preflight_failed(true, connect_failed(&args.db.database_url, err)))?;
+        .map_err(|err| preflight_failed(true, connect_failed(err)))?;
 
     let mut before = match migration_status(&pool).await {
         // Only `--check` reports this state; `migrate` has nothing to apply.

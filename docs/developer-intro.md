@@ -612,6 +612,16 @@ SQL views.
 Keep personal data in an ordinary store you can erase, keyed by an opaque id, and
 keep it out of the governed records ([how](embedder-integration.md#personal-data-outside-the-record)).
 
+**"I changed the rules. What happens to a database already in use?"**
+If no record changes shape, nothing is migrated. The record stays, the new rules judge
+each change from now on, and earlier decisions keep the fingerprint of the programme
+that made them. Records the new rules would not have allowed stay too, but a later
+change that touches one is refused, and a rule that `check -v` lists as checked whole
+can refuse others. So before you switch, `rehearse` the new file against the history:
+it shows which past decisions would come out differently. `provision indexes` adds any
+index a new rule needs. Then point your commands at the new file. The steps in order
+are in [deploying a changed programme](operating.md#deploying-a-changed-programme).
+
 **"How does a record's shape change once history exists?"**
 Declare the new shape and carry the data forward with a governed transformation;
 history stays as it was recorded. `rehearse` and `check --database-url` tell you
