@@ -883,7 +883,7 @@ fn a_live_derived_claim_outside_the_fragment_refuses_by_name() {
         "{LIVE_SOURCE}predicate OnHand(item: Subject, quantity: Decimal)
 derived OnHand(item):
     over StockItem(item: item, ..)
-    value quantity = value StockItem(item: item, quantity: _, ..)
+    value quantity = value StockItem(item: item, quantity: _, ..) * 2
 "
     );
     let program = parse_program(&source).unwrap();
@@ -896,7 +896,7 @@ derived OnHand(item):
         &Default::default(),
         false,
     )
-    .expect_err("a value lookup is outside the fragment");
+    .expect_err("a lookup inside arithmetic is outside the fragment");
     assert_eq!(refused.len(), 1);
     assert_eq!(
         refused[0].to_string(),

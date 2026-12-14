@@ -420,63 +420,25 @@ fn derived_live_renders_from_the_definition_and_describes_it() {
 }
 
 /// A derived claim the renderer cannot express refuses the live run by
-/// name, with the reason and the way out, and writes nothing; the
-/// trade-lifecycle gallery programme's value lookup is one.
+/// name, with the construct or the kind that is the cause and the way
+/// out, and writes nothing.
 #[test]
 fn derived_live_refuses_a_definition_outside_the_fragment_by_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("views.sql");
-    let result = Command::new(bin())
-        .args([
-            "generate",
-            "views",
-            trade_lifecycle().to_str().unwrap(),
-            "--derived",
-            "live",
-            "--out",
-            out.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(!result.status.success());
-    let stderr = String::from_utf8(result.stderr).unwrap();
-    assert!(
-        stderr.contains("derived `TermsTimeline` cannot be read live: `value lookup` is outside the compiled fragment; read it from the cache (`--derived-source TermsTimeline=cache`) or respell it"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("nothing was written"));
-    assert!(!out.exists());
-}
-
-/// A refusal names what was refused: the lookup whatever its kind, and
-/// the kind where that is the cause. Neither speaks of an ordering.
-#[test]
-fn derived_live_names_the_construct_or_the_kind_it_refuses() {
     for (declared, value, reason) in [
         (
-            "Subject",
-            "value Order(order: order, found: _, ..)",
-            "`value lookup` is outside the compiled fragment",
-        ),
-        (
             "Decimal",
-            "value Order(order: order, found: _, ..)",
+            "value Order(order: order, found: _, ..) * 2",
             "`value lookup` is outside the compiled fragment",
-        ),
-        (
-            "Decimal[MW]",
-            "sum(q | Order(order: order, found: q, ..))",
-            "a live view cannot compute a value of kind Decimal[MW]",
-        ),
-        (
-            "Decimal[MW]",
-            "max(q | Order(order: order, found: q, ..))",
-            "a live view cannot compute a value of kind Decimal[MW]",
         ),
         (
             "Date",
-            "max(q | Order(order: order, found: q, ..))",
-            "a live view cannot compute a value of kind Date",
+            "value Order(order: order, found: _, ..) + span(P1M)",
+            "a live view cannot compute a value of kind Date, only show one a claim holds",
+        ),
+        (
+            "Duration",
+            "sum(d | Order(order: order, found: d, ..))",
+            "a live view cannot compute a value of kind Duration, only show one a claim holds",
         ),
     ] {
         let source = format!(
@@ -484,23 +446,29 @@ fn derived_live_names_the_construct_or_the_kind_it_refuses() {
              unique by (order)\npredicate View(order: Subject, found: {declared})\n\
              derived View(order):\n    over Order(order: order, ..)\n    value found = {value}\n"
         );
-        let (_dir, file) = refusal_fixture(&source);
+        let (dir, file) = refusal_fixture(&source);
+        let out = dir.path().join("views.sql");
         let result = Command::new(bin())
             .args(["generate", "views", file.to_str().unwrap()])
-            .args(["--derived", "live"])
+            .args(["--derived", "live", "--out", out.to_str().unwrap()])
             .output()
             .unwrap();
         assert!(!result.status.success());
         let stderr = String::from_utf8(result.stderr).unwrap();
         assert!(
-            stderr.contains(&format!("derived `View` cannot be read live: {reason};")),
+            stderr.contains(&format!(
+                "derived `View` cannot be read live: {reason}; read it from the cache \
+                 (`--derived-source View=cache`) or respell it"
+            )),
             "{declared} {value}\n{stderr}"
         );
+        assert!(stderr.contains("nothing was written"));
+        assert!(!out.exists());
     }
 }
 
 /// `LIVE_FIXTURE` plus a derived claim the live renderer refuses: a
-/// value lookup.
+/// lookup inside arithmetic.
 const MIXED_FIXTURE: &str = "program mixed_fixture
 predicate Part(part: Subject)
 predicate StockItem(item: Subject, part: Subject, quantity: Decimal)
@@ -513,7 +481,7 @@ derived PartAllocated(part):
     value quantity = sum(q | SalesAllocation(_, i, q) and StockItem(i, part, _))
 derived PartReorder(part):
     over Part(part: part)
-    value level = value Reorder(part, _) default 0
+    value level = (value Reorder(part, _) default 0) * 2
 transformation allocate(allocation, item, quantity):
     admit SalesAllocation(allocation, item, quantity)
 ";

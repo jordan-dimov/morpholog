@@ -137,7 +137,9 @@ fn command(fixture: &Path, hash: &str, socket: &Path, extra: &[String], url: &st
     command
 }
 
-/// Start the service and wait for its socket.
+/// Start the service and wait for its socket to exist. The service opens
+/// the socket to others, and listens for SIGTERM, a moment later: a test of
+/// either waits for an answer first, with [`Served::open`].
 fn serve(extra: &[String]) -> Served {
     let fixture = common::write_fixture("serve_fixture", FIXTURE);
     let hash = model_hash(&fixture);
@@ -468,6 +470,7 @@ async fn an_overlong_line_closes_only_its_connection() {
 async fn sigterm_removes_the_socket() {
     let login = login().await;
     let served = serve(&presenter(own_uid(), &login));
+    let _answered = served.open();
     let (status, _, socket_left) = served.stop();
     assert!(status.success(), "{status}");
     assert!(!socket_left, "the socket outlived the service");
@@ -477,6 +480,7 @@ async fn sigterm_removes_the_socket() {
 async fn the_socket_is_open_to_every_user_and_the_map_decides() {
     let login = login().await;
     let served = serve(&presenter(own_uid(), &login));
+    let _answered = served.open();
     let mode = std::fs::metadata(&served.socket).unwrap().mode() & 0o777;
     assert_eq!(
         mode, 0o666,

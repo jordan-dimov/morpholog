@@ -10,7 +10,9 @@
 //! proposals, is compared after every commit, which is also the freshness
 //! the cache cannot give. `DATABASE_URL`-gated.
 
-use morpholog_core::{ClaimInstance, EvalValue, Program, State, Transition, ValidatedProgram};
+use morpholog_core::{
+    ClaimInstance, EvalValue, PredicateArgKind, Program, State, Transition, ValidatedProgram,
+};
 use morpholog_test_support::differential::sample_state;
 use morpholog_test_support::{claim_instance, coll, dec, subj, test_actor, ts};
 use sqlx::{PgPool, Row};
@@ -330,9 +332,92 @@ derived Weighed(order):
     value total = sum(q * w | Line(_, order, q, t) and weight(t, w) and not Skip(t))
 ";
 
+/// Values of every kind a claim holds (#984): a field looked up, with a
+/// default and without, the latest of each ordered kind, a literal, and a
+/// figure a definition names.
+const FIELDS: &str = "program fields
+predicate Deal(deal: Subject)
+predicate Terms(deal: Subject, trader: Subject, firm: Bool, placed_on: Date, at: Timestamp, lasting: Duration, size: Decimal[MW], lots: Decimal)
+predicate Fallback(deal: Subject, trader: Subject)
+predicate Looked(deal: Subject, trader: Subject, firm: Bool, placed_on: Date, at: Timestamp, lasting: Duration, size: Decimal[MW], lots: Decimal)
+predicate Defaulted(deal: Subject, trader: Subject, firm: Bool, placed_on: Date, at: Timestamp, size: Decimal[MW], lots: Decimal)
+predicate Twice(deal: Subject, trader: Subject)
+predicate Latest(deal: Subject, placed_on: Date, at: Timestamp, lasting: Duration, size: Decimal[MW], lots: Decimal)
+predicate Guarded(deal: Subject, placed_on: Date)
+predicate Carried(deal: Subject, size: Decimal[MW], doubled: Decimal[MW], placed_on: Date)
+define size_of(d) = (value Terms(deal: d, size: _, ..) default 0 MW)
+derived Looked(deal):
+    over Deal(deal: deal)
+    value trader = value Terms(deal: deal, trader: _, ..)
+    value firm = value Terms(deal: deal, firm: _, ..)
+    value placed_on = value Terms(deal: deal, placed_on: _, ..)
+    value at = value Terms(deal: deal, at: _, ..)
+    value lasting = value Terms(deal: deal, lasting: _, ..)
+    value size = value Terms(deal: deal, size: _, ..)
+    value lots = value Terms(deal: deal, lots: _, ..)
+derived Defaulted(deal):
+    over Deal(deal: deal)
+    value trader = value Terms(deal: deal, trader: _, ..) default #nobody
+    value firm = value Terms(deal: deal, firm: _, ..) default false
+    value placed_on = value Terms(deal: deal, placed_on: _, ..) default @2026-01-31
+    value at = value Terms(deal: deal, at: _, ..) default @2026-01-31T10:00:00.1234567Z
+    value size = size_of(deal)
+    value lots = value Terms(deal: deal, lots: _, ..) default sum(q | Terms(lots: q, ..))
+derived Twice(deal):
+    over Deal(deal: deal)
+    value trader = value Terms(deal: deal, trader: _, ..) default value Fallback(deal, _)
+derived Latest(deal):
+    over Terms(deal: deal, ..)
+    value placed_on = max(d | Terms(deal: deal, placed_on: d, ..))
+    value at = max(a | Terms(deal: deal, at: a, ..))
+    value lasting = min(l | Terms(deal: deal, lasting: l, ..))
+    value size = max(q | Terms(deal: deal, size: q, ..))
+    value lots = min(q | Terms(deal: deal, lots: q, ..))
+derived Guarded(deal):
+    over Deal(deal: deal)
+    value placed_on = if(Terms(deal: deal, ..), max(d | Terms(deal: deal, placed_on: d, ..)), @2026-01-31)
+derived Carried(deal, size):
+    over Terms(deal: deal, size: size, ..)
+    value doubled = size * 2
+    value placed_on = max(d | Terms(deal: deal, size: size, placed_on: d, ..))
+transformation agree(deal, trader, firm, placed_on, at, lasting, size, lots):
+    admit Deal(deal)
+    admit Terms(deal, trader, firm, placed_on, at, lasting, size, lots)
+";
+
+/// Money (#984): every figure carries its unit, alone, in arithmetic, as
+/// a sum's computed target and compared.
+const MONEY: &str = "program money
+predicate Account(account: Subject)
+predicate Entry(account: Subject, side: Subject, amount: Decimal[GBP])
+predicate Line(account: Subject, units: Decimal, price: Decimal[GBP])
+predicate Statement(account: Subject, debits: Decimal[GBP], net: Decimal[GBP], half: Decimal[GBP], rate: Decimal, large: Decimal[GBP])
+predicate Invoiced(account: Subject, total: Decimal[GBP], plain: Decimal)
+predicate Overdrawn(account: Subject, overdrawn: Bool)
+derived Statement(account):
+    over Account(account: account)
+    value debits = sum(a | Entry(account, #debit, a))
+    value net = sum(a | Entry(account, #debit, a)) - sum(a | Entry(account, #credit, a))
+    value half = sum(a | Entry(account, _, a)) / 2
+    value rate = sum(a | Entry(account, _, a)) / 3 GBP * 3
+    value large = max(sum(a | Entry(account, _, a)), 100 GBP)
+derived Invoiced(account):
+    over Account(account: account)
+    value total = sum(u * p | Line(account, u, p))
+    value plain = sum(u * p / 1 GBP | Line(account, u, p))
+derived Overdrawn(account):
+    over Account(account: account)
+    value overdrawn = if(sum(a | Entry(account, #debit, a)) < sum(a | Entry(account, #credit, a)), true, false)
+transformation post(account, side, amount, units, price):
+    admit Account(account)
+    admit Entry(account, side, amount)
+    admit Line(account, units, price)
+";
+
 fn programs() -> Vec<Program> {
     let mut out: Vec<Program> = [
         SPIKE, EDGES, ORDERS, MEMBERS, CHOICES, ROLES, EXTREMA, TOTALS, KEYED, RATES, BRANCHES,
+        FIELDS, MONEY,
     ]
     .iter()
     .map(|s| morpholog_surface::parse_program(s).expect("fragment parses"))
@@ -390,7 +475,17 @@ async fn live_rows(
     let columns: Vec<String> = head
         .args
         .iter()
-        .map(|a| format!("{}::text", crate::sql_quote::quote_ident(&a.name)))
+        .map(|a| {
+            let column = crate::sql_quote::quote_ident(&a.name);
+            match a.kind {
+                // A column keeps microseconds; its text follows the
+                // session's time zone and interval style.
+                PredicateArgKind::Timestamp | PredicateArgKind::Duration => {
+                    format!("extract(epoch FROM {column})::text")
+                }
+                _ => format!("{column}::text"),
+            }
+        })
         .collect();
     // Safe: identifiers are quoted, the schema is this test's constant.
     let sql = format!(
@@ -421,15 +516,29 @@ async fn live_rows(
 /// A column's text as the kernel's row would print it: a decimal
 /// normalised, by the declared kind, so a subject such as `001` is never
 /// read as a number.
-fn normalise(kind: &morpholog_core::PredicateArgKind, text: Option<String>) -> String {
+fn normalise(kind: &PredicateArgKind, text: Option<String>) -> String {
     match (kind, text) {
         (_, None) => "NULL".to_string(),
-        (morpholog_core::PredicateArgKind::Decimal, Some(t)) => t
+        (
+            PredicateArgKind::Decimal
+            | PredicateArgKind::Quantity(_)
+            | PredicateArgKind::Timestamp
+            | PredicateArgKind::Duration,
+            Some(t),
+        ) => t
             .parse::<rust_decimal::Decimal>()
             .map(|d| d.normalize().to_string())
             .unwrap_or(t),
         (_, Some(t)) => t,
     }
+}
+
+/// A count of nanoseconds in seconds, to the microsecond a column keeps.
+fn seconds(nanos: i128) -> String {
+    (rust_decimal::Decimal::from_i128_with_scale(nanos, 9))
+        .round_dp(6)
+        .normalize()
+        .to_string()
 }
 
 fn kernel_rows(rows: &[ClaimInstance]) -> Vec<(Vec<String>, Option<String>)> {
@@ -442,6 +551,10 @@ fn kernel_rows(rows: &[ClaimInstance]) -> Vec<(Vec<String>, Option<String>)> {
                         EvalValue::Subject(s) => s.to_string(),
                         EvalValue::Decimal(d) => d.normalize().to_string(),
                         EvalValue::Bool(b) => b.to_string(),
+                        EvalValue::Quantity { amount, .. } => amount.normalize().to_string(),
+                        EvalValue::Date(d) => d.to_string(),
+                        EvalValue::Timestamp(t) => seconds(t.as_nanosecond()),
+                        EvalValue::Duration(d) => seconds(d.as_nanos()),
                         other => format!("{other:?}"),
                     })
                     .collect(),
@@ -493,6 +606,32 @@ async fn agree(
     derived.len()
 }
 
+/// As [`agree`], over a state where a stored value is of another kind
+/// than its column. The kernel gives such a value as it is and the view
+/// cannot, so a row may name a failure the kernel does not have; every
+/// other row is still the kernel's.
+async fn agree_but_for(
+    pool: &PgPool,
+    validated: &ValidatedProgram<'_>,
+    state: &State,
+    label: &str,
+) {
+    let derived = apply(pool, validated).await.expect("renders live");
+    crate::testing::reset_database(pool).await.unwrap();
+    seed(pool, &state.claims().to_vec()).await;
+    for predicate in &derived {
+        let Ok(Some(rows)) = validated.enumerate_derived(predicate, state) else {
+            continue;
+        };
+        let kernel = kernel_rows(&rows);
+        let live = live_rows(pool, validated, predicate).await;
+        assert_eq!(live.len(), kernel.len(), "{label}: {predicate}");
+        for row in live.iter().filter(|(_, error)| error.is_none()) {
+            assert!(kernel.contains(row), "{label}: {predicate}: {row:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn live_views_compute_the_kernels_rows_over_generated_states() {
     let pool = test_pool().await;
@@ -529,6 +668,8 @@ async fn live_views_compute_the_kernels_rows_over_generated_states() {
         "totals",
         "rates",
         "branches",
+        "fields",
+        "money",
     ] {
         assert!(
             live.iter().any(|n| n == fragment),
@@ -1176,6 +1317,201 @@ async fn an_extremum_is_the_kernels_or_names_why_not() {
     assert_eq!(agree(&pool, &validated, &state, "extrema kind").await, 4);
     let lowest = live_rows(&pool, &validated, "Lowest").await;
     assert_eq!(lowest[0].1.as_deref(), Some("extremum_kind"), "{lowest:?}");
+}
+
+fn terms(deal: &str, trader: &str, day: &str, size: EvalValue, lots: i64) -> ClaimInstance {
+    claim_instance(
+        "Terms",
+        &[
+            subj(deal),
+            subj(trader),
+            EvalValue::Bool(true),
+            EvalValue::Date(day.parse().unwrap()),
+            ts(&format!("{day}T09:30:15.1234567Z")),
+            EvalValue::Duration(jiff::SignedDuration::from_mins(-90)),
+            size,
+            dec(lots),
+        ],
+    )
+}
+
+fn held_in(amount: &str, unit: &str) -> EvalValue {
+    EvalValue::Quantity {
+        amount: amount.parse().unwrap(),
+        unit: unit.into(),
+    }
+}
+
+/// The error each row of `predicate` names, by its first key.
+async fn errors_of(
+    pool: &PgPool,
+    validated: &ValidatedProgram<'_>,
+    predicate: &str,
+) -> Vec<(String, Option<String>)> {
+    let mut rows: Vec<(String, Option<String>)> = live_rows(pool, validated, predicate)
+        .await
+        .into_iter()
+        .map(|(cells, error)| (cells[0].clone(), error))
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// A looked-up field is the kernel's where one claim matches. Where none
+/// does, the default is computed, and only then can it fail; where
+/// several do, or the field is of another kind than its column, the row
+/// says so, and the others stand.
+#[tokio::test]
+async fn a_looked_up_field_is_the_kernels_or_names_why_not() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(FIELDS).unwrap();
+    let validated = program.validated().unwrap();
+    let deal = |d: &str| claim_instance("Deal", &[subj(d)]);
+    let full = vec![
+        deal("a"),
+        deal("b"),
+        terms("a", "ann", "2026-02-01", held_in("10.50", "MW"), 3),
+        terms("b", "bob", "2026-03-01", held_in("7", "MW"), 4),
+    ];
+    let state = State::from_claims(full.clone());
+    assert_eq!(agree(&pool, &validated, &state, "fields full").await, 6);
+    let twice = errors_of(&pool, &validated, "Twice").await;
+    assert_eq!(
+        twice,
+        [("a".to_string(), None), ("b".to_string(), None)],
+        "the default has no claim to read, and is not reached"
+    );
+
+    let named = |class: &str| Some(class.to_string());
+    let with = |extra: Vec<ClaimInstance>| {
+        let mut claims = full.clone();
+        claims.extend(extra);
+        State::from_claims(claims)
+    };
+    // No terms for `c`: no field without a default, every default
+    // computed.
+    let state = with(vec![deal("c")]);
+    assert!(validated.enumerate_derived("Looked", &state).is_err());
+    assert_eq!(agree(&pool, &validated, &state, "fields none").await, 6);
+    for (predicate, class) in [
+        ("Looked", named("lookup_none")),
+        ("Twice", named("lookup_none")),
+        ("Defaulted", None),
+        ("Guarded", None),
+    ] {
+        let rows = errors_of(&pool, &validated, predicate).await;
+        assert_eq!(
+            rows,
+            [
+                ("a".to_string(), None),
+                ("b".to_string(), None),
+                ("c".to_string(), class)
+            ],
+            "{predicate}"
+        );
+    }
+    // Two terms for `b`, and a field of another kind for `c`.
+    let state = with(vec![
+        deal("c"),
+        terms("b", "bill", "2026-04-01", held_in("8", "MW"), 5),
+        terms("c", "cat", "2026-04-01", held_in("8", "GW"), 5),
+    ]);
+    agree_but_for(&pool, &validated, &state, "fields several").await;
+    let carried = live_rows(&pool, &validated, "Carried").await;
+    let null = "NULL".to_string();
+    assert!(
+        carried.contains(&(
+            vec![
+                "c".to_string(),
+                null.clone(),
+                null,
+                "2026-04-01".to_string()
+            ],
+            named("value")
+        )),
+        "neither 8 GW nor its double is shown as MW: {carried:?}"
+    );
+    for (predicate, b, c) in [
+        ("Looked", named("lookup_many"), named("value")),
+        ("Defaulted", named("lookup_many"), named("value")),
+        ("Twice", named("lookup_many"), None),
+        ("Latest", None, named("extremum_kind")),
+        ("Guarded", None, None),
+    ] {
+        let mut rows = errors_of(&pool, &validated, predicate).await;
+        rows.dedup();
+        assert_eq!(
+            rows,
+            [
+                ("a".to_string(), None),
+                ("b".to_string(), b),
+                ("c".to_string(), c)
+            ],
+            "{predicate}"
+        );
+    }
+}
+
+/// A live view of money: the kernel's amounts in the declared unit. An
+/// amount in another unit is never added in or shown under the column's
+/// unit: the row names it.
+#[tokio::test]
+async fn an_amount_is_the_kernels_in_its_declared_unit_or_names_why_not() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(MONEY).unwrap();
+    let validated = program.validated().unwrap();
+    let account = |a: &str| claim_instance("Account", &[subj(a)]);
+    let entry = |a: &str, side: &str, amount: EvalValue| {
+        claim_instance("Entry", &[subj(a), subj(side), amount])
+    };
+    let line = |a: &str, units: i64, price: EvalValue| {
+        claim_instance("Line", &[subj(a), dec(units), price])
+    };
+    let full = vec![
+        account("a"),
+        account("empty"),
+        entry("a", "debit", held_in("10.10", "GBP")),
+        entry("a", "debit", held_in("0.015", "GBP")),
+        entry("a", "credit", held_in("250", "GBP")),
+        line("a", 3, held_in("19.99", "GBP")),
+        line("a", 2, held_in("0.5", "GBP")),
+    ];
+    let state = State::from_claims(full.clone());
+    assert_eq!(agree(&pool, &validated, &state, "money full").await, 3);
+
+    for (foreign, wrong) in [
+        (held_in("5", "EUR"), "euros"),
+        (dec(5), "a bare number"),
+        (subj("five"), "a subject"),
+    ] {
+        let mut claims = full.clone();
+        claims.extend([
+            account("b"),
+            entry("b", "debit", foreign.clone()),
+            entry("b", "debit", held_in("1", "GBP")),
+            line("b", 2, foreign),
+            line("b", 2, held_in("1", "GBP")),
+        ]);
+        let state = State::from_claims(claims);
+        assert!(validated.enumerate_derived("Statement", &state).is_err());
+        assert_eq!(agree(&pool, &validated, &state, wrong).await, 3);
+        for (predicate, class) in [
+            ("Statement", "sum_kind"),
+            ("Invoiced", "value"),
+            ("Overdrawn", "sum_kind"),
+        ] {
+            let rows = errors_of(&pool, &validated, predicate).await;
+            assert_eq!(
+                rows,
+                [
+                    ("a".to_string(), None),
+                    ("b".to_string(), Some(class.to_string())),
+                    ("empty".to_string(), None)
+                ],
+                "{predicate} over {wrong}"
+            );
+        }
+    }
 }
 
 /// Two lots of one part whose figures are equal but spelled `7` and

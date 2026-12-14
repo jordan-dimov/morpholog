@@ -1777,3 +1777,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #969, a billing embedder. `init --reset` took every generated view with the schema it read, and left a catalogue that still listed them under the right model hash. The guide tells a reader to trust that hash.
 
 **Landed:** each catalogue row also names its view as a `regclass`, so PostgreSQL holds the catalogue to depend on the view. It goes when the first view it lists goes, and dropping a listed view needs `CASCADE`. Hiding the rows of missing views instead was rejected: the catalogue is how `audit verify --views-schema` learns what should be there. A name in a stored definition is written by search path, so the seal and the verifier now read under one path.
+
+### A live view shows every kind a claim holds
+
+**Forced by:** #984. Two embedders could not read their derived claims as of now. One keeps every figure in `Decimal[GBP]`; the other's read of an instruction looks up twelve fields.
+
+**Landed:** a live view looks a field up, with or without a default, sums and compares amounts in the unit they declare, and shows a subject, a flag, a date, an instant or a duration. One function decodes a stored value into a column of its declared kind, and the row names a value it cannot decode, keys included: those used to show as NULL with nothing said. A lookup inside arithmetic and arithmetic on dates are refused as before, since nothing has asked for them.
