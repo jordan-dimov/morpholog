@@ -709,16 +709,9 @@ fn scope_read(
                         Term::Wildcard => {}
                     }
                 }
-                let found = def
-                    .body
-                    .as_prop()
-                    .and_then(|body| {
-                        scope_read(body, &callee_frame, &mut callee_bound, Some(table), seen)
-                    })
-                    .and_then(|p| match callee_frame.get(&p) {
-                        Some(Traced::Case(v)) => Some(v.clone()),
-                        _ => None,
-                    });
+                let found = def.body.as_prop().and_then(|body| {
+                    scope_read(body, &callee_frame, &mut callee_bound, Some(table), seen)
+                });
                 // The caller's variables the body bound through its parameters.
                 let exported: Vec<Var> = def
                     .parameters

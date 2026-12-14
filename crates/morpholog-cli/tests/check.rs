@@ -2010,6 +2010,104 @@ fn check_verbose_grid_costs_never_understate_the_points() {
     );
 }
 
+/// A definition whose body uses a parameter before it binds it needs that
+/// argument from its caller. Evaluation has no value for it otherwise, so
+/// `check` refuses the call, however the use is written; a caller that binds
+/// the argument first is accepted (#987).
+#[test]
+fn check_refuses_a_call_that_leaves_free_a_parameter_its_body_uses_first() {
+    const HEAD: &str = "program p\n\n\
+        predicate Num(x: Subject, n: Decimal)\npredicate Edge(a: Subject, b: Subject)\n\
+        predicate Ok(x: Subject)\n\n\
+        define total(z) = (sum(n | Num(z, n)))\n\n\
+        define busy(p):\n    10 < total(p) and Ok(p)\n\n\
+        define outer(q):\n    busy(q)\n\n\
+        define big(n):\n    10 < n and Num(_, n)\n\n\
+        define up(a, b):\n    10 < total(a) and Edge(a, b) or Edge(a, m) and up(m, b)\n\n\
+        define down(a, b):\n    10 < total(a) and Edge(a, b) or Edge(a, m) and down(b, m)\n\n\
+        define turn(a, b, c):\n    10 < total(a) and Edge(a, b) and Edge(b, c) \
+        or Edge(a, m) and Edge(m, k) and turn(b, c, k)\n\n";
+    let refused = [
+        ("busy(f) and Ok(f) implies Ok(f)", "f"),
+        ("outer(f) and Ok(f) implies Ok(f)", "f"),
+        ("big(m) implies Ok(#one)", "m"),
+        ("big(_) implies Ok(#one)", "n"),
+        ("up(f, g) implies Ok(g)", "f"),
+        ("Ok(f) and down(f, g) implies Ok(g)", "g"),
+        ("Ok(g) implies sum(1 | busy(f)) = 0", "f"),
+        ("Ok(a) and Ok(b) and turn(a, b, c) implies Ok(c)", "c"),
+    ];
+    for (body, name) in refused {
+        let tmp = temp_morph(&format!("{HEAD}invariant r:\n    {body}\n"));
+        let (payload, ok) = check_json(tmp.path(), false);
+        assert!(!ok, "refused:\n{body}\n{payload}");
+        let d = &payload["diagnostics"][0];
+        assert_eq!(d["code"], "unbound_variable", "{body}\n{payload}");
+        let message = d["message"].as_str().unwrap();
+        assert!(message.contains(&format!("`{name}`")), "{body}\n{message}");
+    }
+    for body in [
+        "Ok(f) and busy(f) implies Ok(f)",
+        "Ok(f) and outer(f) implies Ok(f)",
+        "Num(_, m) and big(m) implies Ok(#one)",
+        "Ok(f) and up(f, g) implies Ok(g)",
+        "Ok(f) and Ok(g) and down(f, g) implies Ok(g)",
+        "Ok(a) and Ok(b) and Ok(c) and turn(a, b, c) implies Ok(c)",
+        "Ok(f) implies not busy(f)",
+        "busy(#one) implies Ok(#one)",
+    ] {
+        let tmp = temp_morph(&format!("{HEAD}invariant r:\n    {body}\n"));
+        let (payload, ok) = check_json(tmp.path(), false);
+        assert!(ok, "accepted:\n{body}\n{payload}");
+    }
+}
+
+/// A `require` says what kind a parameter is, though its matches do not
+/// export. An equality between two kinds it settled can never hold, so
+/// `check` refuses it. A later line may not contradict the kind either, and
+/// a parameter's kind is free while nothing but an equality has used it
+/// (#988).
+#[test]
+fn check_refuses_an_equality_between_kinds_an_earlier_require_settled() {
+    const HEAD: &str = "program p\n\n\
+        predicate Old(day: Date, txt: Subject)\npredicate Reading(day: Date, gbp: Decimal)\n\n\
+        transformation t(day, a, b):\n";
+    for (body, code) in [
+        (
+            "    require Old(day, a)\n    require Reading(day, b)\n    require a = b\n",
+            "equality_kind_mismatch",
+        ),
+        (
+            "    require Old(day, a)\n    require not Reading(day, b)\n    require a != b\n",
+            "equality_kind_mismatch",
+        ),
+        (
+            "    require Old(day, a)\n    admit Reading(day, a)\n    emit Seen(b)\n",
+            "variable_kind_conflict",
+        ),
+    ] {
+        let tmp = temp_morph(&format!(
+            "{}{body}",
+            HEAD.replace(
+                "\n\ntransformation",
+                "\nintent Seen(b: Any)\n\ntransformation"
+            )
+        ));
+        let (payload, ok) = check_json(tmp.path(), false);
+        assert!(!ok, "refused:\n{body}\n{payload}");
+        assert_eq!(payload["diagnostics"][0]["code"], code, "{body}\n{payload}");
+    }
+    for body in [
+        "    require Old(day, a)\n    require Old(day, b)\n    require a = b\n",
+        "    require a = b\n    require Old(day, _)\n",
+        "    require Old(day, x)\n    require Reading(day, x)\n    require a = b\n",
+    ] {
+        let tmp = temp_morph(&format!("{HEAD}{body}"));
+        let (payload, ok) = check_json(tmp.path(), false);
+        assert!(ok, "accepted:\n{body}\n{payload}");
+    }
+}
+
 /// An `or` that binds a name in some branches and not others leaves it
 /// neither bound nor free: evaluation keeps whichever branch matched. A
 /// later match on that name would filter after one branch and bind afresh

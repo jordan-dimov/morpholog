@@ -1170,3 +1170,97 @@ fn a_pair_of_changes_is_judged_on_the_state_the_act_leaves() {
     let universe = vec![row("A", "1"), row("B", "1"), row("A", "2"), row("B", "2")];
     assert_never_narrower(&inv, &[], &universe);
 }
+
+/// A definition whose body reads its parameter in a closed scope before
+/// binding it. A name is only a name: whether the parameter shares the
+/// rule's spelling of the variable or not, the rule is checked whole, and a
+/// rule that binds the variable before the call stays bounded (#986).
+#[test]
+fn a_scope_in_a_definition_is_read_whatever_its_parameter_is_called() {
+    use crate::ir_builder::{exists, not};
+    let on = |p: &str, v: &str| claim(p, vec![var(v)]);
+    let totals = |p: &str| {
+        lt_(
+            Box::new(term(crate::ir_builder::dec("1"))),
+            Box::new(crate::ir_builder::sum(
+                term(var("n")),
+                claim("N", vec![var(p), var("n")]),
+            )),
+        )
+    };
+    let unflagged = |p: &str| not(on("X", p));
+    let paired = |p: &str| exists("other", claim("P", vec![var("other"), var(p)]));
+    let whole = Bounding::Whole(Widening::ScopeReadsBeforeBinding(Var::from("x")));
+    let s = |v: &str| EvalValue::Subject(v.into());
+    let row = |p: &str, v: &str| ClaimInstance {
+        predicate: p.into(),
+        args: vec![s(v)],
+    };
+    let fact = |p: &str, args: Vec<EvalValue>| ClaimInstance {
+        predicate: p.into(),
+        args,
+    };
+    type Scope<'a> = (&'a str, &'a dyn Fn(&str) -> Prop, [ClaimInstance; 2]);
+    let scopes: [Scope<'_>; 3] = [
+        (
+            "sum",
+            &totals,
+            [
+                fact("N", vec![s("1"), dec(1)]),
+                fact("N", vec![s("2"), dec(1)]),
+            ],
+        ),
+        ("not", &unflagged, [row("X", "1"), row("X", "2")]),
+        (
+            "exists",
+            &paired,
+            [
+                fact("P", vec![s("1"), s("1")]),
+                fact("P", vec![s("1"), s("2")]),
+            ],
+        ),
+    ];
+    for (scope, read, read_claims) in scopes {
+        let mut universe = vec![row("A", "1"), row("A", "2"), row("K", "1"), row("K", "2")];
+        universe.extend(read_claims);
+        for param in ["x", "p"] {
+            let busy = def("busy", &[param], and(vec![read(param), on("A", param)]));
+            let outer = def("outer", &["q"], defined("busy", vec![var("q")]));
+            let defs = [busy, outer];
+            let call = |name: &str| defined(name, vec![var("x")]);
+            let ok = || claim("Ok", vec![var("x")]);
+            let shapes = [
+                (
+                    "call",
+                    implies(and(vec![call("busy"), on("K", "x")]), ok()),
+                    whole.clone(),
+                ),
+                (
+                    "nested",
+                    implies(and(vec![call("outer"), on("K", "x")]), ok()),
+                    whole.clone(),
+                ),
+                (
+                    "negated",
+                    not(and(vec![call("busy"), on("K", "x")])),
+                    whole.clone(),
+                ),
+                (
+                    "bound_first",
+                    implies(and(vec![on("K", "x"), call("busy")]), ok()),
+                    Bounding::Bound,
+                ),
+            ];
+            for (shape, body, expected) in shapes {
+                let name = format!("{shape}_{scope}_{param}");
+                let inv = invariant(&name, body);
+                assert_eq!(
+                    ImpactPlan::with_definitions(&inv, &defs).bounding(),
+                    expected,
+                    "{name}"
+                );
+                assert_never_narrower(&inv, &defs, &universe);
+            }
+        }
+    }
+}
