@@ -1115,7 +1115,8 @@ impl CheckCtx<'_> {
             }
             // Declaring a quantifier's name does not bind it: at runtime
             // only the body, or `forall`'s source, gives it a value.
-            Prop::Exists { binding: _, body } => {
+            Prop::Exists { binding, body } => {
+                self.refuse_name_in_use(scope, binding, "exists");
                 self.walk_closed(scope, |cx, scoped| cx.walk_prop(body, scoped));
             }
             Prop::Forall {
@@ -1123,11 +1124,8 @@ impl CheckCtx<'_> {
                 source,
                 body,
             } => {
+                self.refuse_name_in_use(scope, binding, "forall");
                 self.walk_closed(scope, |cx, scoped| {
-                    // The binding is the loop's own name: its uses type
-                    // the source collection's elements, not an outer
-                    // name it shadows.
-                    scoped.kinds.rebind(binding, &mut cx.cells);
                     cx.walk_prop(source, scoped);
                     cx.walk_prop(body, scoped);
                     if let Prop::In(_, ValueExpr::Term(Term::Var(collection))) = source.as_ref()
@@ -2335,6 +2333,19 @@ impl CheckCtx<'_> {
             });
         }
         scope.bound.bind(name);
+    }
+
+    /// A quantifier goes through values under a name of its own. One that
+    /// has a value already is matched instead, so `forall` would ask about
+    /// that value alone, and pass when the source does not hold it.
+    fn refuse_name_in_use(&mut self, scope: &Scope, name: &Var, quantifier: &'static str) {
+        if scope.bound.is_bound(name) || scope.bound.is_partial(name) {
+            self.report(|context| ValidationError::QuantifierNameInUse {
+                quantifier,
+                variable: name.to_string(),
+                context,
+            });
+        }
     }
 
     /// A variable used where a bound value is required. Flags

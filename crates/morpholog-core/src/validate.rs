@@ -570,6 +570,17 @@ pub enum ValidationError {
         context: ValidationContext,
         through: Option<String>,
     },
+    /// A `forall` or `exists` takes a name that already has a value, so it
+    /// would test that one value instead of going through the source.
+    #[error(
+        "`{quantifier} {variable}` in {context} takes a name that already has a value, so it \
+         would look at that value alone; give the {quantifier} a name of its own"
+    )]
+    QuantifierNameInUse {
+        quantifier: &'static str,
+        variable: String,
+        context: ValidationContext,
+    },
     /// A derived claim's value expression names a variable its domain
     /// binds but its head does not carry. Values are computed once per
     /// distinct head key, so a non-key variable has no single value there

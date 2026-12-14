@@ -2108,6 +2108,85 @@ fn check_refuses_an_equality_between_kinds_an_earlier_require_settled() {
     }
 }
 
+/// A quantifier whose name already has a value is matched against that
+/// value instead of ranging, so a `forall` over a list that lacks it
+/// passes having looked at nothing (#996). Each is refused, whatever gave
+/// the name its value, and the same text under a name of its own is not.
+#[test]
+fn check_refuses_a_quantifier_over_a_name_already_in_use() {
+    const HEAD: &str = "program p\n\n\
+        predicate Approved(person: Subject)\npredicate Paid(person: Subject)\n\
+        predicate Slot(at: Timestamp)\n\n";
+    for (body, quantifier) in [
+        (
+            "transformation pay(x, others):\n    require forall x in others: Approved(x)\n    admit Paid(x)\n",
+            "forall",
+        ),
+        (
+            "transformation pay(y, others):\n    bind Approved(x)\n    require forall x in others: Paid(x)\n    admit Paid(y)\n",
+            "forall",
+        ),
+        (
+            "transformation pay(others):\n    for x in others:\n        require forall x in others: Approved(x)\n        admit Paid(x)\n",
+            "forall",
+        ),
+        (
+            "transformation pay(x):\n    require forall x in Approved(x): Paid(x)\n    admit Paid(x)\n",
+            "forall",
+        ),
+        (
+            "transformation pay(x):\n    require not (exists x: Approved(x))\n    admit Paid(x)\n",
+            "exists",
+        ),
+        (
+            "transformation pay(p, others):\n    require forall x in others: (exists x: Approved(x))\n    admit Paid(p)\n",
+            "exists",
+        ),
+        (
+            "define all_of(x, others): (forall x in others: Approved(x)) and Paid(x)\n",
+            "forall",
+        ),
+        (
+            "invariant r:\n    Paid(x) implies not (exists x: Approved(x))\n",
+            "exists",
+        ),
+        // A name only some branches of an `or` give a value.
+        (
+            "invariant r:\n    Paid(y) implies ((Paid(x) or Approved(y)) and (exists x: Approved(x)))\n",
+            "exists",
+        ),
+        (
+            "invariant r:\n    Slot(x) implies (forall x in periods(x, x, duration(PT1H)): Slot(x))\n",
+            "forall",
+        ),
+    ] {
+        let tmp = temp_morph(&format!("{HEAD}{body}"));
+        let (payload, ok) = check_json(tmp.path(), false);
+        assert!(!ok, "refused:\n{body}\n{payload}");
+        let found = payload["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["code"] == "quantifier_name_in_use")
+            .unwrap_or_else(|| panic!("{body}\n{payload}"));
+        let message = found["message"].as_str().unwrap();
+        assert!(message.contains(&format!("`{quantifier} x`")), "{message}");
+    }
+    for body in [
+        "transformation pay(x, others):\n    require forall y in others: Approved(y)\n    admit Paid(x)\n",
+        "transformation pay(x, others):\n    require x in others and Approved(x)\n    admit Paid(x)\n",
+        // One name in two gates of its own is two names.
+        "transformation pay(p, others):\n    require forall x in others: Approved(x)\n    \
+         require exists x: Paid(x)\n    admit Paid(p)\n",
+        "invariant r:\n    (exists x: Approved(x)) implies (exists x: Paid(x))\n\n\
+         transformation pay(x):\n    admit Paid(x)\n    admit Approved(x)\n",
+    ] {
+        let tmp = temp_morph(&format!("{HEAD}{body}"));
+        let (payload, ok) = check_json(tmp.path(), false);
+        assert!(ok, "allowed:\n{body}\n{payload}");
+    }
+}
+
 /// An `or` that binds a name in some branches and not others leaves it
 /// neither bound nor free: evaluation keeps whichever branch matched. A
 /// later match on that name would filter after one branch and bind afresh

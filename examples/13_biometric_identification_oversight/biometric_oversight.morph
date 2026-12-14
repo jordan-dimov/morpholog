@@ -306,7 +306,7 @@ transformation start_use(use, system, version, reference_db, started_at):
 -- What it admits is a candidate with no standing; no decision can
 -- rest on it yet.
 transformation record_match(match, use, input_ref, candidate, matched_at):
-    bind UseStarted(use, system, version, _, started_at)
+    bind UseStarted(use, system, _, _, started_at)
     require actor = system
     require started_at at_or_before matched_at
     require not UseEnded(use, _)

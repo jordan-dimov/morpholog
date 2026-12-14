@@ -272,15 +272,20 @@ fn an_empty_window_passes_the_grid_rule_and_fails_the_days_own_rule() {
     ));
 }
 
-/// A binder that takes a case variable's name is the scope's own; the
-/// plan says so by checking the rule whole rather than reading the
-/// body's hour as the case's instant.
+/// `check` refuses a binder that takes a case variable's name. The plan
+/// does not lean on that: built over such a rule, it checks it whole
+/// rather than read the body's hour as the case's instant.
 #[test]
-fn a_binder_that_shadows_a_case_variable_widens_the_rule() {
-    let p = parsed(&PRICED.replace(
+fn a_binder_that_shadows_a_case_variable_is_refused_and_widens_the_rule() {
+    let source = PRICED.replace(
         "invariant a_published_day_is_priced:\n    Published(day)\n    implies Day(day, starts_at, ends_at)",
         "predicate Mark(day: Date, at: Timestamp)\n\ninvariant a_published_day_is_priced:\n    Published(day) and Mark(day, h)\n    implies Day(day, starts_at, ends_at)",
+    );
+    assert!(matches!(
+        errors(&source)[..],
+        [ValidationError::QuantifierNameInUse { .. }]
     ));
+    let p = parse_program(&source).unwrap();
     let rule = p
         .invariants
         .iter()

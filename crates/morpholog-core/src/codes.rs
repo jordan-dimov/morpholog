@@ -58,6 +58,7 @@ codes!(ValidationError {
     NestingTooDeep => "nesting_too_deep",
     UnboundVariable => "unbound_variable",
     BoundInSomeBranches => "bound_in_some_branches",
+    QuantifierNameInUse => "quantifier_name_in_use",
     DerivedValueNotAKey => "derived_value_not_a_key",
     DerivedValueOutOfPlace => "derived_value_out_of_place",
     DefinitionNameCollision => "definition_name_collision",
@@ -102,6 +103,7 @@ codes!(Lint {
     ChangeRechecksHistory => "change_rechecks_history",
     ClientName => "name_refused_by_client",
     RequireRematch => "require_rematch",
+    NameUsedOnce => "name_used_once",
     LargeGrid => "large_grid",
     BindOnlyToRetract => "bind_only_to_retract",
 });

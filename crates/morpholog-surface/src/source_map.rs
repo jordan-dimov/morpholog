@@ -146,6 +146,7 @@ impl SourceMap {
             | ValidationError::NestingTooDeep { context }
             | ValidationError::UnboundVariable { context, .. }
             | ValidationError::BoundInSomeBranches { context, .. }
+            | ValidationError::QuantifierNameInUse { context, .. }
             | ValidationError::UnresolvedDefinitionCall { context, .. }
             | ValidationError::DefinitionYieldsValue { context, .. }
             | ValidationError::DefinitionYieldsNoValue { context, .. }
@@ -286,6 +287,15 @@ impl SourceMap {
                 DeclKind::Transformation,
                 transformation,
                 self.statement_span(transformation, *bind),
+            ),
+            Lint::NameUsedOnce {
+                transformation,
+                statement,
+                ..
+            } => self.part(
+                DeclKind::Transformation,
+                transformation,
+                self.statement_span(transformation, *statement),
             ),
             // On the statement that matches afresh, where the fix (or the rename) goes.
             Lint::RequireRematch {

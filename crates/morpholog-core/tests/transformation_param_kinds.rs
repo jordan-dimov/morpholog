@@ -836,31 +836,34 @@ fn a_quantity_reached_through_arithmetic_types_the_parameter_with_its_unit() {
     assert!(matches!(unit, Ok(Outcome::Accepted { .. })), "{unit:?}");
 }
 
-/// A `forall` binding is the loop's own name, as a `for` binding is: a
-/// parameter of the same name stays untyped, and the body's uses type
-/// the source collection's elements.
+/// A `forall` binding is the loop's own name: two gates that use one name
+/// type each collection by its own body.
 #[test]
-fn a_forall_binding_reusing_a_parameter_name_types_the_collection_not_the_parameter() {
-    let prog = program("forall_shadow")
-        .predicates(vec![predicate("D").decimal("d").build()])
+fn one_forall_name_in_two_gates_types_each_collection_apart() {
+    let each = |list: &str, predicate: &str| {
+        require(forall(
+            "x",
+            in_(var("x"), var(list)),
+            claim(predicate, vec![var("x")]),
+        ))
+    };
+    let prog = program("forall_twice")
+        .predicates(vec![
+            predicate("D").decimal("d").build(),
+            predicate("S").subject("s").build(),
+        ])
         .transformations(vec![transformation(
             "t",
-            params(&["x", "xs"]),
-            vec![require(forall(
-                "x",
-                in_(var("x"), var("xs")),
-                claim("D", vec![var("x")]),
-            ))],
+            params(&["ds", "ss"]),
+            vec![each("ds", "D"), each("ss", "S")],
         )])
         .build();
+    let of = |kind| ParamKind::Collection(Box::new(ParamKind::Concrete(kind)));
     assert_eq!(
         kinds_of(&prog, "t"),
         vec![
-            (Var::from("x"), ParamKind::Unconstrained),
-            (
-                Var::from("xs"),
-                ParamKind::Collection(Box::new(ParamKind::Concrete(PredicateArgKind::Decimal))),
-            ),
+            (Var::from("ds"), of(PredicateArgKind::Decimal)),
+            (Var::from("ss"), of(PredicateArgKind::Subject)),
         ]
     );
 }
