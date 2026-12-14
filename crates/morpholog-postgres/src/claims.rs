@@ -1,10 +1,12 @@
-use crate::error::{PgError, classify_checked_query};
+use crate::error::{PgError, classify, classify_checked_query};
 use crate::propose::{Reads, compute_load_scope};
+use crate::sql_quote::quote_literal;
 use crate::txn::{TxIsolation, begin_isolated_tx};
 use morpholog_core::{
     ClaimInstance, PredicateArgKind, PredicateName, PreparedProgram, State, TransformationName,
 };
 use sqlx::PgPool;
+use std::fmt::Write as _;
 use uuid::Uuid;
 
 /// A claim as a read reports it: the claim, and the transition whose
@@ -215,20 +217,14 @@ pub struct ClaimFilter {
 /// Claims of one predicate whose arguments match every filter, filtered in
 /// the database.
 ///
-/// This saves transfer, not scanning: rows that cannot match never cross
-/// the wire. The index seeks to the predicate, but the argument test still
-/// runs over every row of it, since no index covers argument positions.
-///
-/// The filters are passed as arrays, not built into `AND` clauses, so this
-/// stays one static statement checked against the schema at build time.
+/// Each filter is asked twice, of the stored argument and of its key, and
+/// the two agree. Where `provision indexes` made an index on the field, the
+/// key finds the rows. Where there is none, the plain comparison goes
+/// first and the key costs nothing.
 ///
 /// A row whose arity disagrees with the declaration is returned whatever
-/// the filters say. A filter on a missing position yields NULL and would
-/// hide the row; returning it lets the decoder refuse the skew as a hard
-/// error.
-///
-/// No filters means every row of the predicate: `bool_and` over zero rows
-/// is NULL, so the `COALESCE` makes the empty conjunction true.
+/// the filters say, so the decoder refuses the skew as a hard error. That
+/// is asked apart, of every row of the predicate: no index answers it.
 ///
 /// `numeric` marks filters that compare as numbers rather than as JSON.
 /// Decimals are stored as strings, so `13.5` and `13.50` differ as JSON;
@@ -253,41 +249,61 @@ pub async fn read_claims_where(
     filters: &[ClaimFilter],
     declared_arity: i32,
 ) -> Result<Vec<ClaimRead>, PgError> {
-    // Built from whole filters so the arrays cannot differ in length:
-    // `unnest` pads a short one with NULLs, which `bool_and` ignores,
-    // silently widening the answer.
-    let positions: Vec<i32> = filters.iter().map(|f| f.position).collect();
-    let values: Vec<serde_json::Value> = filters.iter().map(|f| f.value.clone()).collect();
-    let numeric: Vec<bool> = filters.iter().map(|f| f.numeric).collect();
-    let rows = sqlx::query!(
+    let sql = claims_where_sql(predicate, filters, declared_arity)?;
+    // Safe: the predicate is quoted, the positions and the arity are
+    // integers, and each value is bound.
+    let mut query =
+        sqlx::query_as::<_, (String, serde_json::Value, Uuid)>(sqlx::AssertSqlSafe(sql));
+    for filter in filters {
+        query = query.bind(&filter.value);
+    }
+    decode_claim_reads(query.fetch_all(pool).await.map_err(classify)?)
+}
+
+/// The predicate and the positions are written out, not bound: an index
+/// is used only where the planner reads its own expression in the query.
+pub(crate) fn claims_where_sql(
+    predicate: &str,
+    filters: &[ClaimFilter],
+    declared_arity: i32,
+) -> Result<String, PgError> {
+    let of_predicate = format!(
+        "SELECT predicate_name, arguments, asserted_in, asserted_at
+           FROM morpholog.claims
+          WHERE predicate_name = {}",
+        quote_literal(predicate)
+    );
+    let mut matching = String::new();
+    for (i, filter) in filters.iter().enumerate() {
+        let value = format!("${}::jsonb", i + 1);
+        let position = usize::try_from(filter.position).map_err(|_| {
+            PgError::InvalidState(format!("no argument has position {}", filter.position))
+        })?;
+        let plain = if filter.numeric {
+            format!(
+                "CASE WHEN arguments -> {position} ->> 'type' = 'decimal'
+                      THEN (arguments -> {position} ->> 'value')::numeric
+                           = ({value} ->> 'value')::numeric
+                      ELSE false END"
+            )
+        } else {
+            format!("arguments -> {position} = {value}")
+        };
+        let _ = write!(
+            matching,
+            "\n            AND {plain}\n            AND {} = morpholog.claim_digest(morpholog.value_key_v1({value}))",
+            crate::compiled::seek_expression("", position),
+        );
+    }
+    Ok(format!(
         "SELECT predicate_name, arguments, asserted_in
-         FROM morpholog.claims
-         WHERE predicate_name = $1
-           AND (jsonb_array_length(arguments) <> $5 OR COALESCE(
-                (SELECT bool_and(
-                   CASE WHEN f.numeric
-                        THEN (arguments -> f.position ->> 'value')::numeric
-                             = (f.value ->> 'value')::numeric
-                        ELSE arguments -> f.position = f.value
-                   END)
-                 FROM unnest($2::int[], $3::jsonb[], $4::bool[])
-                   AS f(position, value, numeric)),
-                true))
-         ORDER BY asserted_at, predicate_name, arguments::text",
-        predicate,
-        &positions,
-        &values,
-        &numeric,
-        declared_arity,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(classify_checked_query)?;
-    decode_claim_reads(
-        rows.into_iter()
-            .map(|r| (r.predicate_name, r.arguments, r.asserted_in))
-            .collect(),
-    )
+           FROM ({of_predicate}
+            AND jsonb_array_length(arguments) = {declared_arity}{matching}
+         UNION ALL
+         {of_predicate}
+            AND jsonb_array_length(arguments) <> {declared_arity}) AS found
+          ORDER BY asserted_at, predicate_name, arguments::text"
+    ))
 }
 
 /// Load the current pre-state a transformation would see, and the

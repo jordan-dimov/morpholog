@@ -1530,8 +1530,9 @@ pub(crate) struct InspectClaimsArgs {
     /// Optional, repeatable: return only claims whose named field equals
     /// this value (`--where invoice_id=inv_2026_03`). The comparison runs
     /// in the database, so rows that cannot match are never transferred
-    /// or decoded - it saves carrying the predicate, not scanning it,
-    /// since no index covers argument positions.
+    /// or decoded, and a field `provision indexes` covers finds its rows
+    /// through the index. Every row's field count is still checked, so a
+    /// row the file no longer describes is an error, not a gap.
     ///
     /// Field names come from a declaration, so this needs `--named` and
     /// exactly one `--predicate` - without them a field name has no

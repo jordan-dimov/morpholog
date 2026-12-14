@@ -1855,3 +1855,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #1001, found by the generated states of #965. Where an act wrote `2` and a stored row of the same case held `2.0`, `explain` named the act's figure and `propose` the row's. Where old rows made a rule fail with an error in two cases, the two could name different ones.
 
 **Landed:** the queries that explain a refusal also say which case a row belongs to. The case's values are then reported as the act wrote them, and an error is taken from the earliest case. The generated test compares the two answers word for word, with no exception left.
+
+### A filtered claims read uses the indexes
+
+**Forced by:** #257. `inspect claims --where` compared every row of the predicate, though `provision indexes` had already put an index on many of the fields an application asks by.
+
+**Landed:** the filter asks each field by its stored value and by the key the indexes hold. PostgreSQL finds the rows through the index where there is one, and otherwise makes the plain comparison first, so a field with no index costs no more than before. Counting each row's fields still reads the whole predicate. It is kept, because a row of an older shape is an error and never a gap in the answer. Five rows among 250,000 went from 190 milliseconds to 35.

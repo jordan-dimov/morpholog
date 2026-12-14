@@ -406,6 +406,80 @@ async fn a_case_index_is_still_chosen_where_another_predicate_crowds_the_key() {
     assert_required_indexes_used(&pool, &program, true).await;
 }
 
+/// A filtered claims read finds its rows through the field's index, and
+/// the index changes no answer: a figure of another kind never matches,
+/// and a row of another shape always comes back, to be refused (#257).
+#[tokio::test]
+async fn a_filtered_claims_read_seeks_and_answers_as_it_does_without_an_index() {
+    use crate::claims::{ClaimFilter, claims_where_sql, list_claims_where};
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let program = morpholog_examples::double_entry_ledger::program();
+    let pg = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+    populate_ledger(&pool, POPULATED).await;
+    let subject = |v: &str| json!({"type": "subject", "value": v});
+    let decimal = |v: &str| json!({"type": "decimal", "value": v});
+    for arguments in [
+        json!([
+            subject("entry_7"),
+            subject("x"),
+            subject("a"),
+            subject("x"),
+            decimal("0")
+        ]),
+        json!([subject("entry_8")]),
+        json!([]),
+    ] {
+        sqlx::query(
+            "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+             VALUES ('JournalLine', $1, $2)",
+        )
+        .bind(arguments)
+        .bind(uuid::Uuid::nil())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let filter = |position: i32, value: serde_json::Value, numeric: bool| ClaimFilter {
+        position,
+        value,
+        numeric,
+    };
+    let of_entry = filter(0, subject("entry_7"), false);
+    let figure = filter(3, decimal("100.0"), true);
+    let asked = [
+        (vec![of_entry.clone()], 5),
+        (vec![of_entry.clone(), figure], 3),
+        (vec![filter(0, subject("nobody"), false)], 2),
+        (vec![filter(3, decimal("7"), true)], 2),
+    ];
+    let mut unindexed = Vec::new();
+    for (filters, rows) in &asked {
+        let found = list_claims_where(&pool, "JournalLine", filters, 5)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), *rows, "{filters:?}");
+        unindexed.push(found);
+    }
+    let sql = claims_where_sql("JournalLine", std::slice::from_ref(&of_entry), 5).unwrap();
+    let field = crate::compiled::IndexSpec::new("JournalLine".into(), 0).index_name();
+    let used = indexes_in_plan_with(&pool, &sql, std::slice::from_ref(&of_entry.value), true).await;
+    assert!(!used.contains(&field), "no index is made yet: {used:?}");
+
+    provision_indexes(&pool, &[&pg], false).await.unwrap();
+    let used = indexes_in_plan_with(&pool, &sql, std::slice::from_ref(&of_entry.value), true).await;
+    assert!(
+        used.contains(&field),
+        "the read walks the predicate: {used:?}"
+    );
+    for ((filters, _), before) in asked.iter().zip(unindexed) {
+        let found = list_claims_where(&pool, "JournalLine", filters, 5)
+            .await
+            .unwrap();
+        assert_eq!(found, before, "{filters:?}");
+    }
+}
+
 /// The loader seeks through the provisioned indexes: on the populated
 /// ledger, a posting's keyed load uses at least one managed index per
 /// keyed predicate, with an index condition, and spells each predicate as
