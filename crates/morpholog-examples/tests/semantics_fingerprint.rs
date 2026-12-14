@@ -1173,6 +1173,51 @@ transformation tag(x, t):
         &input,
         &decided,
     );
+
+    // The same inside a definition whose parameter is not named like the
+    // rule's variable. The sum reads the firm before `Firm` binds it, so it
+    // adds every firm's positions, 20, and the order must be flagged;
+    // versions 5 to 9 summed one firm's 5 and admitted it.
+    let program = morpholog_surface::parse_program(
+        "
+program quiet
+
+predicate Firm(firm: Subject)
+predicate Open(position: Subject, firm: Subject, qty: Decimal)
+predicate Order(order: Subject, firm: Subject)
+predicate Flag(order: Subject)
+
+define busy(p):
+    10 < sum(q | Open(_, p, q)) and Firm(p)
+
+invariant orders_of_busy_firms_are_flagged:
+    busy(f) and Order(o, f) implies Flag(o)
+
+transformation order(o, f):
+    admit Order(o, f)
+",
+    )
+    .unwrap();
+    let open = |position: &str, firm: &str, qty| morpholog_core::ClaimInstance {
+        predicate: "Open".into(),
+        args: vec![subj(position), subj(firm), dec(qty)],
+    };
+    let state = State::from_claims(vec![
+        morpholog_core::ClaimInstance {
+            predicate: "Firm".into(),
+            args: vec![subj("a")],
+        },
+        open("p1", "a", 5),
+        open("p2", "b", 15),
+    ]);
+    let order = program.transformation("order").unwrap();
+    let (input, decided) = proposal_case(&program, order, vec![subj("o1"), subj("a")], &state);
+    record(
+        out,
+        "fixture/bounded/scope_in_a_definition_checks_whole".to_string(),
+        &input,
+        &decided,
+    );
 }
 
 /// Decimal arithmetic at the edge of what a decimal can hold: a product

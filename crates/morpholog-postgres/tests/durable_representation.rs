@@ -1,4 +1,4 @@
-//! The bytes a value is stored as, under semantics version 9. Equality
+//! The bytes a value is stored as, from semantics version 9. Equality
 //! ignores scale (`10.00` is `10`), so neither a rehearsal nor a value
 //! key notices when a stored figure changes its digits; this pins them
 //! where they last: the claims table, the outbox, the audit row, a
