@@ -1807,3 +1807,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #1011. The plainest total, `over Invoice(_, customer, _)` and a sum, got four times dearer when a customer had twice the invoices. The view computed every figure for each claim that matched the `over` line, and kept one row per key only afterwards.
 
 **Landed:** the view finds its distinct keys first and computes each key's figures over them. One customer's total among 100,000 invoices went from 39 seconds to 41 milliseconds. A test counts the rows handled, and the comparison with the kernel now also holds every filter on a key to the whole view.
+
+### A condition named in a live view's domain is the condition
+
+**Forced by:** #1013. A trading application named the condition its derived claims share. The view then asked whether the condition could fail for anyone: one stored value of another kind marked every key undecided, and reading one organisation read them all.
+
+**Landed:** a call that opens a domain, with nothing bound yet, is rendered as if its body stood there, so each row says itself whether it raises. The kernel is untouched and still fails the whole claim. A later call is still asked whole for each row before it, as the kernel evaluates it. The model of undecided rows, which knows neither the kernel nor the SQL, now also covers the called forms.

@@ -1097,6 +1097,66 @@ transformation rest(order, contract, side, price):
     );
 }
 
+/// A view over a condition's name read every desk's orders to show one
+/// desk's, to ask whether any could not be decided (#1013). Named or
+/// written out, the condition is the same work.
+#[tokio::test]
+async fn a_condition_named_in_the_domain_reads_what_it_reads_written_out() {
+    const DESKS: &str = "program desks
+predicate Order(order: Subject, desk: Subject)
+    unique by (order)
+predicate Terms(order: Subject, version: Subject, from: Date)
+    unique by (version)
+define latest(order, version):
+    Terms(order, version, d) and not (exists later: Terms(order, _, later) and later after d)
+define desk_order(desk, order, version):
+    Order(order, desk) and latest(order, version)
+predicate Named(desk: Subject, order: Subject, version: Subject)
+predicate Written(desk: Subject, order: Subject, version: Subject)
+derived Named(desk, order, version):
+    over desk_order(desk, order, version)
+derived Written(desk, order, version):
+    over Order(order, desk) and latest(order, version)
+transformation open(order, desk):
+    admit Order(order, desk)
+";
+    const ORDERS: i32 = 2000;
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let program = morpholog_surface::parse_program(DESKS).expect("parses");
+    let pg = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+    provision_indexes(&pool, &[&pg], false).await.unwrap();
+    sqlx::query(
+        "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+         SELECT c.predicate, c.arguments, gen_random_uuid()
+         FROM generate_series(0, $1 - 1) o,
+              LATERAL (SELECT jsonb_build_object('type', 'subject', 'value', 'o' || o) AS id) i,
+              LATERAL (VALUES
+                  ('Order', jsonb_build_array(id, jsonb_build_object('type', 'subject', 'value', 'd' || o / 100))),
+                  ('Terms', jsonb_build_array(id, jsonb_build_object('type', 'subject', 'value', 'v' || o), '{\"type\": \"date\", \"value\": \"2026-01-01\"}'::jsonb)),
+                  ('Terms', jsonb_build_array(id, jsonb_build_object('type', 'subject', 'value', 'w' || o), '{\"type\": \"date\", \"value\": \"2026-02-01\"}'::jsonb))
+              ) c(predicate, arguments)",
+    )
+    .bind(ORDERS)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("ANALYZE morpholog.claims")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let validated = program.validated().unwrap();
+    assert!(apply(&pool, &validated).await.is_some(), "renders live");
+    let read = |view: &str| format!("SELECT * FROM {SCHEMA}.{view} WHERE desk = 'd1'");
+    let named = rows_handled(&pool, &read("named")).await;
+    let written = rows_handled(&pool, &read("written")).await;
+    assert!(
+        named <= written,
+        "one desk of {}: {named} rows handled by name, {written} written out",
+        ORDERS / 100
+    );
+}
+
 /// A total was computed once for every claim its key matched (#1011): a
 /// customer with twice the invoices cost four times the work. A key's
 /// values are computed once, however many claims share it.

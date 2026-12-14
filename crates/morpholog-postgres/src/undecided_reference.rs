@@ -106,8 +106,25 @@ predicate EverDue(trade: Subject, versions: Decimal)
 predicate AllBy(trade: Subject)
 predicate NoneDue(trade: Subject)
 predicate DueAndLast(trade: Subject)
+predicate LatestCalled(trade: Subject, version: Subject)
+predicate InForceCalled(trade: Subject, version: Subject)
+predicate OpenThenDueCalled(trade: Subject)
 define due(trade):
     Valued(trade, d) and d {not_after} {cut}
+define latest(trade, version):
+    Terms(trade, version, d) and not (exists later: Terms(trade, _, later) and later {after} d)
+define in_force(trade, version):
+    Valued(trade, day) and terms_in_force_on(trade, day, version)
+define open_then_due(trade):
+    Valued(trade, d) and not Closed(trade) and d {not_after} {cut}
+define open_then_due_again(trade):
+    open_then_due(trade)
+derived LatestCalled(trade, version):
+    over latest(trade, version)
+derived InForceCalled(trade, version):
+    over in_force(trade, version)
+derived OpenThenDueCalled(trade):
+    over open_then_due_again(trade)
 derived Latest(trade, version):
     over Terms(trade, version, d) and not (exists later: Terms(trade, _, later) and later {after} d)
 derived InForce(trade, version):
@@ -252,7 +269,8 @@ impl Rows {
         let terms = self.terms.iter();
         let valued = self.valued.iter();
         let one = |trade: &str| vec![trade.to_string()];
-        match derived {
+        // A condition named and called is the condition.
+        match derived.strip_suffix("Called").unwrap_or(derived) {
             "Latest" => terms
                 .map(|(t, v, d)| {
                     let later = any(self.of(t).into_iter().map(|l| after(l, d)));
@@ -330,7 +348,10 @@ impl Rows {
     }
 }
 
-const DERIVED: [&str; 8] = [
+const DERIVED: [&str; 11] = [
+    "LatestCalled",
+    "InForceCalled",
+    "OpenThenDueCalled",
     "Latest",
     "InForce",
     "DueThenOpen",
@@ -386,7 +407,10 @@ fn the_kernel_fails_exactly_where_a_candidate_is_undecided() {
 
 /// How many of a derived claim's fields are its key.
 fn width(derived: &str) -> usize {
-    if matches!(derived, "Latest" | "InForce") {
+    if matches!(
+        derived.strip_suffix("Called").unwrap_or(derived),
+        "Latest" | "InForce"
+    ) {
         2
     } else {
         1
