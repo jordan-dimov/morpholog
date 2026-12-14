@@ -3108,10 +3108,10 @@ fn one_key_filters(
 ) -> Vec<Vec<(usize, EvalValue)>> {
     let mut out = Vec::new();
     for row in rows.iter().take(4) {
-        for i in 0..keys {
-            out.push(vec![(i, row.args[i].clone())]);
-        }
-        out.push((0..keys).map(|i| (i, row.args[i].clone())).collect());
+        let each: Vec<(usize, EvalValue)> =
+            row.args.iter().take(keys).cloned().enumerate().collect();
+        out.extend(each.iter().map(|key| vec![key.clone()]));
+        out.push(each);
         // A figure beside a key.
         out.push(vec![
             (0, row.args[0].clone()),

@@ -1189,6 +1189,13 @@ pub morpholog_core::Lint::RequireRematch::again: usize
 pub morpholog_core::Lint::RequireRematch::first: usize
 pub morpholog_core::Lint::RequireRematch::transformation: alloc::string::String
 pub morpholog_core::Lint::RequireRematch::variable: alloc::string::String
+pub morpholog_core::Lint::RowsChangeOneFigure
+pub morpholog_core::Lint::RowsChangeOneFigure::alike: alloc::vec::Vec<alloc::string::String>
+pub morpholog_core::Lint::RowsChangeOneFigure::keys: alloc::vec::Vec<alloc::string::String>
+pub morpholog_core::Lint::RowsChangeOneFigure::predicate: alloc::string::String
+pub morpholog_core::Lint::RowsChangeOneFigure::statement: usize
+pub morpholog_core::Lint::RowsChangeOneFigure::transformation: alloc::string::String
+pub morpholog_core::Lint::RowsChangeOneFigure::variable: alloc::string::String
 pub morpholog_core::Lint::SharedWriter
 pub morpholog_core::Lint::SharedWriter::guarded: bool
 pub morpholog_core::Lint::SharedWriter::other_program: alloc::string::String

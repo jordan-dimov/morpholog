@@ -1843,3 +1843,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #985. `inspect derived --where` worked out every row and kept one, so an application showing one order paid for the whole record, or kept its own copy of the figure.
 
 **Landed:** the read is planned as an act whose parameter is the key: the planner and loader that serve a proposal's body fetch what the row rests on, and the kernel matches with the key fixed. The test that lets an invariant's case be seeded decides when that is sound, and where it cannot show it every key is matched as before, though only the asked one's figures are computed. One order's total among 5,000 went from 237 milliseconds to 20. A decimal key is compared after the match, because a row shows a fixed key as the caller spelt it. A failure under another key no longer fails the read; a live view already answered so.
+
+### A hint where one act loses a change
+
+**Forced by:** #1007. An act over a list can split a stock item twice. Both rows work out the remainder from the item as it was before the act, the two equal remainders are one claim, and 15 becomes 19 with nothing refused.
+
+**Landed:** `check` gives a hint where a loop replaces a claim with a figure resting on both the stored figure and the row's own value. A wider hint, for any loop that reads and replaces a claim, would have been wrong about example 28's corrections. The hint says which of the row's names two rows must share, and the test sends the kernel those two rows: each hinted loop admits them and keeps one change. It is silent where an intent the loop emits would be the same for both, since the second refuses the act. It misses a loop that adds a fixed step for each row.
