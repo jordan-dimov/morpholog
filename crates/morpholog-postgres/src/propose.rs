@@ -70,8 +70,8 @@ pub enum PgProposalOutcome {
     },
 }
 
-/// What refused a proposal: an invariant, or a gate (a `require`, or a
-/// `bind` that found nothing).
+/// What refused a proposal: an invariant, or a gate in the act's body (a
+/// `require`, a `bind` that found nothing, or a repeated `emit`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefusedBy {
     Invariant,
@@ -82,7 +82,9 @@ impl RefusedBy {
     pub(crate) fn of(reason: &RejectionReason) -> Self {
         match reason {
             RejectionReason::Invariant { .. } => Self::Invariant,
-            RejectionReason::Require { .. } | RejectionReason::BindNone { .. } => Self::Gate,
+            RejectionReason::Require { .. }
+            | RejectionReason::BindNone { .. }
+            | RejectionReason::RepeatedIntent { .. } => Self::Gate,
         }
     }
 }
@@ -941,32 +943,13 @@ pub(crate) async fn record_refusal(
     write_rejection(pool, transformation, transition, reason)
         .await
         .map_err(|e| PgError::RejectionLogFailure(Box::new(e)))?;
-    let (witness, compared, compared_branches) = match reason {
-        RejectionReason::Invariant {
-            witness,
-            compared,
-            compared_branches,
-            ..
-        }
-        | RejectionReason::Require {
-            witness,
-            compared,
-            compared_branches,
-            ..
-        }
-        | RejectionReason::BindNone {
-            witness,
-            compared,
-            compared_branches,
-            ..
-        } => (witness.clone(), compared.clone(), compared_branches.clone()),
-    };
+    let (compared, branches) = reason.compared();
     Ok(Refusal {
         reason: reason.to_string(),
         rule: rule_identity(reason),
-        witness,
-        compared,
-        compared_branches,
+        witness: reason.witness().to_vec(),
+        compared: compared.cloned(),
+        compared_branches: branches.to_vec(),
         refused_by: RefusedBy::of(reason),
     })
 }
@@ -1568,6 +1551,8 @@ pub(crate) const REJECTION_KIND_REQUIRE: &str = "require";
 
 pub(crate) const REJECTION_KIND_BIND: &str = "bind";
 
+pub(crate) const REJECTION_KIND_EMIT: &str = "emit";
+
 /// The refused rule's stable identifier, or `None` when it has none.
 /// Taken from the variant, never parsed from the display text.
 pub(crate) fn rule_identity(reason: &RejectionReason) -> Option<String> {
@@ -1576,7 +1561,16 @@ pub(crate) fn rule_identity(reason: &RejectionReason) -> Option<String> {
         RejectionReason::Require { name, .. } | RejectionReason::BindNone { name, .. } => {
             name.as_ref().map(ToString::to_string)
         }
+        RejectionReason::RepeatedIntent { .. } => None,
     }
+}
+
+/// NULL for an empty list, not `[]`: "none captured", not "captured, empty".
+fn some_json<T: serde::Serialize>(list: &[T]) -> Result<Option<serde_json::Value>, PgError> {
+    (!list.is_empty())
+        .then(|| serde_json::to_value(list))
+        .transpose()
+        .map_err(PgError::Encoding)
 }
 
 /// Record a refused proposal in `morpholog.rejections`, autocommit on the
@@ -1608,41 +1602,18 @@ pub(crate) async fn write_rejection(
             name.as_ref().map_or(rendered.as_str(), RuleName::as_str),
             None,
         ),
+        RejectionReason::RepeatedIntent { rendered, .. } => {
+            (REJECTION_KIND_EMIT, rendered.as_str(), None)
+        }
     };
     // NULL, not `[]`: "none captured", not "captured, empty".
-    let witness_json: Option<serde_json::Value> = match reason {
-        RejectionReason::Invariant { witness, .. }
-        | RejectionReason::Require { witness, .. }
-        | RejectionReason::BindNone { witness, .. }
-            if !witness.is_empty() =>
-        {
-            Some(serde_json::to_value(witness).map_err(PgError::Encoding)?)
-        }
-        _ => None,
-    };
-    let compared_json: Option<serde_json::Value> = match reason {
-        RejectionReason::Invariant { compared, .. }
-        | RejectionReason::Require { compared, .. }
-        | RejectionReason::BindNone { compared, .. } => compared
-            .as_ref()
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(PgError::Encoding)?,
-    };
-    let compared_branches_json: Option<serde_json::Value> = match reason {
-        RejectionReason::Invariant {
-            compared_branches, ..
-        }
-        | RejectionReason::Require {
-            compared_branches, ..
-        }
-        | RejectionReason::BindNone {
-            compared_branches, ..
-        } if !compared_branches.is_empty() => {
-            Some(serde_json::to_value(compared_branches).map_err(PgError::Encoding)?)
-        }
-        _ => None,
-    };
+    let witness_json = some_json(reason.witness())?;
+    let (compared, branches) = reason.compared();
+    let compared_json = compared
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(PgError::Encoding)?;
+    let compared_branches_json = some_json(branches)?;
     let args_json: serde_json::Value =
         serde_json::to_value(&transition.args).map_err(PgError::Encoding)?;
     let actor_json: serde_json::Value =

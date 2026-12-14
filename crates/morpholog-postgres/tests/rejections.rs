@@ -227,9 +227,6 @@ async fn a_pg_layer_error_writes_no_rejection_row() {
     let pool = test_pool().await;
     reset_db(&pool).await;
 
-    // Two identical intents collide on the idempotency key: a database
-    // error on the accepted path, which must not reach the rejection
-    // insert.
     let double_emit = transformation(
         "double_emit",
         vec![],
@@ -254,9 +251,12 @@ async fn a_pg_layer_error_writes_no_rejection_row() {
     };
     common::propose_pg_with_test_actor(&pool, &common::pg_program(prog), &double_emit, vec![])
         .await
-        .expect_err("duplicate intents must error");
+        .expect("a refusal, not an error");
 
-    assert!(rejection_rows(&pool).await.is_empty());
+    let [row] = &rejection_rows(&pool).await[..] else {
+        panic!("one refusal, one row");
+    };
+    assert_eq!((row.kind.as_str(), row.witness.is_none()), ("emit", true));
 }
 
 #[tokio::test]

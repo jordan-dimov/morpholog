@@ -378,6 +378,9 @@ fn refusal(reason: RejectionReason) -> RowClass {
             compared,
             compared_branches,
         ),
+        RejectionReason::RepeatedIntent { rendered, witness } => {
+            (rendered, RefusalKind::Emit, witness, None, Vec::new())
+        }
     };
     RowClass::WouldReject {
         rule,

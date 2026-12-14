@@ -39,6 +39,8 @@
 {"case":"fixture/grid_rule/missing_hour","decision":"sha256:3c00a2f67430b9ed28c3635194607b94f4b24af578739ccb89fd08f65e943d75","input":"sha256:a49b98aab160456219f6762e44980268b44dc0f0b1125cfcd82977fa07d65eb4"}
 {"case":"fixture/if/else_branch","decision":"sha256:b463d82ef65881799fd5af136c7fdbd739f3c3d30dc77e510b10180062837213","input":"sha256:1495bc8e74c741fe78d010261c7be881fd8db8eb3bfc0f76c8ffda66c4837ed7"}
 {"case":"fixture/if/then_branch","decision":"sha256:943b360dd1b28aee01924ccc0c63bf111bfb6b85a7783941520a7e56c851dd27","input":"sha256:9842f0318b10ca1715826d89903dcbd17708440d6699e5cd4d11404e75128910"}
+{"case":"fixture/intent/once_each","decision":"sha256:b55a538f019e0b6fa9d0ef3321bd3032d692beaf97abd617770903950cfd0ddd","input":"sha256:8bf458b78bf673a71a6131641395e8e592e29128229bad10e1593d68095bdf7a"}
+{"case":"fixture/intent/repeated","decision":"sha256:0564d0c5e244593d78adf20b28c8e0b1053fdf44de2eff6814cb650992bc0040","input":"sha256:435bf7ef3107f088c6957772335377d568ec99cd037c4c58eaa985aae2621c19"}
 {"case":"fixture/kinds/any_takes_a_decimal","decision":"sha256:58deff6e6bc240ffcc2b2112c970febd3d6819b9d8b21a456d75419e73bab845","input":"sha256:7e0b6142cbec695ffecb7d656e8a9945ea61e5bd65be00932e7336977529b5f5"}
 {"case":"fixture/kinds/any_takes_a_subject","decision":"sha256:068901e4b96b559d8583d17d8047bfe2f36a185aec123d35b96f6f5238509a5d","input":"sha256:2e4dd7537a287c47ea9e9d9400dcc41aa967ebc51af934189d772ca61ef39074"}
 {"case":"fixture/kinds/bare_decimal_into_quantity","decision":"sha256:e24d94f8378c911e80b233996511631b9131ab845918059fc8f972b1940c618c","input":"sha256:8ea74d5287379668de15b24ccd2cbac84624505885289b4c77eede9678f55590"}

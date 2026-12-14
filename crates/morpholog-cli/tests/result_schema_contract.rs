@@ -682,9 +682,7 @@ fn traced_run(
                         RejectionReason::Invariant { .. } => {
                             morpholog_postgres::RefusedBy::Invariant
                         }
-                        RejectionReason::Require { .. } | RejectionReason::BindNone { .. } => {
-                            morpholog_postgres::RefusedBy::Gate
-                        }
+                        _ => morpholog_postgres::RefusedBy::Gate,
                     },
                     // Matched off the variant, the way the adapter does it.
                     rule: match &reason {
@@ -693,16 +691,13 @@ fn traced_run(
                         | RejectionReason::BindNone { name, .. } => {
                             name.as_ref().map(ToString::to_string)
                         }
+                        RejectionReason::RepeatedIntent { .. } => None,
                     },
                     witness: match &reason {
                         RejectionReason::Invariant { witness, .. } => witness.clone(),
                         _ => Vec::new(),
                     },
-                    compared: match &reason {
-                        RejectionReason::Invariant { compared, .. }
-                        | RejectionReason::Require { compared, .. }
-                        | RejectionReason::BindNone { compared, .. } => compared.clone(),
-                    },
+                    compared: reason.compared().0.cloned(),
                     compared_branches: Vec::new(),
                 },
             };

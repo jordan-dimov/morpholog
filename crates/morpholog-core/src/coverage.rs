@@ -107,6 +107,8 @@ fn is_zero(n: &u64) -> bool {
 pub enum RefusalKind {
     Require,
     Bind,
+    /// An `emit` that repeats an intent of the same act.
+    Emit,
     Invariant,
 }
 
@@ -115,6 +117,7 @@ impl RefusalKind {
         match self {
             RefusalKind::Require => "require",
             RefusalKind::Bind => "bind",
+            RefusalKind::Emit => "emit",
             RefusalKind::Invariant => "invariant",
         }
     }

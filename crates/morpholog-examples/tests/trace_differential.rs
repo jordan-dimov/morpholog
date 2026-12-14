@@ -55,6 +55,9 @@ fn agreeing_verdict(
         Ok(Outcome::Rejected {
             reason: RejectionReason::BindNone { name, rendered, .. },
         }) => gate(GateKind::BindOne, name, rendered).then_some("bind"),
+        Ok(Outcome::Rejected {
+            reason: RejectionReason::RepeatedIntent { rendered, .. },
+        }) => gate(GateKind::Emit, &None, rendered).then_some("emit"),
         Err(e) => matches!(
             &explanation.verdict,
             Verdict::Rejected(Rejection::Error(r)) if r.message == e.to_string()

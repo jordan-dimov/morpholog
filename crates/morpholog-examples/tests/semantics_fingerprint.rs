@@ -161,6 +161,7 @@ fn decision(result: &Result<Outcome, EvalError>) -> Value {
             // expression renders is diagnosis, not meaning.
             RejectionReason::Require { name, .. } => json!({"require": {"rule": name}}),
             RejectionReason::BindNone { name, .. } => json!({"bind": {"rule": name}}),
+            RejectionReason::RepeatedIntent { .. } => json!({"emit": "repeated"}),
         },
         Err(e) => error(e),
     }
@@ -1220,6 +1221,31 @@ transformation order(o, f):
     );
 }
 
+/// One act gives each intent once. Versions 1 to 9 accepted the second,
+/// and the database then refused its key as an error.
+fn repeated_intent_fixture(out: &mut BTreeMap<String, Fingerprints>) {
+    let program = morpholog_surface::parse_program(
+        "
+program notify
+
+intent Told(doc: Subject)
+
+transformation tell_both(a, b):
+    emit Told(a)
+    emit Told(b)
+",
+    )
+    .unwrap();
+    let tell = program.transformation("tell_both").unwrap();
+    for (case, second) in [("once_each", "d2"), ("repeated", "d1")] {
+        let args = ["d1", second]
+            .map(|d| EvalValue::Subject(d.into()))
+            .to_vec();
+        let (input, decided) = proposal_case(&program, tell, args, &State::default());
+        record(out, format!("fixture/intent/{case}"), &input, &decided);
+    }
+}
+
 /// Decimal arithmetic at the edge of what a decimal can hold: a product
 /// and a rounding whose exact result does not fit, beside one that does.
 fn arithmetic_fixtures(out: &mut BTreeMap<String, Fingerprints>) {
@@ -1354,6 +1380,7 @@ fn corpus() -> BTreeMap<String, Fingerprints> {
     arithmetic_fixtures(&mut out);
     exact_fixtures(&mut out);
     bounded_fixtures(&mut out);
+    repeated_intent_fixture(&mut out);
     kind_fixtures(&mut out);
     digest_cases(&mut out);
     recursion_cases(&mut out);

@@ -7,7 +7,9 @@ use crate::error::{PgError, classify, classify_checked_query};
 use crate::history::{
     HistoryCheck, HistoryVerdict, LegacyDisagreement, ReplayConflict, sort_key, sorted,
 };
-use crate::propose::{REJECTION_KIND_BIND, REJECTION_KIND_INVARIANT, REJECTION_KIND_REQUIRE};
+use crate::propose::{
+    REJECTION_KIND_BIND, REJECTION_KIND_EMIT, REJECTION_KIND_INVARIANT, REJECTION_KIND_REQUIRE,
+};
 use crate::replay::{EffectKind, RowEffect, Upkeep};
 use crate::role_rebindings::RoleRebindings;
 use crate::txn::{TxIsolation, begin_isolated_tx};
@@ -491,6 +493,7 @@ pub async fn coverage_replay(
                 REJECTION_KIND_INVARIANT => RefusalKind::Invariant,
                 REJECTION_KIND_REQUIRE => RefusalKind::Require,
                 REJECTION_KIND_BIND => RefusalKind::Bind,
+                REJECTION_KIND_EMIT => RefusalKind::Emit,
                 other => {
                     return Err(PgError::InvalidState(format!(
                         "rejection {} records kind `{other}`, which this binary does not know",

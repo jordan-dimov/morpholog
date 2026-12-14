@@ -839,7 +839,7 @@ fn format_claim(c: &Claim) -> String {
     fmt_predicate_call(c.predicate.as_str(), &c.args, FormatContext::DIAGNOSTIC)
 }
 
-fn format_intent(i: &Intent) -> String {
+pub(crate) fn format_intent(i: &Intent) -> String {
     fmt_predicate_call(i.name.as_str(), &i.args, FormatContext::DIAGNOSTIC)
 }
 

@@ -1030,7 +1030,7 @@ class GateRejection:
         _one_blame(data)
         return cls(
             gate=data.text("gate"),
-            statement_kind=data.member("statement_kind", {"require", "bind_one"}),
+            statement_kind=data.member("statement_kind", {"require", "bind_one", "emit"}),
             directly_missing_claims=data.array("directly_missing_claims", MissingClaim.from_json),
             rule=data.optional_text("rule"),
             witness=data.optional_array("witness", WitnessBinding.from_json, non_empty=True),
@@ -1397,7 +1397,7 @@ class RejectionRow:
             },
             {"invariant_version", "witness", "compared", "compared_branches"},
         )
-        kind = data.member("kind", {"invariant", "require", "bind"})
+        kind = data.member("kind", {"invariant", "require", "bind", "emit"})
         # Only an invariant refusal has a version, and it always has one. A
         # gate refusal carrying one is a serializer regression, not a row -
         # so it raises here rather than becoming a model nobody can trust.
@@ -1886,7 +1886,7 @@ class RefusalCause:
     def from_json(cls, payload: object) -> RefusalCause:
         data = _strict("refusal cause", payload, {"kind", "rule", "proposals_refused"})
         return cls(
-            kind=data.member("kind", {"require", "bind", "invariant"}),
+            kind=data.member("kind", {"require", "bind", "emit", "invariant"}),
             rule=data.text("rule"),
             proposals_refused=data.integer("proposals_refused", minimum=1),
         )
@@ -2356,7 +2356,7 @@ def _non_empty(data: _Fields, key: str, items: list[_T]) -> list[_T]:
 _REHEARSAL_CLASSES = frozenset(
     {"different_delta", "would_reject", "would_error", "unreplayable"}
 )
-_REHEARSAL_REFUSAL_KINDS = frozenset({"require", "bind", "invariant"})
+_REHEARSAL_REFUSAL_KINDS = frozenset({"require", "bind", "emit", "invariant"})
 _REHEARSAL_UNREPLAYABLE = frozenset({"no_such_act", "arity", "draws"})
 
 

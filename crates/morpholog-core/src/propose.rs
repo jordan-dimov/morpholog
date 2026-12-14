@@ -237,6 +237,14 @@ pub enum RejectionReason {
         /// As for `Invariant`; a `bind` is a claim pattern, so never.
         compared_branches: Vec<Compared>,
     },
+    /// An `emit` gave the same intent, name and arguments, as one before
+    /// it in the same act. One act sends a notification once, so a body
+    /// that asks for it twice is refused. `witness` holds the bindings at
+    /// the second.
+    RepeatedIntent {
+        rendered: String,
+        witness: Vec<WitnessBinding>,
+    },
 }
 
 impl std::fmt::Display for RejectionReason {
@@ -256,16 +264,57 @@ impl std::fmt::Display for RejectionReason {
                 Some(n) => write!(f, "bind `{n}` failed: {rendered} matched no candidates"),
                 None => write!(f, "bind_one failed: {rendered} matched no candidates"),
             },
+            RejectionReason::RepeatedIntent { rendered, .. } => write!(
+                f,
+                "emit failed: {rendered} repeats an intent this act already emits"
+            ),
         }
     }
 }
 
 impl RejectionReason {
+    /// The bindings the refusal was judged under, possibly none.
+    #[must_use]
+    pub fn witness(&self) -> &[WitnessBinding] {
+        match self {
+            Self::Invariant { witness, .. }
+            | Self::Require { witness, .. }
+            | Self::BindNone { witness, .. }
+            | Self::RepeatedIntent { witness, .. } => witness,
+        }
+    }
+
+    /// The comparison the refusal blames, or each branch of a failed `or`.
+    #[must_use]
+    pub fn compared(&self) -> (Option<&Compared>, &[Compared]) {
+        match self {
+            Self::Invariant {
+                compared,
+                compared_branches,
+                ..
+            }
+            | Self::Require {
+                compared,
+                compared_branches,
+                ..
+            }
+            | Self::BindNone {
+                compared,
+                compared_branches,
+                ..
+            } => (compared.as_ref(), compared_branches),
+            Self::RepeatedIntent { .. } => (None, &[]),
+        }
+    }
+
     /// A refusal from inside a loop over a list says which item it was
     /// at, and leaves the list out: the proposal's arguments hold it. An
     /// inner loop over the item takes it for a list, so it is put back.
     fn at_item(&mut self, item: &Var, bindings: &Bindings, list: &ValueExpr, index: usize) {
-        let (Self::Require { witness, .. } | Self::BindNone { witness, .. }) = self else {
+        let (Self::Require { witness, .. }
+        | Self::BindNone { witness, .. }
+        | Self::RepeatedIntent { witness, .. }) = self
+        else {
             return;
         };
         witness.retain(|bound| {
@@ -1409,6 +1458,14 @@ pub(crate) fn execute_stmt(
                 trace.push(TraceEntry::Emit {
                     intent: instance.clone(),
                 });
+            }
+            if emitted.contains(&instance) {
+                return Ok(StmtOutcome::Rejected(Box::new(
+                    RejectionReason::RepeatedIntent {
+                        rendered: format::format_intent(intent),
+                        witness: sorted_witness(bindings.clone()),
+                    },
+                )));
             }
             emitted.push(instance);
             Ok(StmtOutcome::Continue)

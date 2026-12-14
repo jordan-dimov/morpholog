@@ -296,11 +296,7 @@ fn the_missing_claim_is_resolved_under_the_context_the_witness_names() {
 use morpholog_core::Compared;
 
 fn compared_of(reason: &RejectionReason) -> Option<Compared> {
-    match reason {
-        RejectionReason::Require { compared, .. }
-        | RejectionReason::BindNone { compared, .. }
-        | RejectionReason::Invariant { compared, .. } => compared.clone(),
-    }
+    reason.compared().0.cloned()
 }
 
 /// A gate failing at a comparison carries the two values it compared,
@@ -426,23 +422,8 @@ fn shrink_outcome(state: &State, t: &Transition) -> Outcome {
 }
 
 fn branches_of(reason: &RejectionReason) -> (Option<Compared>, Vec<Compared>) {
-    match reason {
-        RejectionReason::Require {
-            compared,
-            compared_branches,
-            ..
-        }
-        | RejectionReason::BindNone {
-            compared,
-            compared_branches,
-            ..
-        }
-        | RejectionReason::Invariant {
-            compared,
-            compared_branches,
-            ..
-        } => (compared.clone(), compared_branches.clone()),
-    }
+    let (compared, branches) = reason.compared();
+    (compared.cloned(), branches.to_vec())
 }
 
 fn cmp(op: &str, left: i64, right: i64) -> Compared {
@@ -823,4 +804,55 @@ fn a_gate_in_a_loop_names_the_item_and_its_place_and_not_the_list() {
         panic!("{outcome:?}");
     };
     assert_eq!(traced, reason, "a traced run says the same");
+}
+
+/// One act sends a notification once. A body that asks twice is refused
+/// at the second, in a loop as outside one, and in a dry run too. The
+/// same claim twice is not refused: a claim is held or it is not.
+#[test]
+fn an_intent_repeated_in_one_act_is_refused_at_the_second() {
+    const NOTIFY: &str = r"
+program notify
+predicate Seen(doc: Subject)
+intent Told(doc: Subject)
+transformation tell_all(docs):
+    for doc in docs:
+        admit Seen(doc)
+        emit Told(doc)
+";
+    let p = parse_program(NOTIFY).expect("parses");
+    p.validate().expect("validates");
+    let tell = |docs: &[&str]| {
+        let docs = docs.iter().map(|d| subj(d)).collect();
+        transition("tell_all", vec![EvalValue::Collection(docs)])
+    };
+    let decide = |t: &Transition| propose(&p, t, &State::default(), &mut subjects([])).unwrap();
+
+    let Outcome::Accepted {
+        emitted_intents, ..
+    } = decide(&tell(&["a", "b", "c"]))
+    else {
+        panic!("three documents, told once each");
+    };
+    assert_eq!(emitted_intents.len(), 3);
+
+    let twice = tell(&["a", "b", "c", "b"]);
+    let Outcome::Rejected { reason } = decide(&twice) else {
+        panic!("b is told twice");
+    };
+    assert_eq!(
+        reason.to_string(),
+        "emit failed: Told(doc) repeats an intent this act already emits"
+    );
+    let mut doc = WitnessBinding::new("doc".into(), subj("b"));
+    doc.index = Some(3);
+    assert_eq!(reason.witness(), [doc]);
+
+    let dry = explain(&p, &twice, &State::default(), &mut subjects([]));
+    let Verdict::Rejected(Rejection::Gate(gate)) = &dry.verdict else {
+        panic!("{dry:?}");
+    };
+    assert_eq!(gate.gate, "Told(doc)");
+    assert_eq!(gate.statement_kind, morpholog_core::GateKind::Emit);
+    assert_eq!(gate.witness, reason.witness());
 }
