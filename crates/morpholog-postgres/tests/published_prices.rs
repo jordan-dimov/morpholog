@@ -15,12 +15,15 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{attested, coll, date, dec, expect_committed, refused_by, reset_db, subj, test_pool};
+use common::{
+    attested, coll, date, dec, dec_str, expect_committed, refused_by, reset_db, subj, test_pool,
+};
 use morpholog_core::{ClaimInstance, EvalValue, PreparedProgram, Transformation};
 use morpholog_examples::published_prices::{appoint, correct, declare_day, program, publish};
 use morpholog_postgres::{
-    PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome, list_audit_rows, list_claims,
-    propose_against_pg, propose_all_against_pg, reconstruct_state_at, rehearse_candidate,
+    PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome, VerifyOutcome, list_audit_rows,
+    list_claims, propose_against_pg, propose_all_against_pg, reconstruct_state_at,
+    rehearse_candidate, verify_replay,
 };
 use morpholog_test_support::{qty, test_transition};
 
@@ -223,6 +226,35 @@ async fn a_claim_put_back_or_given_twice_is_not_counted_again() {
         };
         let new: Vec<usize> = acts.iter().map(|act| act.new_claims).collect();
         assert_eq!(new, [1, 2]);
+    }
+}
+
+/// `1` and `1.0` are one slot. A day with a slot missing is refused
+/// however the slots it has are written, and a claim given twice in two
+/// spellings is stored once, so the log still replays to the record.
+#[tokio::test]
+async fn two_spellings_of_one_figure_in_an_act_are_one_claim() {
+    let pool = test_pool().await;
+    let price = |slot| coll(vec![dec_str(slot), qty("60", "GBP")]);
+    for (route, pg) in routes() {
+        declared(&pool, &pg).await;
+        let slots = ["1", "2", "3", "3.0"].map(price).to_vec();
+        let short = vec![subj("first"), date(DAY), coll(slots)];
+        let outcome = propose(&pool, &pg, &publish(), short).await.unwrap();
+        refused_by(&outcome, "a_published_day_is_whole");
+
+        let slots = ["1", "2", "3", "3.0", "4"].map(price).to_vec();
+        let whole = vec![subj("first"), date(DAY), coll(slots)];
+        let outcome = propose(&pool, &pg, &publish(), whole).await.unwrap();
+        let (_, new) = counted(outcome);
+        let held = record(&pool).await.len();
+        // Two claims a slot, and the document and its day.
+        assert_eq!((new, held), (10, 12), "{route}");
+        let replayed = verify_replay(&pool, &mut |_| {}).await.unwrap();
+        assert!(
+            matches!(replayed, VerifyOutcome::Consistent { .. }),
+            "{route}: {replayed:?}"
+        );
     }
 }
 

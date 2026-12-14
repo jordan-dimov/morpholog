@@ -106,7 +106,31 @@ fn what_is_refused_and_why() {
             &format!("    for {pattern} in rows:\n        admit Seen(run)\n"),
         ))
     };
+    let gate = |test: &str| {
+        refusal(&source(
+            FIELDS,
+            &format!("    require fits: {test}\n{BY_PLACE}"),
+        ))
+    };
     let cases = [
+        // A whole row equals no value a gate would test, so each of these
+        // would pass whatever the rows hold.
+        (
+            gate("forall r in rows: not Seen(r)"),
+            "rows are only looped over",
+        ),
+        (
+            gate("not (exists r: r in rows and Seen(r))"),
+            "rows are only looped over",
+        ),
+        (gate("rows = rows"), "rows are only looped over"),
+        (
+            refusal(&source(
+                FIELDS,
+                &format!("    let held = rows\n    admit Seen(held)\n{BY_PLACE}"),
+            )),
+            "rows are only looped over",
+        ),
         // Swapped names would pass every other check where the kinds agree.
         (
             place("(amount, day)"),

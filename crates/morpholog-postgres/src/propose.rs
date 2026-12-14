@@ -1707,6 +1707,12 @@ pub(crate) async fn write_claim_delta(
     // Claims are a set: asserting a present claim is a no-op.
     let mut inserted_here: HashSet<ClaimInstance> = HashSet::new();
     for claim in asserted_claims {
+        // Two spellings of one figure, `1` and `1.0`, are one claim, and
+        // the table's key would take them for two.
+        if inserted_here.contains(claim) {
+            operations.push(Operation::new(OperationKind::Noop, claim));
+            continue;
+        }
         let args_json: serde_json::Value = serde_json::to_value(&claim.args)?;
         let result = sqlx::query!(
             "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
@@ -1728,11 +1734,9 @@ pub(crate) async fn write_claim_delta(
             },
             claim,
         ));
-        // A conflict is pre-state presence only for a claim this delta has
-        // neither retracted (it was just re-inserted) nor already inserted.
         if inserted {
             inserted_here.insert(claim.clone());
-        } else if !present.contains(claim) && !inserted_here.contains(claim) {
+        } else {
             present.insert(claim.clone());
         }
     }
@@ -1895,9 +1899,8 @@ async fn write_acceptance_record(
 /// duplicate outbox rows under retry, not duplicate business events,
 /// which need a key from the inbound request.
 ///
-/// Two identical intents in one transformation share a key; the second
-/// insert fails as [`PgError::DuplicateIntent`] and rolls the whole
-/// transformation back, since such duplicates are almost always a bug.
+/// The kernel refuses an act that emits one intent twice, so a key met
+/// again at the insert, [`PgError::DuplicateIntent`], is not expected.
 pub fn compute_idempotency_key(
     transition_id: Uuid,
     intent: &IntentInstance,

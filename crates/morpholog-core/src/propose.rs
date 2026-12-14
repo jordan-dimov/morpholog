@@ -310,7 +310,8 @@ impl RejectionReason {
 
     /// A refusal from inside a loop over a list says which item it was
     /// at, and leaves the list out: the proposal's arguments hold it. An
-    /// inner loop over the item takes it for a list, so it is put back.
+    /// inner loop over the item takes it for a list, so it is put back. A
+    /// name an inner loop gave again keeps the inner item: that one failed.
     fn at_item(&mut self, item: &LoopBinding, bindings: &Bindings, list: &ValueExpr, index: usize) {
         let (Self::Require { witness, .. }
         | Self::BindNone { witness, .. }
@@ -319,10 +320,14 @@ impl RejectionReason {
             return;
         };
         witness.retain(|bound| {
-            !item.names().any(|name| *name == bound.var)
-                && !matches!(list, ValueExpr::Term(Term::Var(v)) if *v == bound.var)
+            bound.index.is_some()
+                || (!item.names().any(|name| *name == bound.var)
+                    && !matches!(list, ValueExpr::Term(Term::Var(v)) if *v == bound.var))
         });
         for name in item.names() {
+            if witness.iter().any(|bound| bound.var == *name) {
+                continue;
+            }
             if let Some(value) = bindings.get(name) {
                 witness.push(WitnessBinding {
                     index: Some(index),

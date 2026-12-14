@@ -745,6 +745,36 @@ fn quantities_timestamps_and_inequalities_carry_their_own_values() {
     );
 }
 
+/// An inner loop may take the outer loop's name. The refusal is about the
+/// inner item, so that is the value and the place it gives.
+#[test]
+fn a_name_an_inner_loop_gives_again_keeps_the_item_that_failed() {
+    let program = parse_program(
+        "program shadowed\n\
+         predicate Known(x: Subject)\n\
+         transformation lists(xs, ys):\n    \
+             for x in xs:\n        for x in ys:\n            require known: Known(x)\n\
+         transformation rows(xs: Collection(x: Subject, n: Decimal), ys):\n    \
+             for (x, n) in xs:\n        for x in ys:\n            \
+             require known: Known(x) and n > 0\n",
+    )
+    .expect("parses");
+    program.validate().expect("validates");
+    let state = State::from_claims(vec![claim_instance("Known", &[subj("good")])]);
+    let inner = EvalValue::Collection(vec![subj("good"), subj("bad")]);
+    let outer = |item| EvalValue::Collection(vec![item]);
+    let row = EvalValue::Collection(vec![subj("outer"), dec(1)]);
+    for (act, item) in [("lists", subj("outer")), ("rows", row)] {
+        let proposed = transition(act, vec![outer(item), inner.clone()]);
+        let outcome = propose(&program, &proposed, &state, &mut subjects([])).unwrap();
+        let Outcome::Rejected { reason } = outcome else {
+            panic!("{act}: `bad` is not known");
+        };
+        let x = reason.witness().iter().find(|w| w.var == "x").unwrap();
+        assert_eq!((&x.value, x.index), (&subj("bad"), Some(1)), "{act}");
+    }
+}
+
 /// The item is what a reader needs. The whole list is in the proposal's
 /// arguments, and a long one would bury it.
 #[test]

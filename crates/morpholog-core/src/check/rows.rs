@@ -4,7 +4,7 @@
 //! can change it: the parameter is read by `for (..) in` it and nowhere
 //! else, and each name a loop gives takes its field's declared kind.
 
-use crate::fold::{Node, walk_stmt, walk_value};
+use crate::fold::{Node, term_of, walk_stmt, walk_value};
 use crate::ir::{
     ArgDecl, DeclaredKind, LoopBinding, PredicateArgKind, Stmt, Term, Transformation, ValueExpr,
     Var,
@@ -95,7 +95,7 @@ pub(super) fn use_errors(
         }
         let (mut uses, mut loops, mut hidden) = (0, 0, false);
         walk_stmt(stmt, &mut |node| {
-            uses += reads(&node, parameter);
+            uses += reads(node, parameter);
             match node {
                 Node::Stmt(Stmt::For {
                     binding,
@@ -103,7 +103,7 @@ pub(super) fn use_errors(
                     ..
                 }) => {
                     if matches!(collection, ValueExpr::Term(Term::Var(v)) if v == parameter) {
-                        walk_value(collection, &mut |n| loops += reads(&n, parameter));
+                        walk_value(collection, &mut |n| loops += reads(n, parameter));
                     }
                     hidden |= binding.names().any(|name| name == parameter);
                 }
@@ -130,8 +130,8 @@ pub(super) fn use_errors(
     errors
 }
 
-fn reads(node: &Node<'_>, name: &Var) -> usize {
-    usize::from(matches!(node, Node::Slot(Term::Var(v)) if v == name))
+fn reads(node: Node<'_>, name: &Var) -> usize {
+    usize::from(matches!(term_of(node), Some(Term::Var(v)) if v == name))
 }
 
 /// What is wrong with how a loop takes its items apart, given the fields
