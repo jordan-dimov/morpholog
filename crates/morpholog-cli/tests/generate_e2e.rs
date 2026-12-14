@@ -524,6 +524,28 @@ fn class_name_collisions_are_refused_naming_both_sources() {
     );
 }
 
+/// A row's class is named for its act and its parameter, so the two names
+/// can meet in the middle.
+#[test]
+fn two_rows_parameters_that_share_a_class_name_are_refused() {
+    let (_dir, path) = refusal_fixture(
+        "program collisions\n\
+         predicate Priced(slot: Decimal)\n\
+         transformation publish(day_prices: Collection(slot: Decimal)):\n    \
+             for (slot) in day_prices:\n        admit Priced(slot)\n\
+         transformation publish_day(prices: Collection(slot: Decimal)):\n    \
+             for (slot) in prices:\n        admit Priced(slot)\n",
+    );
+    let out = tempfile::tempdir().unwrap();
+    let result = generate(&path, out.path());
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("all generate class `PublishDayPricesItem`"),
+        "got:\n{stderr}"
+    );
+}
+
 // The committed embedder package is exactly what this binary generates.
 #[test]
 fn the_committed_example_package_is_current() {
