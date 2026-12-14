@@ -459,17 +459,18 @@ async fn a_live_view_shows_an_undecided_candidate_as_one() {
 }
 
 /// The guide's example, with a number in its key: the number says which
-/// row is undecided, so it stays, and only what is computed is NULL.
+/// row is undecided, so it stays, and only what is computed is NULL. An
+/// undecided row says so even where its value has no decimal either.
 #[tokio::test]
 async fn an_undecided_row_keeps_the_number_in_its_key() {
     let pool = test_pool().await;
     let program = morpholog_surface::parse_program(
         "program latest
 predicate Terms(trade: Subject, version: Subject, effective_from: Date, mw: Decimal)
-predicate LatestTerms(trade: Subject, version: Subject, mw: Decimal, hourly: Decimal)
+predicate LatestTerms(trade: Subject, version: Subject, mw: Decimal, share: Decimal)
 derived LatestTerms(trade, version, mw):
     over Terms(trade, version, d, mw) and not (exists later: Terms(trade, _, later, _) and later after d)
-    value hourly = mw * 24
+    value share = mw / 24
 transformation agree(trade, version, effective_from: Date, mw: Decimal):
     admit Terms(trade, version, effective_from, mw)
 ",
@@ -498,6 +499,7 @@ transformation agree(trade, version, effective_from: Date, mw: Decimal):
             terms("a", "v3", no_date, "150"),
             terms("b", "v1", date("2026-01-01"), "7"),
             terms("b", "v2", date("2026-02-01"), "9"),
+            terms("c", "v1", date("2026-01-01"), "7"),
         ],
     )
     .await;
@@ -506,7 +508,7 @@ transformation agree(trade, version, effective_from: Date, mw: Decimal):
     let read = async |filter: &str| -> Vec<Row> {
         // Safe: the filter is this test's own text.
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT trade, version, mw::text, hourly::text, _morpholog_error
+            "SELECT trade, version, mw::text, share::text, _morpholog_error
              FROM {SCHEMA}.latest_terms {filter} ORDER BY 1, 2, mw"
         )))
         .fetch_all(&pool)
@@ -532,13 +534,20 @@ transformation agree(trade, version, effective_from: Date, mw: Decimal):
         "b".into(),
         "v2".into(),
         "9".into(),
-        Some("216".into()),
+        Some("0.375".into()),
         None,
     );
     assert_eq!(read("WHERE trade = 'a'").await, of_a);
     assert_eq!(read("WHERE trade = 'b'").await, vec![of_b.clone()]);
     assert_eq!(read("WHERE mw = 120.5").await, vec![of_a[2].clone()]);
-    assert_eq!(read("").await, [of_a, vec![of_b]].concat());
+    let of_c: Row = (
+        "c".into(),
+        "v1".into(),
+        "7".into(),
+        None,
+        Some("value".into()),
+    );
+    assert_eq!(read("").await, [of_a, vec![of_b, of_c]].concat());
 
     // The guide's query, read from the guide: no figure where a row is marked.
     let guide = include_str!("../../../docs/embedder-integration.md");
@@ -548,7 +557,7 @@ transformation agree(trade, version, effective_from: Date, mw: Decimal):
     let query = guide[start..].split(';').next().unwrap();
     let query = query.replace("morpholog_views.", &format!("{SCHEMA}."));
     for (only, expected) in [
-        ("", (None, 4)),
+        ("", (None, 5)),
         (" WHERE trade = 'b'", (Some("9".to_string()), 0)),
     ] {
         let query = format!("SELECT mw::text, undecided FROM ({query}{only}) q");

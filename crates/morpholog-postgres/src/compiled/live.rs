@@ -59,7 +59,13 @@ pub(crate) fn compile_derived(
     let domain = render_prop(&derived.domain, Env::new(), &mut ctx);
     ctx.in_domain = false;
     let domain = nested_scope(domain?)?;
-    let undecided = undecided(&domain)?;
+    // Each test of a row is asked once, in a LATERAL of its own, and read
+    // wherever the row needs the answer.
+    let mut laterals: Vec<String> = Vec::new();
+    let undecided = undecided(&domain)?.map(|raises| {
+        laterals.push(once(&raises, "d"));
+        "d.e"
+    });
     if domain.disjoins {
         return Err(CompileReason::DisjunctionShape {
             detail: "a derived domain ending in `or`",
@@ -79,9 +85,10 @@ pub(crate) fn compile_derived(
     )];
     let mut key_columns = Vec::with_capacity(derived.keys.len());
     // The conditions under which the row is not the kernel's, classed for
-    // the error column. Where the row may not be one at all comes first.
+    // the error column. Where the row may not be one at all comes first,
+    // then its keys, then each value's first failure.
     let mut failures: Vec<(String, &'static str)> = Vec::new();
-    failures.extend(undecided.iter().map(|u| (u.clone(), "domain")));
+    failures.extend(undecided.map(|u| (u.to_string(), "domain")));
     for (i, key) in derived.keys.iter().enumerate() {
         let Some(Bound::Col(col)) = domain.env.get(key) else {
             return Err(CompileReason::UnvalidatedShape {
@@ -124,7 +131,7 @@ pub(crate) fn compile_derived(
     // Each value: its expression under the keys, its sums as LATERAL
     // items, and the conditions under which the kernel would raise on
     // the row.
-    let mut laterals: Vec<String> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
     let mut value_columns = Vec::with_capacity(derived.values.len());
     for (j, value) in derived.values.iter().enumerate() {
         let position = derived.keys.len() + j;
@@ -134,10 +141,10 @@ pub(crate) fn compile_derived(
             }
         })?;
         let rendered = live_value(&value.expr, declared, &domain.env, &mut ctx, &mut laterals)?;
-        let own: Vec<&str> = undecided
-            .iter()
-            .chain(rendered.failures.iter().map(|(c, _)| c))
-            .map(String::as_str)
+        let own: Vec<String> = undecided
+            .map(str::to_string)
+            .into_iter()
+            .chain((!rendered.failures.is_empty()).then(|| format!("e{j}.e IS NOT NULL")))
             .collect();
         let computed = if own.is_empty() {
             rendered.sql
@@ -148,7 +155,10 @@ pub(crate) fn compile_derived(
                 rendered.sql
             )
         };
-        failures.extend(rendered.failures);
+        if !rendered.failures.is_empty() {
+            laterals.push(once(&first_of(&rendered.failures), &format!("e{j}")));
+            errors.push(format!("e{j}.e"));
+        }
         value_columns.push(format!(
             "{computed} AS {}",
             quote_ident(&head.args[position].name)
@@ -162,14 +172,13 @@ pub(crate) fn compile_derived(
         });
     }
 
-    let error = if failures.is_empty() {
-        "NULL::text".to_string()
-    } else {
-        let arms: Vec<String> = failures
-            .iter()
-            .map(|(condition, class)| format!("WHEN {condition} THEN {}", quote_literal(class)))
-            .collect();
-        format!("CASE {} END", arms.join(" "))
+    if !failures.is_empty() {
+        errors.insert(0, first_of(&failures));
+    }
+    let error = match errors.as_slice() {
+        [] => "NULL::text".to_string(),
+        [only] => only.clone(),
+        _ => format!("COALESCE({})", errors.join(", ")),
     };
     columns.push(format!("{error} AS \"_morpholog_error\""));
     columns.extend(key_columns);
@@ -194,6 +203,22 @@ pub(crate) fn compile_derived(
         .filter(|(predicate, _)| !predicate.as_str().starts_with(super::CALL_TABLE_PREFIX))
         .collect();
     Ok(LiveDerived { select, required })
+}
+
+/// `test` as the column `e` of `alias`. The `OFFSET 0` looks idle and is
+/// not: without it PostgreSQL copies the test back into each place that
+/// reads it, and a page of keys reads every claim the test ranges over.
+fn once(test: &str, alias: &str) -> String {
+    format!("LATERAL (SELECT {test} AS e OFFSET 0) {alias}")
+}
+
+/// The class of the first condition that holds, or NULL.
+fn first_of(failures: &[(String, &'static str)]) -> String {
+    let arms: Vec<String> = failures
+        .iter()
+        .map(|(condition, class)| format!("WHEN {condition} THEN {}", quote_literal(class)))
+        .collect();
+    format!("CASE {} END", arms.join(" "))
 }
 
 /// Whether the domain cannot decide a row the view keeps. `None` where
