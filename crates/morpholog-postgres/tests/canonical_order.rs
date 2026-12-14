@@ -181,7 +181,6 @@ async fn legacy_uncertainty_includes_who_admitted_a_claim() {
         VerifyOutcome::Indeterminate {
             legacy_only_in_baseline,
             legacy_only_in_replay,
-            respelt: _,
             ..
         } => {
             assert_eq!(legacy_only_in_baseline, vec![read(x("a"), readmit)]);

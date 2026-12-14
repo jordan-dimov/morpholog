@@ -955,9 +955,11 @@ mod tests {
         check.finish()
     }
 
+    type Spelt<T> = Vec<(String, T)>;
+
     /// The spellings held at the end, the first held first, each with its
     /// admitter; and each pair reported.
-    fn held(verdict: &HistoryVerdict) -> (Vec<(String, u128)>, Vec<(String, String)>) {
+    fn held(verdict: &HistoryVerdict) -> (Spelt<u128>, Spelt<String>) {
         let text = |claim: &ClaimInstance| match &claim.args[0] {
             EvalValue::Decimal(d) => d.to_string(),
             other => panic!("{other:?}"),
