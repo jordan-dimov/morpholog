@@ -107,7 +107,7 @@ async fn the_mixed_route_reaches_the_kernels_decision_over_the_gallery() {
 /// A programme with the interpreter's invariants and the database's
 /// interleaved as `order` says: `c` compiles, `i` does not (a
 /// conditional value whose condition always holds keeps it out).
-/// `c_viol` and `i_viol` refuse an amount over ten;
+/// `c_ok` and `i_ok` always hold; `c_viol` and `i_viol` refuse an amount over ten;
 /// `c_err` and `i_err` raise on a figure at the decimal ceiling, in the
 /// database (over a sum) and in the kernel (over the act's figure). One act admits both figures, so every invariant is touched.
 fn interleaved(order: &[&str]) -> Program {
@@ -118,6 +118,8 @@ fn interleaved(order: &[&str]) -> Program {
     );
     for name in order {
         let body = match *name {
+            "c_ok" => "forall a in Amount(id, v): v >= 0",
+            "i_ok" => "forall a in Amount(id, v): if(Amount(id, v), v, v) >= 0",
             "c_viol" => "forall a in Amount(id, v): v <= 10",
             "i_viol" => "forall a in Amount(id, v): if(Amount(id, v), v * 2, v * 2) <= 20",
             // The quantum is not positive once the figure reaches the
@@ -188,6 +190,26 @@ async fn the_first_violation_in_programme_order_is_named_whichever_evaluator_own
         match &real {
             RouteObservation::Decided(o) => assert!(
                 o.outcome.contains(&format!("rule Some(\"{}\")", order[0])),
+                "{order:?}: {}",
+                o.outcome
+            ),
+            other => panic!("{order:?}: {other:?}"),
+        }
+    }
+}
+
+/// Two invariants in a row for one evaluator, and only the later one
+/// violated: the run carries both, so the later one is still checked.
+#[tokio::test]
+async fn a_run_of_one_evaluator_checks_every_invariant_in_it() {
+    let pool = test_pool().await;
+    for order in [["c_ok", "i_ok", "i_viol"], ["i_ok", "c_ok", "c_viol"]] {
+        let program = interleaved(&order);
+        let (spec, real) = both(&pool, &program, &[], vec![subj("a"), dec("11"), dec("1")]).await;
+        assert_eq!(real, spec, "{order:?}");
+        match &real {
+            RouteObservation::Decided(o) => assert!(
+                o.outcome.contains(&format!("rule Some(\"{}\")", order[2])),
                 "{order:?}: {}",
                 o.outcome
             ),
