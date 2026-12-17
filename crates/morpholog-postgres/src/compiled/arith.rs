@@ -376,8 +376,14 @@ fn render(
                 .extend(laterals.into_iter().map(Pending::Covered));
             let holds = read_once(&holds, ctx);
             let raises = (!probes.is_empty()).then(|| raised(&probes, ctx));
-            let x = render(then, env, ctx, sums)?;
-            let y = render(otherwise, env, ctx, sums)?;
+            // Each branch's stored numbers are tested inside it: the
+            // branch not chosen reads none.
+            let read = ctx.numbers.len();
+            let mut x = render(then, env, ctx, sums)?;
+            x.amount = over_numbers(x.amount, read, ctx);
+            let read = ctx.numbers.len();
+            let mut y = render(otherwise, env, ctx, sums)?;
+            y.amount = over_numbers(y.amount, read, ctx);
             within_budget(&[&x, &y])?;
             if x.flavour != y.flavour {
                 return Err(across_flavours("a choice"));

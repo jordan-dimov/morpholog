@@ -1836,7 +1836,7 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 
 **Forced by:** #1025. A `NaN`, `1e3` or null written straight into the claims table gave a live view a total of NaN, 1000 or 0, and no error. No act can store one, but a view is read by people who did not see the edit.
 
-**Landed:** a live view reads a stored number by the base view's test, so every sum, comparison, extremum, calculation and shown field that meets such a text names its failure. Arithmetic copies its operands' text, and a longer read made calculations that compile today too large, so there the numbers are tested once, around the whole value. The compiled checks of invariants read as before and leave the edit to `audit verify`.
+**Landed:** a live view reads a stored number by the base view's test, so every sum, comparison, extremum, calculation and shown field that meets such a text names its failure. Arithmetic copies its operands' text, and a longer read made calculations that compile today too large, so there the numbers are tested once, around the whole value, and around each branch of an `if` apart, since the branch not chosen reads none. The compiled checks of invariants read as before and leave the edit to `audit verify`.
 
 ### A read of one key computes one key
 

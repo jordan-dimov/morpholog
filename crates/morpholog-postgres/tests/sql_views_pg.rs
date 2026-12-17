@@ -1507,6 +1507,95 @@ async fn a_live_figure_over_text_that_is_no_number_names_a_failure() {
     }
 }
 
+/// A choice reads the numbers of the branch it takes, and no other. Text
+/// that is no number, `NaN` here, in a branch the test does not choose,
+/// fails nothing, as the kernel evaluates only the chosen branch. Each
+/// group counts one claim through a comparison over a choice, so the
+/// numbers are the claim's own fields, not keys, which fail by themselves.
+#[tokio::test]
+async fn a_choice_fails_only_for_the_numbers_of_its_chosen_branch() {
+    let pool = test_pool().await;
+    reset(&pool).await;
+    apply(
+        &pool,
+        &script(
+            "program choice
+predicate Group(g: Subject)
+predicate Pair(g: Subject, c: Decimal, a: Decimal, b: Decimal)
+predicate Picked(g: Subject, figure: Decimal)
+predicate Nested(g: Subject, figure: Decimal)
+derived Picked(g):
+    over Group(g)
+    value figure = sum(1 | Pair(g, c, a, b) and if(c > 0, a, b) > 3)
+derived Nested(g):
+    over Group(g)
+    value figure = sum(1 | Pair(g, c, a, b) and if(c > 0, if(c > 5, a, b), a + b) > 3)
+transformation add(g):
+    admit Group(g)
+",
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    let subject = |s: &str| serde_json::json!({"type": "subject", "value": s});
+    let decimal = |n: &str| serde_json::json!({"type": "decimal", "value": n});
+    for (g, c, a, b) in [
+        ("a_bad_chosen", "1", "NaN", "5"),
+        ("a_bad_unchosen", "-1", "NaN", "5"),
+        ("b_bad_chosen", "-1", "5", "NaN"),
+        ("b_bad_unchosen", "1", "5", "NaN"),
+        ("inner_a_bad_unchosen", "2", "NaN", "5"),
+        ("inner_b_bad_unchosen", "9", "5", "NaN"),
+    ] {
+        store(&pool, "Group", &serde_json::json!([subject(g)])).await;
+        store(
+            &pool,
+            "Pair",
+            &serde_json::json!([subject(g), decimal(c), decimal(a), decimal(b)]),
+        )
+        .await;
+    }
+    let read = |view: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let rows: Vec<(String, Option<String>, bool)> =
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT g, trim_scale(figure)::text, _morpholog_error IS NOT NULL
+                     FROM morpholog_views.{view} ORDER BY g"
+                )))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            rows
+        }
+    };
+    // One claim counted, or a failure named.
+    let row = |g: &str, counted: bool| (g.to_string(), counted.then(|| "1".to_string()), !counted);
+    assert_eq!(
+        read("picked").await,
+        [
+            row("a_bad_chosen", false),
+            row("a_bad_unchosen", true),
+            row("b_bad_chosen", false),
+            row("b_bad_unchosen", true),
+            row("inner_a_bad_unchosen", false),
+            row("inner_b_bad_unchosen", true),
+        ]
+    );
+    assert_eq!(
+        read("nested").await,
+        [
+            row("a_bad_chosen", true),
+            row("a_bad_unchosen", false),
+            row("b_bad_chosen", false),
+            row("b_bad_unchosen", false),
+            row("inner_a_bad_unchosen", true),
+            row("inner_b_bad_unchosen", true),
+        ]
+    );
+}
+
 /// The flag covers the whole claim: one field of another unit, or a claim
 /// of another arity, makes it false, while every field that can be read
 /// still shows. `SUM` passes over the NULL, which is why a total must ask
