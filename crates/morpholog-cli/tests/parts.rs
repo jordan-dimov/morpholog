@@ -197,6 +197,49 @@ async fn propose_locates_a_refusing_rule_in_its_part() {
     assert!(stderr(&out).contains(&rule_at), "{}", stderr(&out));
 }
 
+/// A variant of a programme is a manifest listing the base unchanged, then
+/// its own additions: nothing is copied, so nothing drifts. Each variant
+/// hashes as the one file it stands for, and a change to the shared base
+/// changes every variant's hash.
+#[test]
+fn a_variant_lists_its_base_and_follows_its_changes() {
+    const SMALL: &str = "invariant deliveries_are_small:\n    Stock(_, q) implies q <= 100\n";
+    const COUNTED: &str = "predicate Counted(item: Subject)\n\n\
+                           transformation count(item):\n    \
+                           require Stock(item, _)\n    admit Counted(item)\n";
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let base = format!("{HEADER}{STOCK}{RULE}{ACT}");
+    std::fs::write(path("base.morph"), &base).unwrap();
+    std::fs::write(path("small.morph"), SMALL).unwrap();
+    std::fs::write(path("counted.morph"), COUNTED).unwrap();
+    std::fs::write(path("strict.parts"), "base.morph\nsmall.morph\n").unwrap();
+    std::fs::write(path("audited.parts"), "base.morph\ncounted.morph\n").unwrap();
+    let as_one_file = |base: &str, addition: &str| {
+        std::fs::write(path("whole.morph"), format!("{base}{addition}")).unwrap();
+        hash(&path("whole.morph"))
+    };
+
+    for variant in ["strict.parts", "audited.parts"] {
+        let out = run(&["check", text(&path(variant))]);
+        assert!(out.status.success(), "{variant}: {}", stderr(&out));
+    }
+    let strict = hash(&path("strict.parts"));
+    let audited = hash(&path("audited.parts"));
+    assert_eq!(strict, as_one_file(&base, SMALL));
+    assert_eq!(audited, as_one_file(&base, COUNTED));
+    assert_ne!(strict, audited);
+    assert_ne!(strict, hash(&path("base.morph")));
+
+    let changed = base.replace("q >= 0", "q >= 1");
+    assert_ne!(changed, base);
+    std::fs::write(path("base.morph"), &changed).unwrap();
+    assert_ne!(hash(&path("strict.parts")), strict);
+    assert_ne!(hash(&path("audited.parts")), audited);
+    assert_eq!(hash(&path("strict.parts")), as_one_file(&changed, SMALL));
+    assert_eq!(hash(&path("audited.parts")), as_one_file(&changed, COUNTED));
+}
+
 /// Two programmes over one database may list one part of shared
 /// declarations: each hashes as its own concatenation, the two declare the
 /// shared predicate alike, and `check --against` still reports that both

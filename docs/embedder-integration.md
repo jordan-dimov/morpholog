@@ -343,6 +343,22 @@ A programme too large to read as one file may be split into files that a `.parts
 
 Two programmes may list the same part. That suits programmes with separate write ownership over one database that read the same records: with one file of shared declarations, each declares those predicates exactly as the other does, which `check --against` would otherwise have to catch. Each programme keeps its own hash and its own audit, and `check --against` still reports the predicates both write. The shared part must sit beside or below both manifests, so keep them in one directory. A part from another tree is copied in, so the files an auditor reads are the files that apply.
 
+A variant of a programme is written the same way: a manifest that lists the base file unchanged, then a file of what the variant adds. An experiment with one more rule, or a stricter rulebook for one tenant, is then its difference and nothing else:
+
+```text
+shop.morph          the base: program shop, its predicates, rules and actions
+small.morph         invariant deliveries_are_small: Stock(_, q) implies q <= 100
+counted.morph       predicate Counted(item: Subject) and transformation count(item)
+
+strict.parts        shop.morph
+                    small.morph
+
+audited.parts       shop.morph
+                    counted.morph
+```
+
+Nothing is copied, so nothing drifts: a change to `shop.morph` is a change to every variant, and each variant's hash moves with it. Each is still one complete rulebook, hashed as the single file it stands for, and checked, deployed and pinned like any other. A variant can only add. To change a rule of the base, change the base, or stop sharing it; a variant that edited a copy would be a different programme, reviewed as one. A variant keeps the base's `program` name, so two variants in one database share their predicates as the paragraph above describes. And adding is not harmless by construction: a new invariant can refuse an act the base admits, and a new transformation is a new way to change the record.
+
 ### `morpholog schema --all`
 
 The whole contract in one artefact, with top-level keys `program`, `hash`, `predicates`, `transformation_order`, `transformations`, `intent_order`, and `intents`: every transformation's argument schema and every intent's payload schema keyed by name for lookup, the declared predicate vocabulary (the same shape `inspect predicates` emits, for decoding claim args by field name), and the canonical model hash from `morpholog hash`. Declaration order is carried by the explicit `transformation_order` / `intent_order` arrays - the manifest-level analogue of `x-morpholog-arg-order` - because JSON object key order is never a contract; the keyed objects themselves serialise with sorted keys, so the whole artefact is byte-stable for CI drift-checking. One build-step call replaces N subprocess invocations and N artefacts. The single-shot forms (`schema <transformation>`, `schema --intent <Type>`) are unchanged and mutually exclusive with `--all`.
