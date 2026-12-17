@@ -1371,6 +1371,7 @@ dependencies = [
  "morpholog-witness",
  "num-bigint",
  "pkcs8",
+ "proptest",
  "rand 0.10.3",
  "rust_decimal",
  "serde",
