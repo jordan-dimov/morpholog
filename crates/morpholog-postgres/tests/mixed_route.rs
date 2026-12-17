@@ -218,6 +218,58 @@ async fn a_run_of_one_evaluator_checks_every_invariant_in_it() {
     }
 }
 
+/// A sum in the consequent of an implication whose antecedent binds no
+/// row is outside the compiled fragment: the SQL it would render reads
+/// a sum the scope never joins. The kernel decides it, as the
+/// interpreter does, under the limit and over it.
+#[tokio::test]
+async fn a_sum_under_a_row_less_antecedent_is_decided_by_the_kernel() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(
+        "program flagged_books\n\
+         predicate Flag(x: Subject)\n\
+         predicate Line(x: Subject, v: Decimal)\n\
+         invariant lines_are_positive: forall l in Line(x, v): v > 0\n\
+         invariant flagged_books_stay_small: (exists x: Flag(x)) implies sum(v | Line(_, v)) <= 5\n\
+         transformation line(x, v):\n\
+         \x20   admit Line(x, v)\n",
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let seeded = vec![
+        ClaimInstance {
+            predicate: "Flag".into(),
+            args: vec![subj("f")],
+        },
+        ClaimInstance {
+            predicate: "Line".into(),
+            args: vec![subj("a"), dec("3")],
+        },
+    ];
+    let real = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+    let spec = PgProgram::interpreted(PreparedProgram::new(program).unwrap());
+    for (amount, refused) in [("2", false), ("3", true)] {
+        let transition = Transition {
+            transformation_name: "line".into(),
+            args: vec![subj("b"), dec(amount)],
+            actor: test_actor(),
+            decided_at: None,
+        };
+        let expected = observe(&pool, &spec, &seeded, &transition).await;
+        let observed = observe(&pool, &real, &seeded, &transition).await;
+        assert_eq!(observed, expected, "line of {amount}");
+        match &observed {
+            RouteObservation::Decided(o) => assert_eq!(
+                o.outcome
+                    .contains("rule Some(\"flagged_books_stay_small\")"),
+                refused,
+                "line of {amount}: {}",
+                o.outcome
+            ),
+            other => panic!("line of {amount}: {other:?}"),
+        }
+    }
+}
+
 /// An error in one evaluator and a violation in the other, in both
 /// declaration orders: the earlier wins, error or rejection, as in the
 /// kernel. The seeded ceiling figures make the rounding of the whole-state sum raise;
