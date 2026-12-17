@@ -12,7 +12,7 @@
 
 use morpholog_core::EvalValue;
 use morpholog_core::digest::{digest, digest_set, preimage, set_preimage};
-use morpholog_test_support::{bool_, coll, date, dec_str, dur, qty, subj, ts};
+use morpholog_test_support::{bool_, cal_span, coll, date, dec_str, dur, qty, subj, ts};
 use serde_json::{Value, json};
 
 const GOLDEN: &str = include_str!("../../morpholog-core/tests/golden/digest_v1.json");
@@ -72,6 +72,12 @@ fn corpus() -> Vec<(&'static str, Vec<EvalValue>)> {
             "rows",
             vec![subj("delivery_v1"), subj("org"), subj("de"), windows()],
         ),
+        ("quantity_trimmed", vec![qty("25000", "USD")]),
+        ("quantity_other_unit", vec![qty("25000", "EUR")]),
+        (
+            "quantity_in_a_row",
+            vec![coll(vec![subj("de"), qty("1.50", "MWh"), qty("-2", "EUR")])],
+        ),
     ]
 }
 
@@ -120,6 +126,16 @@ fn set_corpus() -> Vec<(&'static str, Vec<EvalValue>)> {
             vec![
                 coll(vec![subj("a"), coll(vec![subj("b"), subj("c")])]),
                 coll(vec![subj("a"), coll(vec![subj("c"), subj("b")])]),
+            ],
+        ),
+        (
+            "set_quantities",
+            vec![
+                qty("1.5", "MWh"),
+                qty("1.50", "MWh"),
+                qty("1.5", "EUR"),
+                coll(vec![subj("de"), qty("1.5", "MWh")]),
+                coll(vec![subj("de"), qty("1.500", "MWh")]),
             ],
         ),
         (
@@ -180,4 +196,23 @@ fn the_preimage_bytes_are_pinned() {
     }
     let pinned: Value = serde_json::from_str(GOLDEN).unwrap();
     assert_eq!(cases, pinned, "the digest's bytes moved; see {GOLDEN_PATH}");
+}
+
+// The public functions refuse a calendar span at any depth, as the
+// builtins do, so no caller commits to a value the record cannot hash.
+#[test]
+fn a_calendar_span_is_refused_at_any_depth() {
+    for values in [
+        vec![cal_span("P1M")],
+        vec![subj("a"), coll(vec![subj("b"), cal_span("P1M")])],
+    ] {
+        for error in [
+            digest_set(&values).unwrap_err(),
+            set_preimage(&values).unwrap_err(),
+            digest(&values).unwrap_err(),
+            preimage(&values).unwrap_err(),
+        ] {
+            assert!(error.contains("calendar span"), "{error}");
+        }
+    }
 }

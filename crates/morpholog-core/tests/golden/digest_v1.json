@@ -412,6 +412,64 @@
   {
     "args": [
       {
+        "type": "quantity",
+        "value": {
+          "amount": "25000",
+          "unit": "USD"
+        }
+      }
+    ],
+    "digest": "sha256:cc5169ffd04cf1ee953c193ff0163db3b863fe07d1223c28b23c5811cff58f4c",
+    "name": "quantity_trimmed",
+    "preimage": "[[\"quantity\", \"USD\", \"25000\"]]"
+  },
+  {
+    "args": [
+      {
+        "type": "quantity",
+        "value": {
+          "amount": "25000",
+          "unit": "EUR"
+        }
+      }
+    ],
+    "digest": "sha256:06829f6cb93999cdc761378adf3702964657b20f02dd183e7f1e1229170aec6f",
+    "name": "quantity_other_unit",
+    "preimage": "[[\"quantity\", \"EUR\", \"25000\"]]"
+  },
+  {
+    "args": [
+      {
+        "type": "collection",
+        "value": [
+          {
+            "type": "subject",
+            "value": "de"
+          },
+          {
+            "type": "quantity",
+            "value": {
+              "amount": "1.50",
+              "unit": "MWh"
+            }
+          },
+          {
+            "type": "quantity",
+            "value": {
+              "amount": "-2",
+              "unit": "EUR"
+            }
+          }
+        ]
+      }
+    ],
+    "digest": "sha256:aae988581331f001550c38cc02ea69cf76d72ab253ea10a9fcfc1bc539280ee1",
+    "name": "quantity_in_a_row",
+    "preimage": "[[\"collection\", [[\"subject\", \"de\"], [\"quantity\", \"MWh\", \"1.5\"], [\"quantity\", \"EUR\", \"-2\"]]]]"
+  },
+  {
+    "args": [
+      {
         "type": "collection",
         "value": []
       }
@@ -845,6 +903,72 @@
     "digest": "sha256:9dc40141bf03f7b4c578d08b497dd6529569e2ec66fc81359e931813eeb399f9",
     "name": "set_nested_lists_keep_order",
     "preimage": "[\"set\", [[\"collection\", [[\"subject\", \"a\"], [\"collection\", [[\"subject\", \"b\"], [\"subject\", \"c\"]]]]], [\"collection\", [[\"subject\", \"a\"], [\"collection\", [[\"subject\", \"c\"], [\"subject\", \"b\"]]]]]]]"
+  },
+  {
+    "args": [
+      {
+        "type": "collection",
+        "value": [
+          {
+            "type": "quantity",
+            "value": {
+              "amount": "1.5",
+              "unit": "MWh"
+            }
+          },
+          {
+            "type": "quantity",
+            "value": {
+              "amount": "1.50",
+              "unit": "MWh"
+            }
+          },
+          {
+            "type": "quantity",
+            "value": {
+              "amount": "1.5",
+              "unit": "EUR"
+            }
+          },
+          {
+            "type": "collection",
+            "value": [
+              {
+                "type": "subject",
+                "value": "de"
+              },
+              {
+                "type": "quantity",
+                "value": {
+                  "amount": "1.5",
+                  "unit": "MWh"
+                }
+              }
+            ]
+          },
+          {
+            "type": "collection",
+            "value": [
+              {
+                "type": "subject",
+                "value": "de"
+              },
+              {
+                "type": "quantity",
+                "value": {
+                  "amount": "1.500",
+                  "unit": "MWh"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "builtin": "digest_set",
+    "digest": "sha256:db877820d3d6746f5dba88fd3a31fdfcc28779788f18855196e0486f5353c646",
+    "name": "set_quantities",
+    "preimage": "[\"set\", [[\"collection\", [[\"subject\", \"de\"], [\"quantity\", \"MWh\", \"1.5\"]]], [\"quantity\", \"EUR\", \"1.5\"], [\"quantity\", \"MWh\", \"1.5\"]]]"
   },
   {
     "args": [

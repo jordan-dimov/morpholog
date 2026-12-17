@@ -30,6 +30,9 @@ transformation declare_delivery(org, delivery, market, windows: Collection(start
 transformation stamp(lot, xs: Collection):
     require stamped: digest(lot, xs) != lot
     admit Delivery(lot, lot, lot)
+transformation note(lot, x: Any):
+    require noted: digest(lot, x) != lot
+    admit Delivery(lot, lot, lot)
 ";
 
 fn programme() -> Program {
@@ -110,4 +113,20 @@ fn a_calendar_span_in_a_list_is_refused_at_any_depth() {
         };
         assert!(error.to_string().contains("calendar span"), "{error}");
     }
+}
+
+// A list reaches `digest` through an argument of any kind, which the
+// checker cannot see. Before semantics version 12 that act failed with a
+// type error; now the list is hashed and the act is admitted.
+#[test]
+fn a_list_through_an_argument_of_any_kind_is_hashed() {
+    let p = programme();
+    let t = p.transformation("note").unwrap();
+    let after = must_accept(
+        t,
+        vec![subj("lot"), coll(vec![subj("a"), morning()])],
+        State::default(),
+        &p,
+    );
+    assert_eq!(after.claims().len(), 1);
 }

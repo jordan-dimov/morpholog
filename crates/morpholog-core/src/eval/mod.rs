@@ -1758,23 +1758,10 @@ pub(crate) fn eval_builtin(builtin: Builtin, args: &[EvalValue]) -> Result<EvalV
 /// A calendar span has no stored form a commitment could be held to,
 /// at any depth of a list.
 fn no_calendar_span(builtin: &str, values: &[EvalValue]) -> Result<(), EvalError> {
-    for value in values {
-        match value {
-            EvalValue::CalendarSpan(_) => {
-                return Err(EvalError::TypeMismatch(format!(
-                    "{builtin} takes no calendar span, which has no stored form"
-                )));
-            }
-            EvalValue::Collection(items) => no_calendar_span(builtin, items)?,
-            EvalValue::Decimal(_)
-            | EvalValue::Subject(_)
-            | EvalValue::Bool(_)
-            | EvalValue::Date(_)
-            | EvalValue::Timestamp(_)
-            | EvalValue::Duration(_)
-            | EvalValue::Quantity { .. }
-            | EvalValue::Fraction(_) => {}
-        }
+    if values.iter().any(crate::digest::has_calendar_span) {
+        return Err(EvalError::TypeMismatch(format!(
+            "{builtin} takes no calendar span, which has no stored form"
+        )));
     }
     Ok(())
 }

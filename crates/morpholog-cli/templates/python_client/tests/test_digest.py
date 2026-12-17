@@ -14,7 +14,7 @@ from python_client.values import CodecError, digest, digest_set
 GOLDEN = TEMPLATES_DIR.parents[1] / "morpholog-core" / "tests" / "golden" / "digest_v1.json"
 # The tags the helper takes bare values for; the rest have no bare form
 # in this client and are refused.
-BARE = {"subject", "decimal", "bool", "date", "timestamp", "duration", "collection"}
+BARE = {"subject", "decimal", "bool", "date", "timestamp", "duration", "quantity", "collection"}
 
 
 def _bare(arg: dict) -> bool:
@@ -29,7 +29,7 @@ class AgainstTheKernelsGolden(unittest.TestCase):
 
     def test_every_bare_case_digests_to_the_kernels_bytes(self):
         cases = json.loads(GOLDEN.read_text())
-        covered = 0
+        covered = set()
         for case in cases:
             if case.get("builtin") == "digest_set" or not all(map(_bare, case["args"])):
                 continue
@@ -42,8 +42,10 @@ class AgainstTheKernelsGolden(unittest.TestCase):
             with self.subTest(case["name"]):
                 self.assertEqual(values._digest_preimage(tuple(bare)), case["preimage"])
                 self.assertEqual(digest(*bare), case["digest"])
-            covered += 1
-        self.assertGreaterEqual(covered, 20)
+            covered.add(case["name"])
+        self.assertGreaterEqual(len(covered), 20)
+        quantities = {"quantity", "quantity_trimmed", "quantity_other_unit", "quantity_in_a_row"}
+        self.assertLessEqual(quantities, covered)
 
     def test_every_set_case_digests_to_the_kernels_bytes(self):
         cases = [c for c in json.loads(GOLDEN.read_text()) if c.get("builtin") == "digest_set"]

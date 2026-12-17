@@ -271,8 +271,9 @@ def digest(*values: object) -> str:
     Each value is encoded as the record stores it: a ``str`` is a
     subject, a ``Decimal`` a decimal with its scale trimmed (so
     ``Decimal("100.00")`` and ``Decimal("100")`` commit alike), a ``bool``
-    a bool, a ``date`` a date, an aware ``datetime`` an instant and a
-    ``Duration`` a duration in the binary's one spelling, and a ``list``
+    a bool, a ``date`` a date, an aware ``datetime`` an instant, a
+    ``Duration`` a duration in the binary's one spelling, a ``Quantity``
+    its unit and its trimmed amount, and a ``list``
     or ``tuple`` a list in its order, so a row is a tuple of its fields
     in declared order. A ``dict`` is refused: it has no declared order.
     An ``int`` or a ``float`` is refused rather than read as a decimal, and
@@ -329,11 +330,13 @@ def _value_key(value: object) -> list[object]:
         return ["date", value.isoformat()]
     if isinstance(value, Duration):
         return ["duration", value.to_iso()]
+    if isinstance(value, Quantity):
+        return ["quantity", value.unit, _trimmed_decimal(value.amount)]
     if isinstance(value, (list, tuple)):
         return ["collection", [_value_key(item) for item in value]]
     raise CodecError(
         "digest takes a str, a Decimal, a bool, a date, an aware datetime, a Duration, "
-        "or a list or tuple of them, "
+        "a Quantity, or a list or tuple of them, "
         f"not {type(value).__name__}: {value!r}"
     )
 

@@ -1448,6 +1448,8 @@ fn corpus() -> BTreeMap<String, Fingerprints> {
     row_fixtures(&mut out);
     kind_fixtures(&mut out);
     digest_cases(&mut out);
+    list_digest_cases(&mut out);
+    digest_set_cases(&mut out);
     recursion_cases(&mut out);
     out
 }
@@ -1544,4 +1546,72 @@ fn the_semantics_version_names_what_the_corpus_decides() {
         "the corpus changed, not the semantics: regenerate with UPDATE_GOLDENS=1 and review \
          the diff. Added: {added:?}; removed: {removed:?}; asked differently: {reasked:?}"
     );
+}
+
+/// A list given to `digest` through an argument of any kind. The checker
+/// cannot see the kind, so before version 12 the list reached the
+/// evaluator and was its type error; from version 12 it is hashed.
+fn list_digest_cases(out: &mut BTreeMap<String, Fingerprints>) {
+    let program = morpholog_surface::parse_program(
+        "
+program commitments
+
+predicate Commitment(id: Subject, hash: Subject)
+
+transformation commit(id, contents: Any):
+    let hash = digest(contents)
+    admit Commitment(id, hash)
+",
+    )
+    .unwrap();
+    use morpholog_test_support::{coll, dec_str, subj};
+    let commit = program.transformation("commit").unwrap();
+    for (case, contents) in [
+        ("fixture/digest/any_subject", subj("a")),
+        (
+            "fixture/digest/any_list",
+            coll(vec![subj("a"), dec_str("1")]),
+        ),
+    ] {
+        let (input, decided) = proposal_case(
+            &program,
+            commit,
+            vec![subj("c1"), contents],
+            &State::default(),
+        );
+        record(out, case.to_string(), &input, &decided);
+    }
+}
+
+/// A set of rows committed whatever their order, and a member repeated.
+fn digest_set_cases(out: &mut BTreeMap<String, Fingerprints>) {
+    let program = morpholog_surface::parse_program(
+        "
+program windows
+
+predicate Commitment(id: Subject, hash: Subject)
+
+transformation commit(id, rows: Any):
+    let hash = digest_set(rows)
+    admit Commitment(id, hash)
+",
+    )
+    .unwrap();
+    use morpholog_test_support::{coll, subj};
+    let commit = program.transformation("commit").unwrap();
+    for (case, rows) in [
+        ("fixture/digest_set/a_b", vec![subj("a"), subj("b")]),
+        (
+            "fixture/digest_set/b_a_a",
+            vec![subj("b"), subj("a"), subj("a")],
+        ),
+    ] {
+        let (input, decided) = proposal_case(
+            &program,
+            commit,
+            vec![subj("c1"), coll(rows)],
+            &State::default(),
+        );
+        record(out, case.to_string(), &input, &decided);
+    }
 }
