@@ -247,6 +247,8 @@ A rule that reads `decided_at` is judged at the start of `explain`'s own read tr
 
 Stated once, for a loop that acts on the answer: an admissible `explain` is permission to attempt the governed act, not an authorisation. It does not check the actor-assertion policy, it holds no snapshot or lock past its one read, and it does not guarantee that a later `propose` of the same act commits, because that proposal is its own transaction against whatever the state is by then. The same holds through the session (`{"op": "explain"}`, below), which runs the same read and the same kernel.
 
+**Several acts as one decision.** `explain FILE --acts PATH` (`-` for stdin) takes the acts `transact --acts` takes, decoded and checked the same way, and answers `{"acts": [explanation, ...]}`: each act judged against the state the admissible acts before it would leave, ending with the first that is not admissible. It is a dry run of a declaration followed by the act that relies on it. One read-only snapshot and one decision time serve every act, so every `decided_at` in the answer is the same instant. Nothing is written: no claim, audit row, rejection row or outbox row, and a subject an act draws exists only in the answer. An empty or malformed batch is the error `transact` gives it. The answer is the kernel's verdict over the sequence, nothing more: like `explain`, it checks no actor policy, and a later `transact` has its own transaction, time and state, so it can decide differently. The session's `{"op": "explain_acts", "acts": [...]}` and the client's `explain_acts(acts)` give the same answer.
+
 ### `morpholog check --json`
 
 The authoring gate's machine-readable shape, for an embedder (or its authoring AI) that wants findings as data rather than rendered carets. Stdout is one object:
@@ -618,7 +620,7 @@ emits a complete, self-contained `morpholog_client/` package:
 
 - **Value codecs**, both directions: decimals as `decimal.Decimal` end to end, aware datetimes with naive ones refused on write, a tagged quantity as `values.Quantity` with its unit, and a duration as `values.Duration`, an exact count of nanoseconds in the binary's range. `Duration.from_iso` and `to_iso` read and write the wire's spelling, and `to_iso` writes the binary's own, so a digest over a duration matches the kernel's. `from_timedelta` and `to_timedelta` convert exactly or refuse, since a `timedelta` holds only microseconds. The client does no arithmetic on durations.
 - **Envelope models**, strict on keys and values: a field this client does not know, or a value of the wrong type, constant, enum or range, raises `EnvelopeError` instead of dropping data or passing it through. String formats such as a UUID are not checked.
-- **The subprocess adapter** over the whole surface this guide pins: `propose`, `propose_batch`, `transact`, `explain`, `check`; the reads `claims`, `derived` and their `_named` forms, with `as_of` as a transition id or an RFC 3339 timestamp; the audit tail as `audit()` / `audit_named()` with the `--after` cursor and no limit, since the poll loop is the caller's own (the session's `audit` read takes one, because a session answer is one message), and `rejections`, `coverage`, `guarantees`; `refresh_derived()`; the deploy steps `init`, `migrate()` with `check=True` or `prepare=True`, and `provision_indexes()`; `hash()`; the candidate questions `evaluate()` and `rehearse()`; the tamper-evidence surface (`audit_verify`, `audit_checkpoint`, `audit_witness`, the three exports and their offline `audit_verify_pack` forms, `audit_receipt` and `audit_verify_receipt`); and the outbox lease (`outbox_claim`, `outbox_complete`, `outbox_release`).
+- **The subprocess adapter** over the whole surface this guide pins: `propose`, `propose_batch`, `transact`, `explain`, `explain_acts`, `check`; the reads `claims`, `derived` and their `_named` forms, with `as_of` as a transition id or an RFC 3339 timestamp; the audit tail as `audit()` / `audit_named()` with the `--after` cursor and no limit, since the poll loop is the caller's own (the session's `audit` read takes one, because a session answer is one message), and `rejections`, `coverage`, `guarantees`; `refresh_derived()`; the deploy steps `init`, `migrate()` with `check=True` or `prepare=True`, and `provision_indexes()`; `hash()`; the candidate questions `evaluate()` and `rehearse()`; the tamper-evidence surface (`audit_verify`, `audit_checkpoint`, `audit_witness`, the three exports and their offline `audit_verify_pack` forms, `audit_receipt` and `audit_verify_receipt`); and the outbox lease (`outbox_claim`, `outbox_complete`, `outbox_release`).
 - **A model per declaration**: a frozen request dataclass per transformation with fields in declaration order and `to_args_named()`; a read model per predicate parsing the named read's values by declared kind; a payload per intent with the positional order baked in. Each refuses a value of another kind with `CodecError`; none calls `schema --intent` at runtime.
 - **The stamps** in `__init__.py` (`PROGRAM`, `MODEL_HASH`, `MORPHOLOG_VERSION`), the Python floor (3.12) enforced at first import, and `open_client()` / `open_session()` / `connect_service()`, which check the binary or the service against the stamps at first use.
 
@@ -1486,6 +1488,9 @@ parameters. Unknown fields are refused, not ignored - a misspelt
 - `{"op": "transact", "acts": [...]}` - several proposals as one
   decision (the section above), answered with the atomic outcome plus
   `row`.
+- `{"op": "explain_acts", "acts": [...]}` - the one-shot `explain
+  --acts`, answered with its `explained_acts` plus `row`. It needs the
+  `explain` grant.
 - `{"op": "audit", "after"?: ..., "named"?: true, "mentions"?: ...,
   "limit"?: n}` - the audit tail, answered
   with an array of `audit_row` (or `audit_row_named`).
@@ -1651,7 +1656,7 @@ part of what the row's evidence trusts.
 **The wire is the session's.** Each connection gets the ready line, then
 the lockstep requests and receipts above. A presenter may `propose`,
 `transact` and `ping`. Reads (`claims`, `derived`, `audit`, `rejections`)
-and explanations (`explain`, and `explain_on_reject` on a proposal) need
+and explanations (`explain`, `explain_acts`, and `explain_on_reject` on a proposal) need
 `--grant UID=OP,...`. A read can show state a caller has no business
 seeing, and repeated explanations can map out a path the rules allow. An
 ungranted operation answers `unknown_operation`; `explain_on_reject`

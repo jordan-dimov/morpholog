@@ -1152,6 +1152,41 @@ class Explanation:
 
 
 @dataclass(frozen=True)
+class ExplainedActs:
+    """Several acts explained as one decision: one explanation per act,
+    in order, ending at the first that is not admissible."""
+
+    acts: list[Explanation]
+
+    @property
+    def admissible(self) -> bool:
+        return all(act.admissible for act in self.acts)
+
+    @classmethod
+    def from_json(cls, payload: object) -> ExplainedActs:
+        data = _strict("explained_acts", payload, {"acts"}, optional={"row"})
+        # Through the session, the request row rides beside the acts.
+        data.optional_integer("row", minimum=1)
+        return cls(acts=data.array("acts", Explanation.from_json, non_empty=True))
+
+    @classmethod
+    def answering(cls, payload: object, requested: int) -> ExplainedActs:
+        """The explanations of ``requested`` acts: one per act up to the
+        first that is not admissible, and none after it. An answer that
+        stops early on an admissible act, or runs past the acts sent, is a
+        broken contract, never a verdict: read as one, a lost act would
+        look admitted."""
+        explained = cls.from_json(payload)
+        *before, last = explained.acts
+        if not all(act.admissible for act in before):
+            raise EnvelopeError("explained_acts: an explanation follows an act that is not admissible")
+        count = len(explained.acts)
+        if count > requested or (count < requested and last.admissible):
+            raise EnvelopeError(f"explained_acts: {count} explanations for {requested} acts")
+        return explained
+
+
+@dataclass(frozen=True)
 class SessionReady:
     """The first and only unprompted line a ``morpholog session``
     emits. ``model_hash`` is the canonical rules-identity hash the

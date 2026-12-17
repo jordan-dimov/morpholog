@@ -249,6 +249,27 @@ impl PreparedProgram {
         )
     }
 
+    /// Why each of `transitions`, in order, would or would not be
+    /// admitted, each against the state the admissible acts before it
+    /// leave: the kernel's verdict over the sequence. Ends with the
+    /// first act that is not admissible. Every transition carries its
+    /// own decision time; a caller explaining one decision gives them
+    /// all the same one.
+    pub fn explain_acts(
+        &self,
+        transitions: &[Transition],
+        pre_state: &State,
+        subjects: &mut dyn SubjectSource,
+    ) -> Vec<Explanation> {
+        crate::explain::explain_acts(
+            crate::propose::Vocabulary::of(self),
+            &self.program,
+            transitions,
+            pre_state,
+            subjects,
+        )
+    }
+
     /// The transformation with this name, or `None`. O(1).
     pub fn transformation(&self, name: &TransformationName) -> Option<&Transformation> {
         self.transformations

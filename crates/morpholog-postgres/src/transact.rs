@@ -11,8 +11,8 @@
 //! on.
 
 use morpholog_core::{
-    ClaimInstance, Compared, IntentInstance, RejectionReason, Subject, Transformation, Transition,
-    WitnessBinding,
+    ClaimInstance, Compared, Explanation, IntentInstance, RejectionReason, Subject, Transformation,
+    Transition, WitnessBinding,
 };
 use serde::Serialize;
 use sqlx::{Postgres, Transaction};
@@ -21,10 +21,12 @@ use uuid::Uuid;
 use crate::PgPool;
 use crate::attestation::Proposal;
 use crate::compiled::{DeltaStep, disable_jit};
-use crate::error::{PgError, classify_commit};
+use crate::error::{PgError, classify, classify_checked_query, classify_commit};
 use crate::program::{PgProgram, Route};
-use crate::propose::{Drawn, Refusal, decide_act, load_state, record_act, record_refusal, resolve};
-use crate::txn::begin_authorised_proposal_tx;
+use crate::propose::{
+    Drawn, LoadScope, Refusal, decide_act, load_state, record_act, record_refusal, resolve,
+};
+use crate::txn::{TxIsolation, begin_authorised_proposal_tx, begin_isolated_tx};
 
 /// One act's receipt inside a committed atomic batch: the single-run
 /// committed envelope plus its 1-based `row`.
@@ -107,16 +109,8 @@ pub async fn propose_all_against_pg(
     program: &PgProgram,
     proposals: &[Proposal],
 ) -> Result<PgAtomicOutcome, PgError> {
-    if proposals.is_empty() {
-        return Err(PgError::InvalidState(
-            "an atomic batch needs at least one proposal".to_string(),
-        ));
-    }
+    let mut acts = resolve_acts(program, proposals)?;
     let prepared = program.prepared();
-    let mut acts: Vec<(&Transformation, Transition)> = proposals
-        .iter()
-        .map(|p| resolve(prepared, &p.transformation_name).map(|(t, _, _)| (t, p.transition())))
-        .collect::<Result<_, _>>()?;
     let route = program.route();
 
     let (mut tx, login_role, decided_at) =
@@ -129,21 +123,7 @@ pub async fn propose_all_against_pg(
         disable_jit(&mut tx).await?;
     }
 
-    // One load over everything any act reads, each act keyed by its own
-    // arguments: later acts see the earlier acts' effects through the
-    // kernel's candidate state, never a reread. A key an act reads
-    // through a predicate an earlier act admits is dropped.
-    let mut scope = crate::propose::LoadScope::default();
-    let mut admitted_before = std::collections::BTreeSet::new();
-    for (t, transition) in &acts {
-        let mut own = program.load_scope(t, transition, route);
-        own.after_admissions_of(&admitted_before);
-        scope.union(own);
-        for stmt in &t.body {
-            morpholog_core::predicates_asserted_by_stmt(stmt, &mut admitted_before);
-        }
-    }
-    let mut state = load_state(&mut tx, &scope).await?;
+    let mut state = load_state(&mut tx, &batch_scope(program, &acts, route)).await?;
 
     // The batch runs on one login in one snapshot, so only its own acts
     // can change the policy. When none can, an actor authorised once stays
@@ -195,6 +175,80 @@ pub async fn propose_all_against_pg(
     }
     tx.commit().await.map_err(classify_commit)?;
     Ok(PgAtomicOutcome::Committed { acts: receipts })
+}
+
+/// Every act resolved against the programme, or the first that is not.
+/// An empty batch, an unknown transformation, or a misshapen
+/// actor-policy declaration is refused here, before any transaction.
+fn resolve_acts<'a>(
+    program: &'a PgProgram,
+    proposals: &[Proposal],
+) -> Result<Vec<(&'a Transformation, Transition)>, PgError> {
+    if proposals.is_empty() {
+        return Err(PgError::InvalidState(
+            "an atomic batch needs at least one proposal".to_string(),
+        ));
+    }
+    proposals
+        .iter()
+        .map(|p| {
+            resolve(program.prepared(), &p.transformation_name).map(|(t, _, _)| (t, p.transition()))
+        })
+        .collect()
+}
+
+/// One load over everything any act reads, each act keyed by its own
+/// arguments: later acts see the earlier acts' effects through the
+/// kernel's candidate state, never a reread. A key an act reads through
+/// a predicate an earlier act admits is dropped.
+fn batch_scope(
+    program: &PgProgram,
+    acts: &[(&Transformation, Transition)],
+    route: Route<'_>,
+) -> LoadScope {
+    let mut scope = LoadScope::default();
+    let mut admitted_before = std::collections::BTreeSet::new();
+    for (t, transition) in acts {
+        let mut own = program.load_scope(t, transition, route);
+        own.after_admissions_of(&admitted_before);
+        scope.union(own);
+        for stmt in &t.body {
+            morpholog_core::predicates_asserted_by_stmt(stmt, &mut admitted_before);
+        }
+    }
+    scope
+}
+
+/// Explain every act as one decision would judge it, writing nothing:
+/// the kernel's verdict over the sequence, ending with the first act
+/// that is not admissible.
+///
+/// The acts are resolved as [`propose_all_against_pg`] resolves them and
+/// read through the same batch scope, in one read-only snapshot, and
+/// every act is given that snapshot's start as its decision time. Actor
+/// policy is not checked, as with a single explanation. A later
+/// `transact` opens its own transaction, at its own time, and may decide
+/// differently.
+pub async fn explain_acts_against_pg(
+    pool: &PgPool,
+    program: &PgProgram,
+    proposals: &[Proposal],
+) -> Result<Vec<Explanation>, PgError> {
+    let mut acts = resolve_acts(program, proposals)?;
+    let mut tx = begin_isolated_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
+    let decided_at = sqlx::query_scalar!(r#"SELECT transaction_timestamp() AS "decided_at!""#)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(classify_checked_query)?;
+    let state = load_state(&mut tx, &batch_scope(program, &acts, Route::Interpreted)).await?;
+    tx.rollback().await.map_err(classify)?;
+    for (_, transition) in &mut acts {
+        transition.decided_at = Some(decided_at.into());
+    }
+    let transitions: Vec<Transition> = acts.into_iter().map(|(_, t)| t).collect();
+    Ok(program
+        .prepared()
+        .explain_acts(&transitions, &state, &mut crate::runtime_subjects()))
 }
 
 /// Roll the whole batch back, then record the refusing act. Its witness

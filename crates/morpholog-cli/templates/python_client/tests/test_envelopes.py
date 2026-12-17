@@ -727,6 +727,36 @@ class Explanations(unittest.TestCase):
         error = envelopes.Explanation.from_json(golden("explanation_error.json"))
         self.assertIsInstance(error.rejection, envelopes.ErrorRejection)
 
+    def test_acts_explained_as_one_decision_end_at_the_refusal(self):
+        explained = envelopes.ExplainedActs.from_json(golden("explained_acts.json"))
+        self.assertEqual(len(explained.acts), 2)
+        self.assertTrue(explained.acts[0].admissible)
+        self.assertIsInstance(explained.acts[1].rejection, envelopes.InvariantRejection)
+        self.assertFalse(explained.admissible)
+        times = {act.transition.decided_at for act in explained.acts}
+        self.assertEqual(len(times), 1)
+        session = envelopes.ExplainedActs.from_json(golden("explained_acts_session.json"))
+        self.assertEqual(session, explained)
+        with self.assertRaises(envelopes.EnvelopeError):
+            envelopes.ExplainedActs.from_json({"acts": []})
+
+    def test_an_answer_covers_every_act_up_to_the_first_refusal_and_no_more(self):
+        admitted, refused = golden("explained_acts.json")["acts"]
+        for acts, requested, whole in [
+            ([admitted] * 5, 5, True),
+            ([admitted, admitted, refused], 5, True),
+            ([admitted, admitted], 5, False),
+            ([admitted] * 6, 5, False),
+            ([admitted, refused, admitted], 5, False),
+            ([refused, refused], 2, False),
+        ]:
+            with self.subTest(acts=len(acts), requested=requested, whole=whole):
+                if whole:
+                    envelopes.ExplainedActs.answering({"acts": acts}, requested)
+                else:
+                    with self.assertRaises(envelopes.EnvelopeError):
+                        envelopes.ExplainedActs.answering({"acts": acts}, requested)
+
     def test_a_named_gate_names_the_parameters_it_reads(self):
         named = golden("explanation_gate_named.json")
         gate = envelopes.Explanation.from_json(named).rejection

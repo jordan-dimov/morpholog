@@ -3455,6 +3455,7 @@ pub fn morpholog_core::PreparedProgram::decide(&self, &morpholog_core::Transitio
 pub fn morpholog_core::PreparedProgram::definition(&self, &morpholog_core::DefinitionName) -> core::option::Option<&morpholog_core::Definition>
 pub fn morpholog_core::PreparedProgram::derived_claim(&self, &morpholog_core::PredicateName) -> core::option::Option<&morpholog_core::DerivedClaim>
 pub fn morpholog_core::PreparedProgram::explain(&self, &morpholog_core::Transition, &morpholog_core::State, &mut dyn morpholog_core::SubjectSource) -> morpholog_core::Explanation
+pub fn morpholog_core::PreparedProgram::explain_acts(&self, &[morpholog_core::Transition], &morpholog_core::State, &mut dyn morpholog_core::SubjectSource) -> alloc::vec::Vec<morpholog_core::Explanation>
 pub fn morpholog_core::PreparedProgram::impact_plans(&self) -> &[morpholog_core::ImpactPlan]
 pub fn morpholog_core::PreparedProgram::intent(&self, &morpholog_core::IntentName) -> core::option::Option<&morpholog_core::IntentDecl>
 pub fn morpholog_core::PreparedProgram::invariant(&self, &morpholog_core::InvariantName) -> core::option::Option<&morpholog_core::Invariant>

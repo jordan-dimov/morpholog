@@ -221,7 +221,13 @@ impl Resident {
                 anyhow!("a request names its operation in a string `op` field"),
             ));
         };
-        if let Some(gated) = Gated::parse(&op)
+        // Explaining several acts is an explanation, under its grant.
+        let gate = if op == "explain_acts" {
+            "explain"
+        } else {
+            op.as_str()
+        };
+        if let Some(gated) = Gated::parse(gate)
             && !permits.allows(gated)
         {
             return Err(Permits::refuse(&op));
@@ -229,6 +235,7 @@ impl Resident {
         match op.as_str() {
             "propose" => self.propose(value, row, permits).await,
             "explain" => self.explain(value, row).await,
+            "explain_acts" => self.explain_acts(value, row).await,
             "transact" => self.transact(value, row).await,
             "claims" => self.claims(value).await,
             "derived" => self.derived(value).await,
@@ -239,7 +246,7 @@ impl Resident {
                 ErrorCode::UnknownOperation,
                 anyhow!(
                     "unknown operation `{other}`; this session answers propose, explain, \
-                     transact, claims, derived, audit, rejections, ping"
+                     explain_acts, transact, claims, derived, audit, rejections, ping"
                 ),
             )),
         }
@@ -322,6 +329,28 @@ impl Resident {
             object.insert("row".to_string(), serde_json::json!(row));
         }
         Ok(envelope)
+    }
+
+    /// `transact`'s acts explained as one decision, answered as
+    /// `{"acts": [explanation, ...]}` plus this request's row: the same
+    /// decoder, one read-only snapshot and one decision time, nothing
+    /// recorded. A kernel error is a verdict inside an explanation.
+    async fn explain_acts(
+        &self,
+        body: serde_json::Value,
+        row: u64,
+    ) -> Result<serde_json::Value, ResidentFailure> {
+        let body: TransactBody = serde_json::from_value(body)
+            .map_err(|e| ResidentFailure::request(ErrorCode::InvalidRequest, e.into()))?;
+        let proposals = decode_acts(self.prepared(), body.acts).map_err(row_failure)?;
+        let explanations = morpholog_postgres::explain_acts_against_pg(
+            &self.pool,
+            &self.programme.program,
+            &proposals,
+        )
+        .await
+        .map_err(|e| row_failure(classify_pg_error(e)))?;
+        Ok(serde_json::json!({ "acts": explanations, "row": row }))
     }
 
     /// Several proposals as one decision, answered with the outcome plus

@@ -666,12 +666,45 @@ fn explain_with_all_args_parses() {
         panic!("expected Explain, got {:?}", cli.command);
     };
     assert_eq!(args.file.as_os_str(), "model.morph");
-    assert_eq!(args.transformation, "issue_credit");
+    assert_eq!(args.transformation.as_deref(), Some("issue_credit"));
     assert_eq!(args.args.as_deref(), Some("[]"));
     assert!(args.args_named.is_none());
-    assert_eq!(args.actor, "jordan");
+    assert_eq!(args.actor.as_deref(), Some("jordan"));
     assert_eq!(args.db.database_url, "postgres:///morpholog_dev");
     assert!(!args.json, "expected --json to default to false");
+}
+
+/// `explain --acts` needs no transformation, arguments or actor, and
+/// takes none: the acts carry their own.
+#[test]
+fn explain_acts_parses_alone_and_refuses_a_single_act_beside_it() {
+    let cli = Cli::parse_from([
+        "morpholog",
+        "explain",
+        "model.morph",
+        "--acts",
+        "-",
+        "--database-url",
+        "postgres:///morpholog_dev",
+    ]);
+    let Command::Explain(args) = cli.command else {
+        panic!("expected Explain, got {:?}", cli.command);
+    };
+    assert_eq!(args.acts.as_deref(), Some(std::path::Path::new("-")));
+    assert!(args.transformation.is_none() && args.actor.is_none());
+    for extra in [
+        &["issue_credit"][..],
+        &["--actor", "jordan"],
+        &["--args", "[]"],
+    ] {
+        let mut argv = vec!["morpholog", "explain", "model.morph", "--acts", "-"];
+        argv.extend_from_slice(extra);
+        argv.extend(["--database-url", "postgres:///morpholog_dev"]);
+        assert!(
+            Cli::try_parse_from(argv).is_err(),
+            "{extra:?} beside --acts"
+        );
+    }
 }
 
 /// `explain --args-named` parses with `args_named: Some(...)` and

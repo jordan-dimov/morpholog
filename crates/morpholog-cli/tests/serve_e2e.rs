@@ -312,7 +312,14 @@ async fn reads_and_explanations_need_a_grant() {
     let uid = own_uid();
     let served = serve(&presenter(uid, &login));
     let mut conn = served.open();
-    for op in ["explain", "claims", "derived", "audit", "rejections"] {
+    for op in [
+        "explain",
+        "explain_acts",
+        "claims",
+        "derived",
+        "audit",
+        "rejections",
+    ] {
         let answer = ask(&mut conn, &format!(r#"{{"op":"{op}"}}"#));
         assert_eq!(answer["code"], "unknown_operation", "{op}: {answer}");
         assert!(
@@ -337,6 +344,12 @@ async fn reads_and_explanations_need_a_grant() {
         &OPEN.replace(r#""op":"propose""#, r#""op":"explain""#),
     );
     assert!(explanation.get("code").is_none(), "{explanation}");
+    let act = OPEN.replace(r#","op":"propose""#, "");
+    let explained = ask(
+        &mut conn,
+        &format!(r#"{{"op":"explain_acts","acts":[{act}]}}"#),
+    );
+    assert!(explained["acts"].is_array(), "{explained}");
     let answer = ask(&mut conn, r#"{"op":"audit"}"#);
     assert_eq!(answer["code"], "unknown_operation", "audit was not granted");
 }

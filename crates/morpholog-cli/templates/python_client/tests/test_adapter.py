@@ -7,6 +7,7 @@ object - settles the outcome; anything else is unknown."""
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -1521,6 +1522,32 @@ class AdapterDiscrimination(unittest.TestCase):
 
         outcome = self.client.submit(FakeRequest(), "alex")
         self.assertIsInstance(outcome, envelopes.Rejected)
+
+    def test_explain_acts_sends_the_acts_on_stdin_and_reads_the_explanations(self):
+        acts = [
+            {"transformation": "open", "actor": "teller", "args_named": {"id": "a1"}},
+            {"transformation": "post", "actor": "teller", "args_named": {"id": "a1"}},
+        ]
+        done = subprocess.CompletedProcess(
+            [], 0, stdout=(GOLDEN_DIR / "explained_acts.json").read_text(), stderr=""
+        )
+        with mock.patch.object(self.client, "_run", return_value=done) as run:
+            explained = self.client.explain_acts(acts)
+        self.assertEqual(len(explained.acts), 2)
+        self.assertFalse(explained.admissible)
+        args = run.call_args.args[0]
+        self.assertEqual(args[:2], ["explain", self.client.file])
+        self.assertEqual(args[2:5], ["--acts", "-", "--json"])
+        self.assertEqual(run.call_args.kwargs["stdin"], "".join(json.dumps(a) + "\n" for a in acts))
+
+    def test_an_explain_acts_answer_past_the_acts_sent_is_refused(self):
+        # The golden explains two acts; one was sent.
+        done = subprocess.CompletedProcess(
+            [], 0, stdout=(GOLDEN_DIR / "explained_acts.json").read_text(), stderr=""
+        )
+        with mock.patch.object(self.client, "_run", return_value=done):
+            with self.assertRaises(envelopes.EnvelopeError):
+                self.client.explain_acts([{"transformation": "open", "actor": "teller", "args_named": {}}])
 
     def test_submit_all_is_transact_over_one_row_per_request_and_actor(self):
         class Grant:

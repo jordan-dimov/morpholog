@@ -938,6 +938,18 @@ class Morpholog:
             )
         )
 
+    def explain_acts(self, acts: list[dict[str, object]]) -> envelopes.ExplainedActs:
+        """``transact``'s acts explained as one decision (``explain
+        --acts -``): each act against the state the acts before it would
+        leave, all at one decision time, ending at the first that is not
+        admissible. Nothing is recorded. It is the kernel's verdict over
+        the sequence, not a promise that ``transact`` commits."""
+        ndjson = "".join(json.dumps(act) + "\n" for act in acts)
+        args = ["explain", self.file, "--acts", "-", "--json", "--database-url", self.database_url]
+        proc = self._run(args, stdin=ndjson, timeout=self.timeout)
+        payload = json.loads(self._decided(proc, args))
+        return envelopes.ExplainedActs.answering(payload, len(acts))
+
     # ------------------------------------------------------------
     # Reading governed state back.
     # ------------------------------------------------------------

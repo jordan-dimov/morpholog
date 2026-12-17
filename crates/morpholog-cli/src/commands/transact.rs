@@ -61,31 +61,28 @@ pub(crate) fn decode_acts(
         .collect()
 }
 
-/// Run `transact`: decode every act, propose them as one decision, and
-/// print one outcome object. Exit codes follow `propose`: 0 committed,
-/// 1 refused or a known error, 3 when the commit outcome is unknown.
-pub(crate) async fn run(args: TransactArgs) -> anyhow::Result<()> {
-    let program = match load(&args.file) {
-        Ok((_, program)) => program,
-        Err(failure) => return report_request_failure(failure),
-    };
-    let prepared = program.prepared();
-    let input = if args.acts == std::path::Path::new("-") {
+/// The acts' text, from a file or from stdin for `-`.
+pub(crate) fn read_acts(path: &std::path::Path) -> anyhow::Result<String> {
+    if path == std::path::Path::new("-") {
         let mut buf = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
             .context("failed to read acts from stdin")
             .map(|_| buf)
     } else {
-        std::fs::read_to_string(&args.acts)
-            .with_context(|| format!("failed to read acts from {}", args.acts.display()))
-    };
-    let input = match input {
-        Ok(input) => input,
-        Err(e) => return report_request_failure(not_committed(&args.file, e)),
-    };
-    // Blank lines are skipped, as in a batch. An act is numbered by its
-    // position among the acts, as refusals are; the file line is kept too.
-    let rows: Result<Vec<Act>, RowError> = input
+        std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read acts from {}", path.display()))
+    }
+}
+
+/// Every act of NDJSON text decoded, or the first that fails. Blank lines
+/// are skipped, as in a batch. An act is numbered by its position among
+/// the acts, as refusals are; the file line is kept too.
+pub(crate) fn parse_acts(
+    prepared: &morpholog_core::PreparedProgram,
+    input: &str,
+    file: &std::path::Path,
+) -> Result<Vec<Proposal>, RowError> {
+    let rows: Vec<Act> = input
         .lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
@@ -97,12 +94,26 @@ pub(crate) async fn run(args: TransactArgs) -> anyhow::Result<()> {
                 })
                 .map_err(|e| RowError::coded(envelopes::ProposeCode::InvalidRequest, e))
         })
-        .collect();
-    let proposals =
-        match rows.and_then(|rows| decode_acts(prepared, rows).map_err(|e| e.hinted(&args.file))) {
-            Ok(proposals) => proposals,
-            Err(failure) => return report_request_failure(failure),
-        };
+        .collect::<Result<_, _>>()?;
+    decode_acts(prepared, rows).map_err(|e| e.hinted(file))
+}
+
+/// Run `transact`: decode every act, propose them as one decision, and
+/// print one outcome object. Exit codes follow `propose`: 0 committed,
+/// 1 refused or a known error, 3 when the commit outcome is unknown.
+pub(crate) async fn run(args: TransactArgs) -> anyhow::Result<()> {
+    let program = match load(&args.file) {
+        Ok((_, program)) => program,
+        Err(failure) => return report_request_failure(failure),
+    };
+    let input = match read_acts(&args.acts) {
+        Ok(input) => input,
+        Err(e) => return report_request_failure(not_committed(&args.file, e)),
+    };
+    let proposals = match parse_acts(program.prepared(), &input, &args.file) {
+        Ok(proposals) => proposals,
+        Err(failure) => return report_request_failure(failure),
+    };
 
     let pool = match connect(&args.db.database_url).await {
         Ok(pool) => pool,

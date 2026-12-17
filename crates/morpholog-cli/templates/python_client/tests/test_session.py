@@ -128,6 +128,9 @@ for request in sys.stdin:
         say(json.dumps({"code": "commit_outcome_unknown", "error": "the commit outcome is unknown - read the record before re-submitting: connection reset by peer", "row": n, "status": "error"}))
     elif mode == "explain_error":
         say(json.dumps({"row": n, "transition": {"actor": "teller", "args": ["a", "9"], "transformation": "restate"}, "verdict": {"rejected": {"kind": "error", "message": "type mismatch: bind_one matched 2 candidates; expected exactly one: Balance(account, prior)"}}}))
+    elif mode == "explain_acts":
+        opened = {"actor": "teller", "args": ["a1"], "transformation": "open"}
+        say(json.dumps({"acts": [{"transition": opened, "verdict": "admissible"}], "row": n}))
     elif mode == "transact_rejected":
         compared = {"op": "<=", "left": {"type": "decimal", "value": "2"}, "right": {"type": "decimal", "value": "1"}}
         say(json.dumps({"act": 1, "compared": compared, "reason": "require `Account(account)` failed", "row": n, "status": "rejected"}))
@@ -420,6 +423,31 @@ class TranscriptConversation(SessionHarness):
             self.assertEqual(refused.exception.code, "invalid_request")
             self.assertIsNone(s._poisoned)
         self.assertEqual(json.loads(self.recorded()[0])["acts"], [])
+
+    def test_explain_acts_sends_the_transact_body_and_reads_the_explanations(self):
+        acts = [{"transformation": "open", "actor": "teller", "args_named": {"id": "a1"}}]
+        with self.session("explain_acts") as s:
+            explained = s.explain_acts(acts)
+            self.assertTrue(explained.admissible)
+            self.assertEqual(explained.acts[0].transition.transformation, "open")
+            self.assertIsNone(s._poisoned)
+        self.assertEqual(json.loads(self.recorded()[0]), {"op": "explain_acts", "acts": acts})
+
+    def test_an_explain_acts_answer_short_of_the_acts_sent_is_a_broken_contract(self):
+        # The stub explains one act and admits it; two were sent.
+        acts = [{"transformation": "open", "actor": "teller", "args_named": {"id": i}} for i in "ab"]
+        with self.session("explain_acts") as s:
+            with self.assertRaises(MorphologError) as err:
+                s.explain_acts(acts)
+            self.assertIn("1 explanations for 2 acts", str(err.exception))
+            self.assertIsNotNone(s._poisoned)
+
+    def test_an_explain_acts_for_the_wrong_row_is_plain_error_and_poisons(self):
+        with self.session("wrong_row") as s:
+            with self.assertRaises(MorphologError) as err:
+                s.explain_acts([{"transformation": "open", "actor": "teller", "args_named": {}}])
+            self.assertNotIsInstance(err.exception, MorphologOutcomeUnknown)
+            self.assertIsNotNone(s._poisoned)
 
     def test_a_kernel_error_on_an_explain_is_a_verdict_not_a_broken_exchange(self):
         # The one-shot command's distinction, kept: a kernel error is the

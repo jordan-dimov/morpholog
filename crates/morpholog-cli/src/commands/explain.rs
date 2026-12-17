@@ -3,7 +3,9 @@
 //!
 //! The read-only counterpart of `propose`: same parsing and argument
 //! codec, but it loads the relevant state, runs `morpholog_core::explain`
-//! in memory, and prints the `Explanation` as prose or JSON.
+//! in memory, and prints the `Explanation` as prose or JSON. With
+//! `--acts`, the read-only counterpart of `transact`: the same acts,
+//! explained as one decision.
 //!
 //! It never writes, and it exits 0 whether the verdict is admit or reject:
 //! it answers a question rather than acting. Only operational failures
@@ -14,10 +16,11 @@ use std::io::Write;
 
 use anyhow::Context;
 use morpholog_core::{Subject, Transition};
-use morpholog_postgres::load_explanation_state;
+use morpholog_postgres::{PgProgram, explain_acts_against_pg, load_explanation_state};
 
 use crate::ExplainArgs;
 use crate::commands::args::{CliArgs, decode_args, with_schema_hint};
+use crate::commands::transact::{parse_acts, read_acts};
 use crate::commands::{
     connect, lookup_transformation, parse_or_report, prepare_or_report, print_json,
 };
@@ -26,8 +29,14 @@ pub(crate) async fn run(args: ExplainArgs) -> anyhow::Result<()> {
     // Same front-end as `propose`: a malformed programme stops here.
     let parsed = parse_or_report(&args.file)?;
     let prepared = prepare_or_report(&parsed)?;
+    if let Some(acts) = &args.acts {
+        return run_acts(&args, prepared, acts).await;
+    }
+    let (Some(name), Some(actor)) = (&args.transformation, &args.actor) else {
+        unreachable!("clap requires a transformation and an actor without `--acts`")
+    };
 
-    let transformation = lookup_transformation(&prepared, &args.transformation)?;
+    let transformation = lookup_transformation(&prepared, name)?;
 
     // The same codec as `propose`, so both accept the same input.
     let codec_input = match (&args.args, &args.args_named) {
@@ -47,7 +56,7 @@ pub(crate) async fn run(args: ExplainArgs) -> anyhow::Result<()> {
     let transition = Transition {
         transformation_name: transformation.name.clone(),
         args: eval_args,
-        actor: Subject::from(args.actor.clone()),
+        actor: Subject::from(actor.clone()),
         decided_at: Some(decided_at),
     };
 
@@ -60,6 +69,31 @@ pub(crate) async fn run(args: ExplainArgs) -> anyhow::Result<()> {
         print_json(&explanation)
     } else {
         writeln!(super::out::stdout(), "{}", explanation.render())?;
+        Ok(())
+    }
+}
+
+/// `explain --acts`: the acts `transact` would read, decoded as it
+/// decodes them, explained as one decision.
+async fn run_acts(
+    args: &ExplainArgs,
+    prepared: morpholog_core::PreparedProgram,
+    acts: &std::path::Path,
+) -> anyhow::Result<()> {
+    let input = read_acts(acts)?;
+    let proposals = parse_acts(&prepared, &input, &args.file).map_err(|e| e.reason)?;
+    let program = PgProgram::new(prepared);
+    let pool = connect(&args.db.database_url).await?;
+    let explanations = explain_acts_against_pg(&pool, &program, &proposals)
+        .await
+        .context("failed to explain the acts")?;
+    if args.json {
+        print_json(&serde_json::json!({ "acts": explanations }))
+    } else {
+        let mut out = super::out::stdout();
+        for (index, explanation) in explanations.iter().enumerate() {
+            writeln!(out, "act {}: {}", index + 1, explanation.render())?;
+        }
         Ok(())
     }
 }

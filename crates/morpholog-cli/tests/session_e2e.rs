@@ -1005,6 +1005,115 @@ fn one_shot_explain(file: &std::path::Path, act: &serde_json::Value) -> serde_js
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+/// `explain --acts --json` for the same acts, as a value.
+fn one_shot_explain_acts(file: &std::path::Path, acts: &[serde_json::Value]) -> serde_json::Value {
+    let ndjson: String = acts.iter().map(|act| format!("{act}\n")).collect();
+    let mut child = Command::new(common::bin())
+        .arg("explain")
+        .arg(file)
+        .args(["--acts", "-", "--json", "--database-url", &database_url()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), ndjson.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "one-shot explain --acts: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// Several acts explained through the session are the one-shot
+/// `explain --acts`: each act against what the acts before it would
+/// leave, one decision time, ending at the first refusal, nothing
+/// recorded; an empty batch is an invalid request, as for `transact`.
+#[tokio::test]
+async fn explain_acts_records_nothing_and_answers_as_the_one_shot_command() {
+    reset_db().await;
+    let fixture = common::write_fixture("session_fixture", FIXTURE);
+    let mut child = spawn_session(&fixture.path);
+    let mut stdin = child.stdin.take().unwrap();
+    let recv = lines_of(&mut child);
+    recv.recv_timeout(std::time::Duration::from_secs(30))
+        .expect("ready line");
+    let pool = morpholog_postgres::PgPool::connect(&database_url())
+        .await
+        .unwrap();
+    let before = record_counts(&pool).await;
+    let act = |transformation: &str, args: serde_json::Value| serde_json::json!({"transformation": transformation, "actor": "teller", "args_named": args});
+    let open = act(
+        "open_account",
+        serde_json::json!({"account": "acct_1", "opened_on": "2026-01-15"}),
+    );
+    let post = |account: &str| {
+        act(
+            "post_balance",
+            serde_json::json!({"account": account, "figure": "5"}),
+        )
+    };
+
+    // The second act's balance names the account the first opens; the
+    // third's names none, and the fourth is never reached.
+    let batches = [
+        (vec![open.clone(), post("acct_1")], 2),
+        (vec![open.clone(), post("ghost"), post("acct_1")], 2),
+    ];
+    for (row, (acts, answered)) in batches.iter().enumerate() {
+        let mut explained = answer(
+            &mut stdin,
+            &recv,
+            &serde_json::json!({"op": "explain_acts", "acts": acts}),
+        );
+        assert_eq!(
+            record_counts(&pool).await,
+            before,
+            "explain_acts recorded something"
+        );
+        assert_eq!(explained["row"], serde_json::json!(row + 1), "{explained}");
+        explained.as_object_mut().unwrap().remove("row");
+        let mut one_shot = one_shot_explain_acts(&fixture.path, acts);
+        for answer in [&mut explained, &mut one_shot] {
+            let acts = answer["acts"].as_array_mut().unwrap();
+            assert_eq!(acts.len(), *answered, "{acts:?}");
+            let times: std::collections::BTreeSet<String> = acts
+                .iter_mut()
+                .map(|a| {
+                    let at = a["transition"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("decided_at");
+                    at.unwrap().as_str().unwrap().to_string()
+                })
+                .collect();
+            assert_eq!(times.len(), 1, "one decision time: {times:?}");
+        }
+        assert_eq!(
+            explained, one_shot,
+            "the session's answer is the one-shot command's"
+        );
+    }
+    let empty = answer(
+        &mut stdin,
+        &recv,
+        &serde_json::json!({"op": "explain_acts", "acts": []}),
+    );
+    assert_eq!(empty["code"], "invalid_request", "{empty}");
+    let after = answer(
+        &mut stdin,
+        &recv,
+        &serde_json::json!({"op": "propose", "transformation": "open_account", "actor": "teller", "args_named": {"account": "acct_1", "opened_on": "2026-01-15"}}),
+    );
+    assert_eq!(
+        after["status"], "committed",
+        "the session is in step: {after}"
+    );
+    assert_eq!(after["row"], 4, "{after}");
+}
+
 /// An explain is the one-shot command through the session: one read of
 /// the state, the kernel in memory, nothing recorded whatever the verdict.
 /// Its answer is the one-shot explanation plus the row; a kernel error is

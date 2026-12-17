@@ -31,6 +31,7 @@ list for its whole lifetime.
 from __future__ import annotations
 
 import collections
+import functools
 import json
 import os
 import queue
@@ -144,6 +145,26 @@ def _decode_explanation(payload: object, expected_row: int) -> envelopes.Explana
         raise _ResponseContract(
             "an explain response did not match the explanation contract",
             f"unparseable explanation: {exc}",
+        ) from None
+
+
+def _decode_explained_acts(
+    payload: object, expected_row: int, *, requested: int
+) -> envelopes.ExplainedActs:
+    """The explain_acts decoder: the explanations, matched to the row
+    THIS caller sent and to the number of acts it sent."""
+    if not isinstance(payload, dict) or payload.get("row") != expected_row:
+        raise _ResponseContract(
+            "an explain_acts response did not match the request row",
+            f"session answered row {payload.get('row') if isinstance(payload, dict) else None} "
+            f"to request {expected_row}",
+        )
+    try:
+        return envelopes.ExplainedActs.answering(payload, requested)
+    except envelopes.EnvelopeError as exc:
+        raise _ResponseContract(
+            "an explain_acts response did not match the explained_acts contract",
+            f"unparseable explanations: {exc}",
         ) from None
 
 
@@ -744,6 +765,19 @@ class Session:
             "args_named": dict(args_named),
         }
         return self._exchange(body, commitful=False, decode=_decode_explanation)
+
+    def explain_acts(self, acts: list[dict[str, object]]) -> envelopes.ExplainedActs:
+        """``transact``'s acts explained as one decision, through the
+        session: each act against the state the acts before it would
+        leave, all at one decision time, ending at the first that is not
+        admissible. Nothing is recorded. It is the kernel's verdict over
+        the sequence, not a promise that ``transact`` commits: actor
+        policy is not checked, and a later transaction has its own time
+        and state. A malformed or empty batch raises
+        ``MorphologRequestError``, as for ``transact``."""
+        body: dict[str, object] = {"op": "explain_acts", "acts": [dict(a) for a in acts]}
+        decode = functools.partial(_decode_explained_acts, requested=len(acts))
+        return self._exchange(body, commitful=False, decode=decode)
 
     def submit(
         self, request: Request, actor: str, explain_on_reject: bool = False
