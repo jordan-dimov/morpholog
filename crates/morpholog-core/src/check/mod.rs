@@ -2084,17 +2084,24 @@ impl CheckCtx<'_> {
         match builtin {
             Builtin::Digest => {
                 for (position, arg) in args.iter().enumerate() {
-                    if let InferredKind::Known(
-                        kind @ (PredicateArgKind::Collection | PredicateArgKind::CalendarSpan),
-                    ) = self.infer_value(arg, scope)
+                    if let InferredKind::Known(PredicateArgKind::CalendarSpan) =
+                        self.infer_value(arg, scope)
                     {
                         self.report(|context| ValidationError::DigestArgumentKind {
-                            kind,
                             position: position + 1,
                             context,
                         });
                     }
                 }
+                InferredKind::Known(PredicateArgKind::Subject)
+            }
+            Builtin::DigestSet => {
+                self.check_operand_kind(
+                    &args[0],
+                    PredicateArgKind::Collection,
+                    "digest_set",
+                    scope,
+                );
                 InferredKind::Known(PredicateArgKind::Subject)
             }
             Builtin::Abs => match self.infer_value(&args[0], scope) {

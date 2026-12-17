@@ -248,6 +248,7 @@ predicate Exposure(position: Subject, account: Subject, amount: Decimal)
     unique by (position)
 predicate Sealed(lot: Subject, bidder: Subject, commitment: Subject)
 predicate Bid(lot: Subject, bidder: Subject, amount: Decimal, salt: Subject)
+predicate Delivery(org: Subject, delivery: Subject)
 
 const penny = (0.01)
 
@@ -290,6 +291,12 @@ invariant exposure_is_bounded_either_way:
 invariant a_revealed_bid_hashes_to_its_commitment:
     Bid(lot, bidder, amount, salt) and Sealed(lot, bidder, commitment)
     implies digest(#sealed_bid_v1, lot, bidder, amount, salt) = commitment
+
+-- A delivery named by its windows, sent in any order: `digest_set`
+-- hashes the distinct rows of a list, each row with its fields in order.
+transformation declare_delivery(org, delivery, windows: Collection(starts: Timestamp, ends: Timestamp)):
+    require delivery_is_its_content: delivery = digest(#delivery_v1, org, digest_set(windows))
+    admit Delivery(org, delivery)
 
 transformation seal(lot, commitment):
     admit Sealed(lot, actor, commitment)

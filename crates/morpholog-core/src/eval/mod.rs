@@ -1737,18 +1737,33 @@ pub(crate) fn eval_builtin(builtin: Builtin, args: &[EvalValue]) -> Result<EvalV
         }
         Builtin::Min | Builtin::Max => extremum_of(builtin, &args[0], &args[1]),
         Builtin::Digest => {
-            for arg in args {
-                if matches!(arg, EvalValue::Collection(_) | EvalValue::CalendarSpan(_)) {
-                    return Err(EvalError::TypeMismatch(format!(
-                        "digest takes single values (a subject, decimal, quantity, date, timestamp, duration or bool), got {}",
-                        runtime_kind_label(arg)
-                    )));
-                }
-            }
+            no_calendar_span("digest", args)?;
             let digest = crate::digest::digest(args).map_err(EvalError::TypeMismatch)?;
             Ok(EvalValue::Subject(Subject::from(digest.as_str())))
         }
+        Builtin::DigestSet => {
+            let EvalValue::Collection(members) = &args[0] else {
+                return Err(EvalError::TypeMismatch(format!(
+                    "digest_set takes a list, got {}",
+                    runtime_kind_label(&args[0])
+                )));
+            };
+            no_calendar_span("digest_set", members)?;
+            let digest = crate::digest::digest_set(members).map_err(EvalError::TypeMismatch)?;
+            Ok(EvalValue::Subject(Subject::from(digest.as_str())))
+        }
     }
+}
+
+/// A calendar span has no stored form a commitment could be held to,
+/// at any depth of a list.
+fn no_calendar_span(builtin: &str, values: &[EvalValue]) -> Result<(), EvalError> {
+    if values.iter().any(crate::digest::has_calendar_span) {
+        return Err(EvalError::TypeMismatch(format!(
+            "{builtin} takes no calendar span, which has no stored form"
+        )));
+    }
+    Ok(())
 }
 
 /// An exact i128 nanosecond total back to a span; `None` when it does

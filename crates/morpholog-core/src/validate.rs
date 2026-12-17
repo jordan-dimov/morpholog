@@ -458,14 +458,12 @@ pub enum ValidationError {
         found: usize,
         context: ValidationContext,
     },
-    /// A `digest` argument that is not a single value: a collection, or
-    /// a calendar span, which nothing stores. A digest commits to single
-    /// values, each in its stored encoding.
+    /// A `digest` argument that is a calendar span, which nothing stores,
+    /// so no commitment could be held to it.
     #[error(
-        "digest takes single values (a subject, decimal, quantity, date, timestamp, duration or bool), not {kind} (argument {position}) in {context}"
+        "digest takes no calendar span, which is never stored (argument {position}) in {context}"
     )]
     DigestArgumentKind {
-        kind: PredicateArgKind,
         position: usize,
         context: ValidationContext,
     },
@@ -1246,8 +1244,14 @@ fn duplicated<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
 /// definition-predicate name collisions.
 /// The builtins the surface spells as a bare word rather than a keyword,
 /// so a definition so named would be shadowed in value position.
-const BARE_WORD_BUILTINS: [&str; 5] =
-    ["if", "period_index", "period_start_of", "periods", "digest"];
+const BARE_WORD_BUILTINS: [&str; 6] = [
+    "if",
+    "period_index",
+    "period_start_of",
+    "periods",
+    "digest",
+    "digest_set",
+];
 
 fn collect_duplicate_decl_errors(p: &Program) -> Vec<ValidationError> {
     let mut errors = Vec::new();

@@ -21,13 +21,17 @@ const GOLDEN: &str = include_str!("../../morpholog-core/tests/golden/digest_v1.j
 #[derive(Deserialize)]
 struct Case {
     name: String,
+    #[serde(default)]
+    builtin: Option<String>,
     args: Vec<EvalValue>,
     preimage: String,
     digest: String,
 }
 
 /// The schema's own functions render the golden's preimage bytes, and
-/// sha256 over them is the golden's digest.
+/// sha256 over them is the golden's digest. A set case is its members'
+/// keys once each, ordered by the bytes of their text, which here is
+/// PostgreSQL's own `DISTINCT` and `jsonb` printing, not the kernel's.
 #[tokio::test]
 async fn the_kernels_value_key_prints_what_the_schemas_does() {
     let pool = test_pool().await;
@@ -36,18 +40,31 @@ async fn the_kernels_value_key_prints_what_the_schemas_does() {
     assert!(cases.len() > 15);
     for case in cases {
         let args = serde_json::to_value(&case.args).unwrap();
-        let (preimage, digest): (String, String) = sqlx::query_as(
+        let set = case.builtin.as_deref() == Some("digest_set");
+        let query = if set {
+            "WITH members AS (
+                 SELECT DISTINCT morpholog.value_key_v1(e) AS k
+                 FROM jsonb_array_elements($1::jsonb -> 0 -> 'value') AS t(e)
+             ), keys AS (
+                 SELECT jsonb_build_array('set', coalesce(
+                     jsonb_agg(k ORDER BY convert_to(k::text, 'UTF8')), '[]'::jsonb)) AS k
+                 FROM members
+             )
+             SELECT k::text, 'sha256:' || encode(sha256(convert_to(k::text, 'UTF8')), 'hex')
+             FROM keys"
+        } else {
             "WITH keys AS (
                  SELECT jsonb_agg(morpholog.value_key_v1(e) ORDER BY o) AS k
                  FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS t(e, o)
              )
              SELECT k::text, 'sha256:' || encode(sha256(convert_to(k::text, 'UTF8')), 'hex')
-             FROM keys",
-        )
-        .bind(args)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+             FROM keys"
+        };
+        let (preimage, digest): (String, String) = sqlx::query_as(query)
+            .bind(args)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(preimage, case.preimage, "{}", case.name);
         assert_eq!(digest, case.digest, "{}", case.name);
     }
@@ -142,6 +159,55 @@ async fn by_the_database(
             asserted: vec![],
         },
         PgTracedOutcome::KernelErrored { error, .. } => panic!("kernel error: {error}"),
+    }
+}
+
+const DELIVERIES: &str = "
+program deliveries
+predicate Delivery(org: Subject, delivery: Subject)
+predicate Window(delivery: Subject, starts: Timestamp, ends: Timestamp)
+transformation declare(org, delivery, windows: Collection(starts: Timestamp, ends: Timestamp)):
+    require content: delivery = digest(#delivery_v1, org, digest_set(windows))
+    admit Delivery(org, delivery)
+    for (s, e) in windows:
+        admit Window(delivery, s, e)
+";
+
+/// A delivery's id over the set of its windows decides through the
+/// database as the kernel does: the same windows in another order are
+/// the same delivery, and another window is not.
+#[tokio::test]
+async fn a_set_of_rows_decides_through_the_database_as_the_kernel_does() {
+    use morpholog_core::PreparedProgram;
+    use morpholog_core::digest::{digest, digest_set};
+    use morpholog_postgres::PgProgram;
+    use morpholog_test_support::{coll, subj, ts};
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(DELIVERIES).unwrap();
+    let declare = program.transformation("declare").unwrap().clone();
+    let pg = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+    let window = |s: &str, e: &str| coll(vec![ts(s), ts(e)]);
+    let (a, b) = (
+        window("2027-03-01T07:00:00Z", "2027-03-01T12:00:00Z"),
+        window("2027-03-01T15:00:00Z", "2027-03-01T19:00:00Z"),
+    );
+    let set = digest_set(&[a.clone(), b.clone()]).unwrap();
+    let delivery = subj(&digest(&[subj("delivery_v1"), subj("org"), subj(&set)]).unwrap());
+    let later = window("2027-03-01T15:00:00Z", "2027-03-01T20:00:00Z");
+    for (case, windows, verdict) in [
+        ("in order", vec![a.clone(), b.clone()], "committed"),
+        ("reversed", vec![b.clone(), a.clone()], "committed"),
+        ("another window", vec![a, later], "rejected"),
+    ] {
+        reset_db(&pool).await;
+        let args = vec![subj("org"), delivery.clone(), coll(windows)];
+        let expected = by_the_kernel(&pool, &program, &declare, args.clone()).await;
+        assert!(
+            expected.verdict.starts_with(verdict),
+            "{case}: {expected:?}"
+        );
+        let got = by_the_database(&pool, &pg, &declare, args).await;
+        assert_eq!(got, expected, "{case}");
     }
 }
 

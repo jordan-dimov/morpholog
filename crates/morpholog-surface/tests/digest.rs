@@ -1,7 +1,7 @@
-//! `digest(a, b, ...)` at the surface: it parses and round-trips with any
-//! number of arguments from one; its result is a subject, so ordering it
-//! is a kind error; a collection or a calendar span is refused by name;
-//! a definition cannot take its name.
+//! `digest(a, b, ...)` and `digest_set(list)` at the surface: they parse
+//! and round-trip; their result is a subject, so ordering it is a kind
+//! error; a list is a digest argument, a calendar span is refused by name;
+//! rows may be given whole to either; a definition cannot take their names.
 
 use morpholog_core::ValidationError;
 use morpholog_core::format::format_program;
@@ -54,19 +54,53 @@ fn a_digest_is_a_subject_so_ordering_it_is_refused() {
 }
 
 #[test]
-fn a_collection_or_a_calendar_span_is_refused_by_name() {
+fn rows_are_given_whole_to_a_digest_and_nowhere_else_new() {
+    let p = programme(
+        "transformation reveal(lot, commitment, bids: Collection(bidder: Subject, amount: Decimal)):
+    require ordered: digest(lot, bids) = commitment
+    require as_a_set: digest(lot, digest_set(bids)) = commitment
+    for (bidder, amount) in bids:
+        admit Bid(lot, bidder, amount, commitment)
+",
+    )
+    .expect("validates");
+    assert_eq!(parse_program(&format_program(&p)).unwrap(), p);
     let errs = programme(
-        "transformation reveal(lot, lots: Collection, commitment):
-    require matches: digest(lots) = commitment
+        "transformation reveal(lot, bids: Collection(bidder: Subject, amount: Decimal)):
+    let held = digest_set(bids)
+    admit Sealed(lot, actor, bids)
+",
+    )
+    .expect_err("rows are not a claim's value");
+    assert!(
+        errs.iter().any(|e| e
+            .to_string()
+            .contains("given whole to `digest` or `digest_set`")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn a_digest_set_takes_one_list() {
+    let errs = programme(
+        "transformation reveal(lot, commitment):
+    require matches: digest_set(lot) = commitment
     admit Sealed(lot, actor, commitment)
 ",
     )
-    .expect_err("a collection has no stored key");
-    assert!(
-        errs.iter()
-            .any(|e| matches!(e, ValidationError::DigestArgumentKind { position: 1, .. })),
-        "{errs:?}"
+    .expect_err("a subject is not a list");
+    assert!(!errs.is_empty(), "{errs:?}");
+    let source = format!(
+        "{DECLS}transformation reveal(lot, a: Collection, b: Collection, commitment):\n    require matches: digest_set(a, b) = commitment\n    admit Sealed(lot, actor, commitment)\n"
     );
+    assert!(
+        parse_program(&source).is_err(),
+        "`digest_set(a, b)` does not parse"
+    );
+}
+
+#[test]
+fn a_calendar_span_is_refused_by_name() {
     let errs = programme(
         "transformation reveal(lot, commitment):
     require matches: digest(span(P1M)) = commitment
@@ -82,16 +116,14 @@ fn a_collection_or_a_calendar_span_is_refused_by_name() {
 }
 
 #[test]
-fn a_definition_cannot_be_named_digest() {
-    let errs = programme(
-        "define digest(x):
-    Sealed(x, _, _)
-",
-    )
-    .expect_err("the builtin's name is taken");
-    assert!(
-        errs.iter()
-            .any(|e| matches!(e, ValidationError::DefinitionNameIsBuiltin { .. })),
-        "{errs:?}"
-    );
+fn a_definition_cannot_be_named_digest_or_digest_set() {
+    for name in ["digest", "digest_set"] {
+        let errs = programme(&format!("define {name}(x):\n    Sealed(x, _, _)\n"))
+            .expect_err("the builtin's name is taken");
+        assert!(
+            errs.iter()
+                .any(|e| matches!(e, ValidationError::DefinitionNameIsBuiltin { .. })),
+            "{name}: {errs:?}"
+        );
+    }
 }

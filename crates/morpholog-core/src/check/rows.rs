@@ -6,8 +6,8 @@
 
 use crate::fold::{Node, term_of, walk_stmt, walk_value};
 use crate::ir::{
-    ArgDecl, DeclaredKind, LoopBinding, PredicateArgKind, Stmt, Term, Transformation, ValueExpr,
-    Var,
+    ArgDecl, Builtin, DeclaredKind, LoopBinding, PredicateArgKind, Stmt, Term, Transformation,
+    ValueExpr, Var,
 };
 use crate::validate::{ValidationContext, ValidationError};
 
@@ -78,7 +78,8 @@ fn a_row_holds(kind: &PredicateArgKind) -> bool {
 }
 
 /// Every use of a parameter that declares its rows, other than a loop
-/// over it, and every name given to something else that hides it.
+/// over it or an argument of a digest, and every name given to something
+/// else that hides it.
 pub(super) fn use_errors(
     transformation: &Transformation,
     stmt: &Stmt,
@@ -107,6 +108,18 @@ pub(super) fn use_errors(
                     }
                     hidden |= binding.names().any(|name| name == parameter);
                 }
+                // A digest commits to the rows whole, as they were sent.
+                Node::Value(ValueExpr::Call {
+                    builtin: Builtin::Digest | Builtin::DigestSet,
+                    args,
+                }) => {
+                    loops += args
+                        .iter()
+                        .filter(
+                            |arg| matches!(arg, ValueExpr::Term(Term::Var(v)) if v == parameter),
+                        )
+                        .count();
+                }
                 Node::Stmt(Stmt::Let { name, .. } | Stmt::LetNewSubject { name })
                 | Node::Binder(name) => hidden |= name == parameter,
                 Node::Stmt(_) | Node::Prop(_) | Node::Value(_) | Node::Slot(_) => {}
@@ -116,8 +129,8 @@ pub(super) fn use_errors(
             format!("`{parameter}` names the rows of this transformation; give this another name")
         } else if uses > loops {
             format!(
-                "`{parameter}` holds rows, and rows are only looped over: \
-                 `for (..) in {parameter}:`"
+                "`{parameter}` holds rows, and rows are only looped over, \
+                 `for (..) in {parameter}:`, or given whole to `digest` or `digest_set`"
             )
         } else {
             continue;

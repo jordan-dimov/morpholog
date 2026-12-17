@@ -57,10 +57,13 @@ fn decimal_key(d: Decimal) -> Json {
 }
 
 /// The preimage of `digest` over these arguments: at least one, as the
-/// builtin takes, so no caller commits to nothing.
+/// builtin takes, so no caller commits to nothing, and no calendar span.
 pub fn preimage(args: &[EvalValue]) -> Result<String, String> {
     if args.is_empty() {
         return Err("digest takes at least one value".to_string());
+    }
+    if args.iter().any(has_calendar_span) {
+        return Err("digest takes no calendar span, which has no stored form".to_string());
     }
     let keys = Json::Array(
         args.iter()
@@ -75,6 +78,48 @@ pub fn preimage(args: &[EvalValue]) -> Result<String, String> {
 /// `sha256:<hex>` over the preimage.
 pub fn digest(args: &[EvalValue]) -> Result<String, String> {
     Ok(sha256_text(preimage(args)?.as_bytes()))
+}
+
+/// Whether a calendar span sits in this value at any depth. A stored
+/// value never carries one, so no record could reproduce a commitment
+/// to it.
+pub(crate) fn has_calendar_span(value: &EvalValue) -> bool {
+    match value {
+        EvalValue::CalendarSpan(_) => true,
+        EvalValue::Collection(items) => items.iter().any(has_calendar_span),
+        EvalValue::Decimal(_)
+        | EvalValue::Subject(_)
+        | EvalValue::Bool(_)
+        | EvalValue::Date(_)
+        | EvalValue::Timestamp(_)
+        | EvalValue::Duration(_)
+        | EvalValue::Quantity { .. }
+        | EvalValue::Fraction(_) => false,
+    }
+}
+
+/// The preimage of `digest_set` over these members: `["set", [...]]`,
+/// each member's value key once, ordered by the UTF-8 bytes of its text.
+/// The tag keeps a set apart from any list committed in order. A
+/// calendar span is refused at any depth, as the builtin refuses it.
+pub fn set_preimage(members: &[EvalValue]) -> Result<String, String> {
+    if members.iter().any(has_calendar_span) {
+        return Err("digest_set takes no calendar span, which has no stored form".to_string());
+    }
+    let mut keys = Vec::with_capacity(members.len());
+    for member in members {
+        let mut text = String::new();
+        jsonb_text(&value_key_v1(member)?, &mut text)?;
+        keys.push(text);
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    Ok(format!("[\"set\", [{}]]", keys.join(", ")))
+}
+
+/// `sha256:<hex>` over the set preimage.
+pub fn digest_set(members: &[EvalValue]) -> Result<String, String> {
+    Ok(sha256_text(set_preimage(members)?.as_bytes()))
 }
 
 /// `sha256:<hex>` over some bytes, as every digest the kernel prints is

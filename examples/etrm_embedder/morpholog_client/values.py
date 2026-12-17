@@ -271,9 +271,12 @@ def digest(*values: object) -> str:
     Each value is encoded as the record stores it: a ``str`` is a
     subject, a ``Decimal`` a decimal with its scale trimmed (so
     ``Decimal("100.00")`` and ``Decimal("100")`` commit alike), a ``bool``
-    a bool, a ``date`` a date, an aware ``datetime`` an instant and a
-    ``Duration`` a duration in the binary's one spelling. An
-    ``int`` or a ``float`` is refused rather than read as a decimal, and
+    a bool, a ``date`` a date, an aware ``datetime`` an instant, a
+    ``Duration`` a duration in the binary's one spelling, a ``Quantity``
+    its unit and its trimmed amount, and a ``list``
+    or ``tuple`` a list in its order, so a row is a tuple of its fields
+    in declared order. A ``dict`` is refused: it has no declared order.
+    An ``int`` or a ``float`` is refused rather than read as a decimal, and
     so is a naive datetime: a commitment the kernel could not reproduce
     is worse than none. No database, subprocess or network.
     """
@@ -283,12 +286,33 @@ def digest(*values: object) -> str:
     return "sha256:" + hashlib.sha256(preimage.encode("utf-8")).hexdigest()
 
 
-def _digest_preimage(values: tuple[object, ...]) -> str:
+def digest_set(members: list[object] | tuple[object, ...]) -> str:
+    """``sha256:<hex>`` over the distinct members of one list, whatever
+    their order: the bytes the programme's ``digest_set(...)`` hashes.
+    Members are encoded as ``digest`` encodes a value, so a row is a
+    tuple of its fields in declared order and keeps that order."""
+    if not isinstance(members, (list, tuple)):
+        raise CodecError(f"digest_set takes a list, not {type(members).__name__}")
+    preimage = _set_preimage(members)
+    return "sha256:" + hashlib.sha256(preimage.encode("utf-8")).hexdigest()
+
+
+def _set_preimage(members: list[object] | tuple[object, ...]) -> str:
+    # Each member's key text once, ordered by its UTF-8 bytes.
+    texts = {_jsonb_text(_value_key(member)) for member in members}
+    ordered = sorted(texts, key=lambda text: text.encode("utf-8"))
+    return '["set", [' + ", ".join(ordered) + "]]"
+
+
+def _jsonb_text(value: object) -> str:
     # PostgreSQL's jsonb text: ", " between items, non-ASCII as it is,
     # the short escapes and \u00xx for the other control characters,
     # which is what json.dumps writes with these settings.
-    keys = [_value_key(value) for value in values]
-    return json.dumps(keys, separators=(", ", ": "), ensure_ascii=False)
+    return json.dumps(value, separators=(", ", ": "), ensure_ascii=False)
+
+
+def _digest_preimage(values: tuple[object, ...]) -> str:
+    return _jsonb_text([_value_key(value) for value in values])
 
 
 def _value_key(value: object) -> list[object]:
@@ -306,8 +330,13 @@ def _value_key(value: object) -> list[object]:
         return ["date", value.isoformat()]
     if isinstance(value, Duration):
         return ["duration", value.to_iso()]
+    if isinstance(value, Quantity):
+        return ["quantity", value.unit, _trimmed_decimal(value.amount)]
+    if isinstance(value, (list, tuple)):
+        return ["collection", [_value_key(item) for item in value]]
     raise CodecError(
-        "digest takes a str, a Decimal, a bool, a date, an aware datetime or a Duration, "
+        "digest takes a str, a Decimal, a bool, a date, an aware datetime, a Duration, "
+        "a Quantity, or a list or tuple of them, "
         f"not {type(value).__name__}: {value!r}"
     )
 
