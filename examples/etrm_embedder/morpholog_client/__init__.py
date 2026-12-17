@@ -20,7 +20,7 @@ MORPHOLOG_VERSION = "0.0.23"
 PYTHON_FLOOR = (3, 12)
 
 from . import envelopes, models, values  # noqa: E402
-from .values import digest  # noqa: E402
+from .values import digest, digest_set  # noqa: E402
 from .adapter import (  # noqa: E402
     Morpholog,
     MorphologBatchIncomplete,
@@ -117,6 +117,7 @@ __all__ = [
     "open_session",
     "connect_service",
     "digest",
+    "digest_set",
     "envelopes",
     "models",
     "values",

@@ -110,7 +110,8 @@ fn value(v: &ValueExpr) -> &'static [Draws] {
             | Builtin::PeriodStartOf
             | Builtin::Min
             | Builtin::Max
-            | Builtin::Digest => &[Children],
+            | Builtin::Digest
+            | Builtin::DigestSet => &[Children],
             // A binary search over the calendar's day range.
             Builtin::PeriodIndex => &[Children, InternallyBounded],
             // One start per step from the period holding `from` until

@@ -505,9 +505,15 @@ pub enum Builtin {
     /// held to a commitment made before it. The encoding is the stored
     /// value key (`value_key_v1`), so two spellings of one value digest
     /// alike; its bytes are the contract, pinned in [`crate::digest`].
-    /// Takes any kind a claim can carry, at least one argument. Reads
-    /// no state.
+    /// Takes any kind a claim can carry, a list of values or rows in
+    /// order included, at least one argument. Reads no state.
     Digest,
+    /// `digest_set(rows)`: sha256 over the distinct members of one list,
+    /// whatever their order, as the Subject `sha256:<hex>`: an identity
+    /// for content that is a set, such as a delivery's windows. Only the
+    /// outer list is a set; a row keeps its fields in order. The bytes
+    /// are pinned in [`crate::digest`].
+    DigestSet,
 }
 
 /// How many arguments a builtin takes.
@@ -548,13 +554,14 @@ impl Builtin {
             Builtin::Min => "min",
             Builtin::Max => "max",
             Builtin::Digest => "digest",
+            Builtin::DigestSet => "digest_set",
         }
     }
 
     /// How many arguments it takes.
     pub fn arity(self) -> Arity {
         match self {
-            Builtin::Abs => Arity::Exact(1),
+            Builtin::Abs | Builtin::DigestSet => Arity::Exact(1),
             Builtin::Round | Builtin::Min | Builtin::Max => Arity::Exact(2),
             Builtin::PeriodIndex | Builtin::PeriodStartOf | Builtin::Periods => Arity::Exact(3),
             Builtin::Digest => Arity::AtLeast(1),

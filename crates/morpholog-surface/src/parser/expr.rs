@@ -868,8 +868,14 @@ enum ForallSource {
 /// bodies. [`expression_parser`] builds the same grammar inside itself.
 /// The builtins the value grammar matches by name rather than by keyword. A definition call
 /// never takes one of these names, and validation refuses a definition so named.
-const BARE_WORD_BUILTINS: [&str; 5] =
-    ["if", "period_index", "period_start_of", "periods", "digest"];
+const BARE_WORD_BUILTINS: [&str; 6] = [
+    "if",
+    "period_index",
+    "period_start_of",
+    "periods",
+    "digest",
+    "digest_set",
+];
 
 pub(super) fn value_expr_parser<'a, I>(
     table: &'a FieldTable,
@@ -1116,6 +1122,7 @@ where
             Token::Ident(s) if s == "period_start_of" => Builtin::PeriodStartOf,
             Token::Ident(s) if s == "periods" => Builtin::Periods,
             Token::Ident(s) if s == "digest" => Builtin::Digest,
+            Token::Ident(s) if s == "digest_set" => Builtin::DigestSet,
         }
         .then(
             value

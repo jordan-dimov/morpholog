@@ -77,6 +77,26 @@ pub fn digest(args: &[EvalValue]) -> Result<String, String> {
     Ok(sha256_text(preimage(args)?.as_bytes()))
 }
 
+/// The preimage of `digest_set` over these members: `["set", [...]]`,
+/// each member's value key once, ordered by the UTF-8 bytes of its text.
+/// The tag keeps a set apart from any list committed in order.
+pub fn set_preimage(members: &[EvalValue]) -> Result<String, String> {
+    let mut keys = Vec::with_capacity(members.len());
+    for member in members {
+        let mut text = String::new();
+        jsonb_text(&value_key_v1(member)?, &mut text)?;
+        keys.push(text);
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    Ok(format!("[\"set\", [{}]]", keys.join(", ")))
+}
+
+/// `sha256:<hex>` over the set preimage.
+pub fn digest_set(members: &[EvalValue]) -> Result<String, String> {
+    Ok(sha256_text(set_preimage(members)?.as_bytes()))
+}
+
 /// `sha256:<hex>` over some bytes, as every digest the kernel prints is
 /// written.
 pub(crate) fn sha256_text(bytes: &[u8]) -> String {

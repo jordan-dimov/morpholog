@@ -1861,3 +1861,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #257. `inspect claims --where` compared every row of the predicate, though `provision indexes` had already put an index on many of the fields an application asks by.
 
 **Landed:** the filter asks each field by its stored value and by the key the indexes hold. PostgreSQL finds the rows through the index where there is one, and otherwise makes the plain comparison first, so a field with no index costs no more than before. Counting each row's fields still reads the whole predicate. It is kept, because a row of an older shape is an error and never a gap in the answer. Five rows among 250,000 went from 190 milliseconds to 35.
+
+### A delivery named by its windows
+
+**Forced by:** Glasshouse (#1027). A delivery is a set of time windows, and its id must be one content address, so the same delivery sent twice, its windows in another order, is the same delivery. A digest took only single values, so the id was computed outside the record and could not be checked.
+
+**Landed:** `digest` takes a list, hashed in order as its stored key, so rows given whole are committed as sent; `digest_set(list)` hashes the distinct items of one list whatever their order, under its own `"set"` tag, and returns an ordinary subject, so `digest(#delivery_v1, org, market, digest_set(windows))` is a digest of a digest and needs no new kind of value. A row and a nested list keep their order. No existing byte moved: the golden's earlier cases are unchanged and PostgreSQL's own `value_key_v1`, `DISTINCT` and `jsonb` printing reproduce every new one. A rows parameter may now be given whole to either digest, and nowhere else new.

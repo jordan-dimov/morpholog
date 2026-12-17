@@ -387,6 +387,20 @@ transformation reveal(lot, amount, salt):
     admit Bid(lot, actor, amount, salt)
 ";
 
+/// Rows given whole to `digest_set`, nested in `digest`, beside a loop
+/// over the same rows: every walker must accept the rows as an argument
+/// and read the call as a subject.
+const DIGEST_SET_OVER_ROWS: &str = "\
+program digest_set_over_rows
+predicate Delivery(org: Subject, delivery: Subject)
+predicate Window(delivery: Subject, starts: Timestamp, ends: Timestamp)
+transformation declare(org, delivery, windows: Collection(starts: Timestamp, ends: Timestamp)):
+    require content: delivery = digest(#delivery_v1, org, digest_set(windows))
+    admit Delivery(org, delivery)
+    for (s, e) in windows:
+        admit Window(delivery, s, e)
+";
+
 const UNSUPPLIED_THROUGH_DEFINED: &str = "\
 program unsupplied_through_defined
 predicate Ghost(g: Subject)
@@ -630,6 +644,7 @@ fn corpus() -> Vec<(&'static str, &'static str)> {
         ("grid_in_a_rule", GRID_IN_A_RULE),
         ("grid_with_nested_figures", GRID_WITH_NESTED_FIGURES),
         ("digest_in_rule_and_gate", DIGEST_IN_RULE_AND_GATE),
+        ("digest_set_over_rows", DIGEST_SET_OVER_ROWS),
         ("unsupplied_through_defined", UNSUPPLIED_THROUGH_DEFINED),
         ("let_sugared_define", LET_SUGARED_DEFINE),
         ("round_in_let_sugared_body", ROUND_IN_LET_SUGARED_BODY),

@@ -9,12 +9,18 @@ from decimal import Decimal
 
 from _support import TEMPLATES_DIR
 from python_client import values
-from python_client.values import CodecError, digest
+from python_client.values import CodecError, digest, digest_set
 
 GOLDEN = TEMPLATES_DIR.parents[1] / "morpholog-core" / "tests" / "golden" / "digest_v1.json"
 # The tags the helper takes bare values for; the rest have no bare form
 # in this client and are refused.
-BARE = {"subject", "decimal", "bool", "date", "timestamp", "duration"}
+BARE = {"subject", "decimal", "bool", "date", "timestamp", "duration", "collection"}
+
+
+def _bare(arg: dict) -> bool:
+    if arg["type"] == "collection":
+        return all(_bare(item) for item in arg["value"])
+    return arg["type"] in BARE
 
 
 class AgainstTheKernelsGolden(unittest.TestCase):
@@ -25,7 +31,7 @@ class AgainstTheKernelsGolden(unittest.TestCase):
         cases = json.loads(GOLDEN.read_text())
         covered = 0
         for case in cases:
-            if any(arg["type"] not in BARE for arg in case["args"]):
+            if case.get("builtin") == "digest_set" or not all(map(_bare, case["args"])):
                 continue
             try:
                 bare = [values.decode_tagged(arg) for arg in case["args"]]
@@ -37,7 +43,17 @@ class AgainstTheKernelsGolden(unittest.TestCase):
                 self.assertEqual(values._digest_preimage(tuple(bare)), case["preimage"])
                 self.assertEqual(digest(*bare), case["digest"])
             covered += 1
-        self.assertGreaterEqual(covered, 15)
+        self.assertGreaterEqual(covered, 20)
+
+    def test_every_set_case_digests_to_the_kernels_bytes(self):
+        cases = [c for c in json.loads(GOLDEN.read_text()) if c.get("builtin") == "digest_set"]
+        for case in cases:
+            members = values.decode_tagged(case["args"][0])
+            for given in (members, tuple(members), list(reversed(members))):
+                with self.subTest(case["name"]):
+                    self.assertEqual(values._set_preimage(given), case["preimage"])
+                    self.assertEqual(digest_set(given), case["digest"])
+        self.assertGreaterEqual(len(cases), 14)
 
 
 class WhatTheHelperRefuses(unittest.TestCase):
@@ -96,6 +112,17 @@ class WhatTheHelperEquates(unittest.TestCase):
         utc = datetime(2026, 6, 1, 12, tzinfo=timezone.utc)
         plus_one = datetime(2026, 6, 1, 13, tzinfo=timezone(timedelta(hours=1)))
         self.assertEqual(digest(utc), digest(plus_one))
+
+    def test_a_set_is_its_distinct_members_and_a_row_keeps_its_order(self):
+        a, b = ("w1", Decimal("1")), ("w2", Decimal("2"))
+        self.assertEqual(digest_set([a, b]), digest_set([b, a, b]))
+        self.assertNotEqual(digest_set([("w1", Decimal("1"))]), digest_set([(Decimal("1"), "w1")]))
+        self.assertNotEqual(digest([a, b]), digest([b, a]))
+        self.assertNotEqual(digest_set([a, b]), digest([a, b]))
+        with self.assertRaises(CodecError):
+            digest_set([{"starts": "x"}])
+        with self.assertRaises(CodecError):
+            digest_set("ab")
 
     def test_kinds_and_order_tell_values_apart(self):
         self.assertNotEqual(digest(True), digest("true"))
