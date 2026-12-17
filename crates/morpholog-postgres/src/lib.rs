@@ -195,7 +195,7 @@ pub use signing::{
     tree_head_signing_bytes, tree_head_witness_bytes, verify_tree_head,
 };
 pub use snapshots::{SnapshotRefresh, refresh_state_snapshots};
-pub use transact::{AtomicAct, PgAtomicOutcome, propose_all_against_pg};
+pub use transact::{AtomicAct, PgAtomicOutcome, explain_acts_against_pg, propose_all_against_pg};
 pub use verify::{
     VerifyOutcome, VerifyPass, VerifyProgress, VerifyReport, ViewsVerification, coverage_replay,
     verify_replay, verify_views,

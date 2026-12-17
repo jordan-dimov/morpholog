@@ -1152,6 +1152,25 @@ class Explanation:
 
 
 @dataclass(frozen=True)
+class ExplainedActs:
+    """Several acts explained as one decision: one explanation per act,
+    in order, ending at the first that is not admissible."""
+
+    acts: list[Explanation]
+
+    @property
+    def admissible(self) -> bool:
+        return all(act.admissible for act in self.acts)
+
+    @classmethod
+    def from_json(cls, payload: object) -> ExplainedActs:
+        data = _strict("explained_acts", payload, {"acts"}, optional={"row"})
+        # Through the session, the request row rides beside the acts.
+        data.optional_integer("row", minimum=1)
+        return cls(acts=data.array("acts", Explanation.from_json, non_empty=True))
+
+
+@dataclass(frozen=True)
 class SessionReady:
     """The first and only unprompted line a ``morpholog session``
     emits. ``model_hash`` is the canonical rules-identity hash the

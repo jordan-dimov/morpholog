@@ -727,6 +727,19 @@ class Explanations(unittest.TestCase):
         error = envelopes.Explanation.from_json(golden("explanation_error.json"))
         self.assertIsInstance(error.rejection, envelopes.ErrorRejection)
 
+    def test_acts_explained_as_one_decision_end_at_the_refusal(self):
+        explained = envelopes.ExplainedActs.from_json(golden("explained_acts.json"))
+        self.assertEqual(len(explained.acts), 2)
+        self.assertTrue(explained.acts[0].admissible)
+        self.assertIsInstance(explained.acts[1].rejection, envelopes.InvariantRejection)
+        self.assertFalse(explained.admissible)
+        times = {act.transition.decided_at for act in explained.acts}
+        self.assertEqual(len(times), 1)
+        session = envelopes.ExplainedActs.from_json(golden("explained_acts_session.json"))
+        self.assertEqual(session, explained)
+        with self.assertRaises(envelopes.EnvelopeError):
+            envelopes.ExplainedActs.from_json({"acts": []})
+
     def test_a_named_gate_names_the_parameters_it_reads(self):
         named = golden("explanation_gate_named.json")
         gate = envelopes.Explanation.from_json(named).rejection

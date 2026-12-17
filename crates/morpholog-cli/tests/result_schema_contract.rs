@@ -897,6 +897,27 @@ fn explanations_serialize_as_pinned() {
         &to_value(&no_witness),
     );
     assert_golden("explanation_error.json", &to_value(&error));
+    // Several acts as one decision: the first admitted, the second
+    // refused against the state the first would leave, both at one time.
+    let at: jiff::Timestamp = "2026-11-15T09:30:00.123456Z".parse().unwrap();
+    let acts: Vec<Transition> = ["flag_account", "open_account"]
+        .into_iter()
+        .map(|name| Transition {
+            decided_at: Some(at),
+            ..transition(name)
+        })
+        .collect();
+    let explained = morpholog_core::PreparedProgram::new(p)
+        .unwrap()
+        .explain_acts(
+            &acts,
+            &State::from_claims(vec![]),
+            &mut morpholog_postgres::runtime_subjects(),
+        );
+    let mut explained = serde_json::json!({ "acts": explained });
+    assert_golden("explained_acts.json", &explained);
+    explained["row"] = serde_json::json!(4);
+    assert_golden("explained_acts_session.json", &explained);
 }
 
 /// The rejection log's row shape, with and without a witness. Embedders
@@ -3903,6 +3924,8 @@ fn every_golden_validates_against_its_defs_entry() {
         ("session_ready.json", "session_ready"),
         ("session_error_receipt.json", "session_error_receipt"),
         ("explanation_admissible.json", "explanation"),
+        ("explained_acts.json", "explained_acts"),
+        ("explained_acts_session.json", "explained_acts"),
         ("explanation_session.json", "explanation"),
         ("explanation_gate.json", "explanation"),
         ("explanation_gate_named.json", "explanation"),

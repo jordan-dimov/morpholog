@@ -177,6 +177,11 @@ enum Command {
     /// both admissible and refused); only operational failures exit
     /// non-zero. It does not check that this login may assert the
     /// actor, as `propose` does.
+    ///
+    /// With `--acts`, explains a `transact` batch as one decision: each
+    /// act against the state the acts before it would leave, all at one
+    /// decision time, ending at the first refusal. It is the kernel's
+    /// verdict over the sequence, not a promise that `transact` commits.
     Explain(ExplainArgs),
 
     /// Look inside a running system: state, history, refusals, rules.
@@ -1910,7 +1915,8 @@ pub(crate) struct ExplainArgs {
     pub(crate) file: PathBuf,
 
     /// Transformation name within the parsed programme.
-    pub(crate) transformation: String,
+    #[arg(required_unless_present = "acts", conflicts_with = "acts")]
+    pub(crate) transformation: Option<String>,
 
     /// JSON array of arguments matching the transformation's parameter
     /// list, in the tagged-EvalValue codec - e.g.
@@ -1918,21 +1924,30 @@ pub(crate) struct ExplainArgs {
     /// See `propose --args` for the full codec description.
     #[arg(
         long,
-        conflicts_with = "args_named",
-        required_unless_present = "args_named"
+        conflicts_with_all = ["args_named", "acts"],
+        required_unless_present_any = ["args_named", "acts"]
     )]
     pub(crate) args: Option<String>,
 
     /// JSON object keyed by parameter name with bare values matching
     /// the JSON Schema emitted by `morpholog schema`. The embedder-
     /// facing codec; same strict semantics as `propose --args-named`.
-    #[arg(long, conflicts_with = "args", required_unless_present = "args")]
+    #[arg(
+        long,
+        conflicts_with_all = ["args", "acts"],
+        required_unless_present_any = ["args", "acts"]
+    )]
     pub(crate) args_named: Option<String>,
 
     /// Subject identifying the actor under whose authority the explained
     /// transition is proposed. Wrapped as an `EvalValue::Subject`.
-    #[arg(long)]
-    pub(crate) actor: String,
+    #[arg(long, required_unless_present = "acts", conflicts_with = "acts")]
+    pub(crate) actor: Option<String>,
+
+    /// Path to NDJSON acts (`-` for stdin), in the shape `transact
+    /// --acts` reads, explained as one decision.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) acts: Option<PathBuf>,
 
     #[command(flatten)]
     pub(crate) db: DatabaseArgs,

@@ -1,0 +1,42 @@
+{
+  "acts": [
+    {
+      "transition": {
+        "actor": "alex",
+        "args": [
+          "acct_1"
+        ],
+        "decided_at": "2026-11-15T09:30:00.123456Z",
+        "transformation": "flag_account"
+      },
+      "verdict": "admissible"
+    },
+    {
+      "transition": {
+        "actor": "alex",
+        "args": [
+          "acct_1"
+        ],
+        "decided_at": "2026-11-15T09:30:00.123456Z",
+        "transformation": "open_account"
+      },
+      "verdict": {
+        "rejected": {
+          "kind": "invariant",
+          "name": "no_flagged_accounts",
+          "rule": "Account(a) implies (not Flag(a))",
+          "witness": [
+            {
+              "value": {
+                "type": "subject",
+                "value": "acct_1"
+              },
+              "var": "a"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "row": 4
+}

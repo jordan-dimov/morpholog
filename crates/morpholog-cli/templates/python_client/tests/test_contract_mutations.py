@@ -98,6 +98,8 @@ CASES = {
         E.SessionErrorReceipt.from_json,
     ),
     "explanation_admissible.json": ("explanation", E.Explanation.from_json),
+    "explained_acts.json": ("explained_acts", E.ExplainedActs.from_json),
+    "explained_acts_session.json": ("explained_acts", E.ExplainedActs.from_json),
     "explanation_session.json": ("explanation", E.Explanation.from_json),
     "explanation_gate.json": ("explanation", E.Explanation.from_json),
     "explanation_gate_named.json": ("explanation", E.Explanation.from_json),

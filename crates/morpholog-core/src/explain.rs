@@ -166,6 +166,40 @@ pub(crate) fn explain(
     pre_state: &State,
     subjects: &mut dyn SubjectSource,
 ) -> Explanation {
+    explain_step(vocabulary, program, transition, pre_state, subjects).0
+}
+
+/// Explanations of acts in order, each against the state the acts before
+/// it left: the kernel's verdict over the sequence. Ends with the first
+/// act that is not admissible.
+pub(crate) fn explain_acts(
+    vocabulary: Vocabulary<'_>,
+    program: &Program,
+    transitions: &[Transition],
+    pre_state: &State,
+    subjects: &mut dyn SubjectSource,
+) -> Vec<Explanation> {
+    let mut explanations = Vec::with_capacity(transitions.len());
+    let mut state = std::borrow::Cow::Borrowed(pre_state);
+    for transition in transitions {
+        let (explanation, after) = explain_step(vocabulary, program, transition, &state, subjects);
+        explanations.push(explanation);
+        match after {
+            Some(after) => state = std::borrow::Cow::Owned(after),
+            None => break,
+        }
+    }
+    explanations
+}
+
+/// One explanation, and the candidate state when the act is admissible.
+fn explain_step(
+    vocabulary: Vocabulary<'_>,
+    program: &Program,
+    transition: &Transition,
+    pre_state: &State,
+    subjects: &mut dyn SubjectSource,
+) -> (Explanation, Option<State>) {
     let transition_ref = TransitionRef {
         transformation: transition.transformation_name.to_string(),
         args: transition.args.iter().map(render_eval_value).collect(),
@@ -175,7 +209,7 @@ pub(crate) fn explain(
 
     let Some(transformation) = program.transformation(transition.transformation_name.as_str())
     else {
-        return Explanation {
+        let explanation = Explanation {
             transition: transition_ref,
             verdict: Verdict::Rejected(Rejection::Error(ErrorRejection {
                 message: format!(
@@ -184,6 +218,7 @@ pub(crate) fn explain(
                 ),
             })),
         };
+        return (explanation, None);
     };
 
     let traced = propose_with_trace(
@@ -195,6 +230,7 @@ pub(crate) fn explain(
         &program.definitions,
         subjects,
     );
+    let mut after = None;
     let verdict = match traced {
         TracedProposal::Errored { error, .. } => {
             Verdict::Rejected(Rejection::Error(ErrorRejection {
@@ -202,9 +238,14 @@ pub(crate) fn explain(
             }))
         }
         TracedProposal::Completed {
-            outcome: Outcome::Accepted { .. },
+            outcome: Outcome::Accepted {
+                candidate_state, ..
+            },
             ..
-        } => Verdict::Admissible,
+        } => {
+            after = Some(candidate_state);
+            Verdict::Admissible
+        }
         TracedProposal::Completed {
             outcome: Outcome::Rejected { reason },
             trace,
@@ -222,10 +263,11 @@ pub(crate) fn explain(
         }
     };
 
-    Explanation {
+    let explanation = Explanation {
         transition: transition_ref,
         verdict,
-    }
+    };
+    (explanation, after)
 }
 
 impl Explanation {

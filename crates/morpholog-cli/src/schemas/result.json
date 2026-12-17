@@ -624,6 +624,20 @@
         }
       ]
     },
+    "explained_acts": {
+      "description": "explain --acts and the session's explain_acts: one explanation per act, in order, ending at the first that is not admissible.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["acts"],
+      "properties": {
+        "row": { "type": "integer", "minimum": 1 },
+        "acts": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/explanation" }
+        }
+      }
+    },
     "explanation": {
       "type": "object",
       "additionalProperties": false,
