@@ -456,3 +456,46 @@ transformation ask(first, second):
         assert_eq!(said(&sets[0].1), raised, "{first} first");
     }
 }
+
+/// One case breaks the rule and another raises, in both orders. The kernel
+/// evaluates every touched case before it decides, so the error wins
+/// wherever it lies, and both routes say so to the word (#1001).
+#[tokio::test]
+async fn an_error_wins_over_a_refusal_in_either_case() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(
+        "program mixed
+predicate Asked(k: Subject)
+predicate Row(k: Subject, b: Decimal)
+invariant positive:
+    Asked(k) and Row(k, b) implies b > 0
+transformation ask(first, second):
+    admit Asked(first)
+    admit Asked(second)
+",
+    )
+    .expect("parses");
+    let compiled = compile_invariants(&program.validated().expect("validates")).expect("compiles");
+    let prepared = PreparedProgram::new(program).expect("valid");
+    crate::testing::reset_database(&pool)
+        .await
+        .expect("truncate");
+    for (k, b) in [
+        ("broken", tagged("decimal", "-1")),
+        ("raising", tagged("subject", "x")),
+    ] {
+        insert(&pool, "Row", &json!([tagged("subject", k), b])).await;
+    }
+    for (first, second) in [("broken", "raising"), ("raising", "broken")] {
+        let args = [first, second]
+            .map(|k| serde_json::from_value(tagged("subject", k)).expect("a subject"))
+            .to_vec();
+        let Judged { kernel, sets } = judge(&pool, &prepared, &[&compiled], "ask", args)
+            .await
+            .expect("judged")
+            .expect("the body admits");
+        let raised = format!("raises {:?}", kernel.expect_err("the error wins"));
+        assert_eq!(said(&sets[0].1), raised, "{first} first: the cases");
+        assert_eq!(said(&sets[0].0), raised, "{first} first: the whole state");
+    }
+}
