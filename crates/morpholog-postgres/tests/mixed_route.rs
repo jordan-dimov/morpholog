@@ -218,55 +218,90 @@ async fn a_run_of_one_evaluator_checks_every_invariant_in_it() {
     }
 }
 
-/// A sum in the consequent of an implication whose antecedent binds no
-/// row is outside the compiled fragment: the SQL it would render reads
-/// a sum the scope never joins. The kernel decides it, as the
-/// interpreter does, under the limit and over it.
+/// Shapes the compiled checks refuse, each decided by the kernel as the
+/// interpreter decides it. A sum in the consequent of an implication
+/// whose antecedent binds no row would render SQL reading a sum its scope
+/// never joins; a sum whose body can raise, inside a computed value,
+/// would lose the body's error.
 #[tokio::test]
-async fn a_sum_under_a_row_less_antecedent_is_decided_by_the_kernel() {
+async fn shapes_the_compiled_checks_refuse_are_decided_by_the_kernel() {
     let pool = test_pool().await;
-    let program = morpholog_surface::parse_program(
-        "program flagged_books\n\
-         predicate Flag(x: Subject)\n\
-         predicate Line(x: Subject, v: Decimal)\n\
-         invariant lines_are_positive: forall l in Line(x, v): v > 0\n\
-         invariant flagged_books_stay_small: (exists x: Flag(x)) implies sum(v | Line(_, v)) <= 5\n\
-         transformation line(x, v):\n\
-         \x20   admit Line(x, v)\n",
-    )
-    .unwrap_or_else(|e| panic!("{e:?}"));
-    let seeded = vec![
-        ClaimInstance {
-            predicate: "Flag".into(),
-            args: vec![subj("f")],
+    let cases = [
+        Refused {
+            source: "program flagged_books\n\
+             predicate Flag(x: Subject)\n\
+             predicate Line(x: Subject, v: Decimal)\n\
+             invariant lines_are_positive: forall l in Line(x, v): v > 0\n\
+             invariant flagged_books_stay_small: (exists x: Flag(x)) implies sum(v | Line(_, v)) <= 5\n\
+             transformation line(x, v):\n\
+             \x20   admit Line(x, v)\n",
+            seeded: vec![
+                claim("Flag", vec![subj("f")]),
+                claim("Line", vec![subj("a"), dec("3")]),
+            ],
+            acts: vec![
+                (vec![subj("b"), dec("2")], "committed"),
+                (
+                    vec![subj("b"), dec("3")],
+                    "rule Some(\"flagged_books_stay_small\")",
+                ),
+            ],
         },
-        ClaimInstance {
-            predicate: "Line".into(),
-            args: vec![subj("a"), dec("3")],
+        Refused {
+            source: "program divided_lines\n\
+             predicate Cap(c: Decimal)\n\
+             predicate Line(x: Subject, v: Decimal, d: Decimal)\n\
+             invariant lines_are_positive: forall l in Line(x, v, d): v > 0\n\
+             invariant capped: Cap(c) implies 1 + sum(v | Line(_, v, d) and 10 / d >= 0) <= c\n\
+             transformation line(x, v, d):\n\
+             \x20   admit Line(x, v, d)\n",
+            seeded: vec![claim("Cap", vec![dec("100")])],
+            acts: vec![
+                (vec![subj("b"), dec("1"), dec("2")], "committed"),
+                (vec![subj("b"), dec("1"), dec("0")], "kernel error"),
+            ],
         },
     ];
-    let real = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
-    let spec = PgProgram::interpreted(PreparedProgram::new(program).unwrap());
-    for (amount, refused) in [("2", false), ("3", true)] {
-        let transition = Transition {
-            transformation_name: "line".into(),
-            args: vec![subj("b"), dec(amount)],
-            actor: test_actor(),
-            decided_at: None,
-        };
-        let expected = observe(&pool, &spec, &seeded, &transition).await;
-        let observed = observe(&pool, &real, &seeded, &transition).await;
-        assert_eq!(observed, expected, "line of {amount}");
-        match &observed {
-            RouteObservation::Decided(o) => assert_eq!(
-                o.outcome
-                    .contains("rule Some(\"flagged_books_stay_small\")"),
-                refused,
-                "line of {amount}: {}",
-                o.outcome
-            ),
-            other => panic!("line of {amount}: {other:?}"),
+    for Refused {
+        source,
+        seeded,
+        acts,
+    } in cases
+    {
+        let program = morpholog_surface::parse_program(source).unwrap_or_else(|e| panic!("{e:?}"));
+        let real = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+        let spec = PgProgram::interpreted(PreparedProgram::new(program.clone()).unwrap());
+        for (args, expect) in acts {
+            let transition = Transition {
+                transformation_name: "line".into(),
+                args,
+                actor: test_actor(),
+                decided_at: None,
+            };
+            let expected = observe(&pool, &spec, &seeded, &transition).await;
+            let observed = observe(&pool, &real, &seeded, &transition).await;
+            let at = format!("{} {:?}", program.name, transition.args);
+            assert_eq!(observed, expected, "{at}");
+            match (&observed, expect) {
+                (RouteObservation::Kernel(_), "kernel error") => {}
+                (RouteObservation::Decided(o), _) if o.outcome.contains(expect) => {}
+                other => panic!("{at}: expected {expect}, got {other:?}"),
+            }
         }
+    }
+}
+
+struct Refused {
+    source: &'static str,
+    seeded: Vec<ClaimInstance>,
+    /// Each act's arguments, and what the interpreter makes of it.
+    acts: Vec<(Vec<EvalValue>, &'static str)>,
+}
+
+fn claim(predicate: &str, args: Vec<EvalValue>) -> ClaimInstance {
+    ClaimInstance {
+        predicate: predicate.into(),
+        args,
     }
 }
 
