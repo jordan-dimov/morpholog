@@ -106,7 +106,7 @@ Morpholog generates SQL views, history views and a typed Python client from the 
 
 ## See it in real applications
 
-Each example runs end to end against PostgreSQL; nothing is mocked.
+Each example's rules are tested against PostgreSQL; nothing is mocked.
 
 | Example | What Morpholog takes care of |
 |---|---|
