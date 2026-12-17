@@ -502,7 +502,7 @@ fn make_signature(signer: &CheckpointSigner, head: &signing::TreeHead<'_>) -> Tr
 
 /// Record a checkpoint over the watermark-stable prefix of the audit log.
 ///
-/// The root is computed under `SERIALIZABLE READ ONLY DEFERRABLE` (no SSI
+/// The root is computed under `REPEATABLE READ READ ONLY` (no SSI
 /// footprint). The append takes an advisory lock and re-reads the chain
 /// head, so concurrent runs cannot fork it. If the prefix has not grown,
 /// no new tree is recorded, but a signer's signature is still added to
@@ -524,7 +524,11 @@ pub async fn create_checkpoint(
     // in-flight writer still insert inside the prefix.
     let horizon = crate::audit::audit_resume_watermark(pool).await?;
 
-    let mut read_tx = begin_isolated_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
+    // Every row below the horizon committed before this snapshot, so a
+    // serializable snapshot would see the same rows. A deferrable one would
+    // also wait for every serializable writer on the cluster, in any
+    // database, to finish.
+    let mut read_tx = begin_isolated_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
     let (leaves, last) = collect_leaves(&mut read_tx, horizon).await?;
     let tree_size = leaves.len() as i64;
     if let Some(id) = covering {

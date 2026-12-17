@@ -160,3 +160,33 @@ async fn a_head_that_does_not_cover_the_transition_is_refused_with_nothing_new_t
     );
     assert_eq!(tree_size, head + 2);
 }
+
+// Attacker capability: none. A serializable writer that touches no audit
+// row, here holding a lock on nothing the checkpoint reads, stays open
+// across the run. The checkpoint must not wait for it: under a
+// deferrable snapshot it waited for every serializable writer on the
+// cluster, in any database, and a busy cluster could hold it back
+// indefinitely.
+#[tokio::test]
+async fn an_unrelated_serializable_writer_does_not_hold_the_checkpoint_back() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let id = commit_row(&pool).await;
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TEMP TABLE unrelated (x int); INSERT INTO unrelated VALUES (1)")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let run = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        create_checkpoint(&pool, None, Some(id)),
+    )
+    .await
+    .expect("the checkpoint waited for a writer it does not read");
+    assert_eq!(created(run.unwrap()), 1);
+    writer.rollback().await.unwrap();
+}
