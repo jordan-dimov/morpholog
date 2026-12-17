@@ -225,6 +225,7 @@ async fn list_derived_at_recovers_historical_trial_balance() {
         &morpholog_test_support::validated(&double_entry_ledger::program()),
         trial_balance.predicate.as_str(),
         tid1,
+        &[],
     )
     .await
     .unwrap()
@@ -238,6 +239,7 @@ async fn list_derived_at_recovers_historical_trial_balance() {
         &morpholog_test_support::validated(&double_entry_ledger::program()),
         trial_balance.predicate.as_str(),
         tid2,
+        &[],
     )
     .await
     .unwrap()
@@ -259,6 +261,7 @@ async fn list_derived_at_at_latest_equals_list_derived() {
         &morpholog_test_support::validated(&double_entry_ledger::program()),
         trial_balance.predicate.as_str(),
         tid3,
+        &[],
     )
     .await
     .unwrap()
@@ -267,6 +270,7 @@ async fn list_derived_at_at_latest_equals_list_derived() {
         &pool,
         &morpholog_test_support::validated(&double_entry_ledger::program()),
         trial_balance.predicate.as_str(),
+        &[],
     )
     .await
     .unwrap()
@@ -292,6 +296,7 @@ async fn list_derived_at_ignores_unrelated_predicates_under_noise() {
         &morpholog_test_support::validated(&double_entry_ledger::program()),
         trial_balance.predicate.as_str(),
         tid3,
+        &[],
     )
     .await
     .unwrap()
@@ -320,6 +325,7 @@ async fn list_derived_at_ignores_unrelated_predicates_under_noise() {
         &morpholog_test_support::validated(&double_entry_ledger::program()),
         trial_balance.predicate.as_str(),
         new_tid,
+        &[],
     )
     .await
     .unwrap()
@@ -358,6 +364,7 @@ async fn list_derived_at_returns_correct_output_under_mixed_predicate_history() 
         &morpholog_test_support::validated(&double_entry_ledger::program()),
         trial_balance.predicate.as_str(),
         tid3,
+        &[],
     )
     .await
     .unwrap()
@@ -480,6 +487,7 @@ async fn list_derived_at_checks_the_id_before_the_name() {
         &morpholog_test_support::validated(&ledger),
         "NothingDerivesThis",
         Uuid::now_v7(),
+        &[],
     )
     .await
     .expect_err("an unknown id is an error whatever the name");
@@ -490,6 +498,7 @@ async fn list_derived_at_checks_the_id_before_the_name() {
         &morpholog_test_support::validated(&ledger),
         "NothingDerivesThis",
         tid1,
+        &[],
     )
     .await
     .expect("a known id with an unknown name is not an error");
@@ -574,6 +583,7 @@ async fn identical_lines_stay_two_lines_through_replay() {
         &morpholog_test_support::validated(&double_entry_ledger::program()),
         double_entry_ledger::trial_balance_row().predicate.as_str(),
         split,
+        &[],
     )
     .await
     .unwrap()

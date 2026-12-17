@@ -2248,6 +2248,101 @@ derived Weighted(order):
     }
 }
 
+/// Two refusals say what to write instead (#1010). The form each names
+/// renders live, and gives the figures the kernel gives the refused one.
+/// An order open twice over counts once, and a line whose receipts are in
+/// full is left out.
+#[tokio::test]
+async fn the_form_a_refusal_names_gives_the_refused_figures() {
+    let pool = test_pool().await;
+    let programme = |short: &str, open: &str| {
+        morpholog_surface::parse_program(&format!(
+            "program respelled
+predicate Part(part: Subject)
+predicate Line(line: Subject, part: Subject, quantity: Decimal)
+predicate Receipt(id: Subject, line: Subject, quantity: Decimal)
+predicate Order(order: Subject)
+predicate Status(order: Subject, status: Subject, note: Subject)
+predicate Short(part: Subject, quantity: Decimal)
+predicate Open(order: Subject, open: Decimal)
+define received(line) = (sum(r | Receipt(_, line, r)))
+define short(part, line, q): Line(line, part, q) and received(line) < q
+define is_open(order): Status(order, #open, _)
+derived Short(part):
+    over Part(part)
+    value quantity = {short}
+derived Open(order):
+    over Order(order)
+    value open = {open}
+"
+        ))
+        .unwrap()
+    };
+    let refused = programme("sum(q | short(part, line, q))", "sum(1 | is_open(order))");
+    let refused = refused.validated().unwrap();
+    let Err(reasons) = render_views(
+        &refused,
+        SCHEMA,
+        &format!("sha256:{}", "0".repeat(64)),
+        DerivedSource::Live,
+        &Default::default(),
+        false,
+    ) else {
+        panic!("both figures are outside the fragment");
+    };
+    let reasons: Vec<String> = reasons.iter().map(ToString::to_string).collect();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    assert!(
+        reasons[0].contains("write the claim that supplies them first and the call after it"),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons[1].contains("write `if(<condition>, <value>, 0)`"),
+        "{reasons:?}"
+    );
+
+    let named = programme(
+        "sum(q | Line(line, part, q) and short(part, line, q))",
+        "if(is_open(order), 1, 0)",
+    );
+    let named = named.validated().unwrap();
+    let state = State::from_claims(vec![
+        claim_instance("Part", &[subj("p")]),
+        claim_instance("Line", &[subj("l1"), subj("p"), dec(5)]),
+        claim_instance("Line", &[subj("l2"), subj("p"), dec(5)]),
+        claim_instance("Line", &[subj("l3"), subj("p"), dec(7)]),
+        claim_instance("Receipt", &[subj("r1"), subj("l1"), dec(2)]),
+        claim_instance("Receipt", &[subj("r2"), subj("l3"), dec(7)]),
+        claim_instance("Order", &[subj("a")]),
+        claim_instance("Order", &[subj("b")]),
+        claim_instance("Status", &[subj("a"), subj("open"), subj("first")]),
+        claim_instance("Status", &[subj("a"), subj("open"), subj("second")]),
+        claim_instance("Status", &[subj("a"), subj("held"), subj("third")]),
+        claim_instance("Status", &[subj("b"), subj("held"), subj("first")]),
+    ]);
+    assert_eq!(agree(&pool, &named, &state, "respelled").await, 2);
+    for (predicate, figures) in [
+        ("Short", vec![vec!["p", "10"]]),
+        ("Open", vec![vec!["a", "1"], vec!["b", "0"]]),
+    ] {
+        let mut rows = kernel_rows(
+            &refused
+                .enumerate_derived(predicate, &state)
+                .unwrap()
+                .unwrap(),
+        );
+        rows.sort();
+        let figures: Vec<(Vec<String>, Option<String>)> = figures
+            .into_iter()
+            .map(|row| (row.into_iter().map(str::to_string).collect(), None))
+            .collect();
+        assert_eq!(rows, figures, "{predicate}: the refused form");
+        let mut live = live_rows(&pool, &named, predicate).await;
+        live.sort();
+        assert_eq!(live, figures, "{predicate}: the form the refusal names");
+    }
+}
+
 /// A quantity stored where a decimal is declared is the attack: no
 /// admission puts it there, a direct write can. The kernel's arithmetic
 /// keeps its unit, so the row's target is a quantity, which a decimal
@@ -2971,4 +3066,217 @@ async fn a_live_total_past_the_budget_fails_before_it_can_cancel() {
             assert_total(&pool, &validated, &state, label, predicate, want).await;
         }
     }
+}
+
+/// Reads of one key (#985): figures that span the keys, a condition the
+/// domain calls, and two domains whose answer for one key rests on the
+/// others, a `not` met before the claim that binds the key and a sum that
+/// ranges over a name the domain binds later.
+const ONE_KEY: &str = "program one_key
+predicate Trade(trade: Subject, book: Subject, day: Date, size: Decimal)
+predicate Limit(book: Subject, level: Decimal)
+predicate Halted(book: Subject)
+predicate Share(book: Subject, size: Decimal, all: Decimal, above: Decimal)
+predicate Recent(book: Subject, trade: Subject, level: Decimal)
+predicate Untouched(book: Subject, size: Decimal)
+predicate Quiet(book: Subject, trades: Decimal)
+define recent(book, trade): Trade(trade, book, day, _) and day after @2026-01-01
+derived Share(book):
+    over Trade(_, book, _, _)
+    value size = sum(s | Trade(_, book, _, s))
+    value all = sum(s | Trade(_, _, _, s))
+    value above = sum(1 | Limit(other, level) and Limit(book, mine) and level > mine)
+derived Recent(book, trade):
+    over recent(book, trade)
+    value level = value Limit(book, _) default 0
+derived Untouched(book):
+    over not Halted(book) and Trade(_, book, _, _)
+    value size = sum(s | Trade(_, book, _, s))
+derived Quiet(book):
+    over sum(1 | Halted(book)) < 2 and Trade(_, book, _, _)
+    value trades = sum(1 | Trade(_, book, _, _))
+transformation enter(trade, book, day: Date, size: Decimal):
+    admit Trade(trade, book, day, size)
+";
+
+/// The filters to ask of a derived claim over `rows`: each key of some of
+/// its rows alone, each whole row's keys together, and a value no row has.
+fn one_key_filters(
+    keys: usize,
+    head: &[PredicateArgKind],
+    rows: &[ClaimInstance],
+) -> Vec<Vec<(usize, EvalValue)>> {
+    let mut out = Vec::new();
+    for row in rows.iter().take(4) {
+        let each: Vec<(usize, EvalValue)> =
+            row.args.iter().take(keys).cloned().enumerate().collect();
+        out.extend(each.iter().map(|key| vec![key.clone()]));
+        out.push(each);
+        // A figure beside a key.
+        out.push(vec![
+            (0, row.args[0].clone()),
+            (row.args.len() - 1, row.args[row.args.len() - 1].clone()),
+        ]);
+    }
+    if matches!(head.first(), Some(PredicateArgKind::Subject)) {
+        out.push(vec![(0, subj("nobody"))]);
+    }
+    out
+}
+
+/// A read of one key gives the rows the whole read gives and then drops,
+/// and loads every claim they rest on (#985). Where the whole read fails,
+/// the one key's read over the claims it loaded does what it does over all
+/// of them, so nothing turns on what was left unloaded.
+#[tokio::test]
+async fn a_read_of_one_key_is_the_whole_read_filtered() {
+    let pool = test_pool().await;
+    let (mut keyed, mut whole, mut found, mut failed) = (0, 0, 0, 0);
+    let mut programmes = programs();
+    programmes.push(morpholog_surface::parse_program(ONE_KEY).unwrap());
+    for program in programmes {
+        let validated = program.validated().unwrap();
+        for salt in 0..4u64 {
+            if validated.as_program().derived_claims.is_empty() {
+                continue;
+            }
+            let mut claims = sample_state(&program, 5, salt).claims().to_vec();
+            claims.sort_by_key(|c| format!("{c:?}"));
+            claims.dedup();
+            let state = State::from_claims(claims.clone());
+            crate::testing::reset_database(&pool).await.unwrap();
+            seed(&pool, &claims).await;
+            for derived in &validated.as_program().derived_claims {
+                let name = derived.predicate.as_str();
+                let label = format!("{} salt {salt}: {name}", program.name);
+                let decl = validated.as_program().predicate(name).unwrap();
+                let kinds: Vec<_> = decl.args.iter().map(|a| a.kind.clone()).collect();
+                let all = validated.enumerate_derived(name, &state);
+                // With no row to name a key by, the stored claims name some.
+                let rows = match &all {
+                    Ok(Some(rows)) if !rows.is_empty() => rows.clone(),
+                    _ => claims
+                        .iter()
+                        .filter_map(|c| {
+                            let first = c.args.first()?.clone();
+                            Some(ClaimInstance {
+                                predicate: derived.predicate.clone(),
+                                args: vec![first; kinds.len()],
+                            })
+                        })
+                        .take(4)
+                        .collect(),
+                };
+                for filters in one_key_filters(derived.keys.len(), &kinds, &rows) {
+                    let label = format!("{label} {filters:?}");
+                    if validated.derived_read(name, &filters).is_some() {
+                        keyed += 1;
+                    } else {
+                        whole += 1;
+                    }
+                    let here = validated.enumerate_derived_where(name, &state, &filters);
+                    let loaded = crate::list_derived(&pool, &validated, name, &filters).await;
+                    match (&here, &loaded) {
+                        (Ok(here), Ok(loaded)) => {
+                            assert_eq!(format!("{here:?}"), format!("{loaded:?}"), "{label}");
+                        }
+                        (Err(_), Err(_)) => {}
+                        _ => {
+                            panic!("{label}: over every claim {here:?}, over the loaded {loaded:?}")
+                        }
+                    }
+                    if let Ok(Some(all)) = &all {
+                        let kept: Vec<_> = all
+                            .iter()
+                            .filter(|r| filters.iter().all(|(i, v)| r.args[*i] == *v))
+                            .cloned()
+                            .collect();
+                        found += kept.len();
+                        assert_eq!(here.unwrap(), Some(kept), "{label}");
+                    } else {
+                        failed += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        keyed > 300 && whole > 100 && found > 300 && failed > 20,
+        "keyed {keyed}, whole {whole}, rows {found}, whole reads that fail {failed}"
+    );
+}
+
+/// What a one-key read does about a failure elsewhere. A figure or a match
+/// that fails under another key is not met; a total over every key meets
+/// it; and where the keys cannot be told apart beforehand, every key is
+/// matched, so a failure there is the read's, as it was.
+#[tokio::test]
+async fn a_read_of_one_key_fails_only_for_what_it_rests_on() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(ONE_KEY).unwrap();
+    let validated = program.validated().unwrap();
+    let day = EvalValue::Date("2026-03-01".parse().unwrap());
+    let trade = |t: &str, book: &str, day: &EvalValue, size| {
+        claim_instance("Trade", &[subj(t), subj(book), day.clone(), size])
+    };
+    let a = || vec![(0, subj("a"))];
+    let read = async |claims: &[ClaimInstance], name: &str| {
+        crate::testing::reset_database(&pool).await.unwrap();
+        seed(&pool, claims).await;
+        let one = crate::list_derived(&pool, &validated, name, &a()).await;
+        let all = crate::list_derived(&pool, &validated, name, &[]).await;
+        (one.map(|rows| rows.unwrap().len()).ok(), all.is_ok())
+    };
+
+    // A date that is no date, in book b.
+    let odd_date = vec![
+        trade("t1", "a", &day, dec(1)),
+        trade("t2", "b", &subj("soon"), dec(1)),
+    ];
+    assert_eq!(read(&odd_date, "Recent").await, (Some(1), false));
+    // A size that is no number, in book b: book a's share is of all sizes.
+    let odd_size = vec![
+        trade("t1", "a", &day, dec(1)),
+        trade("t2", "b", &day, subj("large")),
+    ];
+    assert_eq!(read(&odd_size, "Share").await, (None, false));
+    // Every book is matched here, and only book a's figure computed.
+    assert_eq!(read(&odd_size, "Untouched").await, (Some(1), false));
+    // The asked key's own failure is always met.
+    let own = vec![trade("t1", "a", &subj("soon"), dec(1))];
+    assert_eq!(read(&own, "Recent").await, (None, false));
+    // `not Halted(book)` comes before any book is known, so one halted book
+    // leaves no row for any; asked of book a alone it would leave one.
+    let halted = vec![
+        trade("t1", "a", &day, dec(1)),
+        claim_instance("Halted", &[subj("b")]),
+    ];
+    assert!(validated.derived_read("Untouched", &a()).is_none());
+    assert_eq!(read(&halted, "Untouched").await, (Some(0), true));
+    let halted_twice = [halted, vec![claim_instance("Halted", &[subj("c")])]].concat();
+    assert!(validated.derived_read("Quiet", &a()).is_none());
+    assert_eq!(read(&halted_twice, "Quiet").await, (Some(0), true));
+}
+
+/// A decimal key is shown as it is stored, however it is asked for.
+#[tokio::test]
+async fn a_decimal_key_keeps_its_stored_spelling() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(KEYED).unwrap();
+    let validated = program.validated().unwrap();
+    let number = |text: &str| EvalValue::Decimal(text.parse().unwrap());
+    crate::testing::reset_database(&pool).await.unwrap();
+    seed(
+        &pool,
+        &[claim_instance("Offer", &[number("2.50"), number("7")])],
+    )
+    .await;
+    let rows = crate::list_derived(&pool, &validated, "AtLevel", &[(0, number("2.5"))])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&rows[0].args[0]).unwrap(),
+        serde_json::json!({"type": "decimal", "value": "2.50"})
+    );
 }

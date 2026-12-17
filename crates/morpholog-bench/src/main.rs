@@ -2772,6 +2772,7 @@ async fn measure_as_of(
             &validated(&ledger)?,
             double_entry_ledger::trial_balance_row().predicate.as_str(),
             target_tid,
+            &[],
         )
         .await
         .context("list_derived_at")?

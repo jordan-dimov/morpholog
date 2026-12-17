@@ -1326,6 +1326,276 @@ async fn a_field_shows_exactly_what_the_kernel_reads_as_its_kind() {
     }
 }
 
+/// Each way a live view comes by a figure: a total, in a unit too, a
+/// computed one, a count of rows that compare, an extremum, arithmetic
+/// over the key, and a field looked up.
+const FIGURES: &str = "program figures
+predicate Part(part: Subject)
+predicate Lot(lot: Subject, part: Subject, n: Decimal)
+predicate Load(lot: Subject, part: Subject, weight: Decimal[kg])
+predicate Rate(part: Subject, rate: Decimal)
+predicate Total(part: Subject, figure: Decimal)
+predicate Weight(part: Subject, figure: Decimal[kg])
+predicate Doubled(part: Subject, figure: Decimal)
+predicate Above(part: Subject, figure: Decimal)
+predicate Highest(part: Subject, figure: Decimal)
+predicate Less(part: Subject, figure: Decimal)
+predicate Looked(part: Subject, figure: Decimal)
+predicate Level(part: Subject, n: Decimal, figure: Decimal)
+derived Total(part):
+    over Part(part)
+    value figure = sum(n | Lot(_, part, n))
+derived Weight(part):
+    over Part(part)
+    value figure = sum(w | Load(_, part, w))
+derived Doubled(part):
+    over Part(part)
+    value figure = sum(n * 2 | Lot(_, part, n))
+derived Above(part):
+    over Part(part)
+    value figure = sum(1 | Lot(_, part, n) and n > 0)
+derived Highest(part):
+    over Part(part)
+    value figure = max(n | Lot(_, part, n))
+derived Less(part):
+    over Part(part)
+    value figure = 100 - sum(n | Lot(_, part, n))
+derived Looked(part):
+    over Part(part)
+    value figure = value Rate(part, _)
+derived Level(part, n):
+    over Lot(_, part, n)
+    value figure = n * 2
+transformation add(part):
+    admit Part(part)
+";
+
+/// A number written past Morpholog, which the kernel does not read, is in
+/// no live figure (#1025). Whoever edits the table directly can write one,
+/// and no act can. Every figure that meets it names a failure, in each text
+/// the table takes, and another part's figures stay.
+#[tokio::test]
+async fn a_live_figure_over_text_that_is_no_number_names_a_failure() {
+    let pool = test_pool().await;
+    reset(&pool).await;
+    apply(&pool, &script(FIGURES, false)).await.unwrap();
+    let subject = |s: &str| serde_json::json!({"type": "subject", "value": s});
+    let decimal = |n: &serde_json::Value| serde_json::json!({"type": "decimal", "value": n});
+    let weight = |n: &serde_json::Value| serde_json::json!({"type": "quantity", "value": {"amount": n, "unit": "kg"}});
+    let five = serde_json::Value::from("5");
+    for part in ["good", "bad"] {
+        store(&pool, "Part", &serde_json::json!([subject(part)])).await;
+        let (lot, part) = (subject(&format!("{part}_lot")), subject(part));
+        store(
+            &pool,
+            "Lot",
+            &serde_json::json!([lot, part, decimal(&five)]),
+        )
+        .await;
+        store(
+            &pool,
+            "Load",
+            &serde_json::json!([lot, part, weight(&five)]),
+        )
+        .await;
+    }
+    store(
+        &pool,
+        "Rate",
+        &serde_json::json!([subject("good"), decimal(&five)]),
+    )
+    .await;
+
+    let figures = [
+        ("total", "5"),
+        ("weight", "5"),
+        ("doubled", "10"),
+        ("above", "1"),
+        ("highest", "5"),
+        ("less", "95"),
+        ("looked", "5"),
+        ("level", "10"),
+    ];
+    let mut payloads: Vec<serde_json::Value> = [
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        "1e3",
+        "1E-3",
+        "+5",
+        ".5",
+        "5.",
+        " 5",
+        "5 ",
+        "1_000",
+        "0x10",
+        "abc",
+        "",
+    ]
+    .map(serde_json::Value::from)
+    .to_vec();
+    payloads.push("9".repeat(30).into());
+    payloads.push(format!("0.{}1", "0".repeat(28)).into());
+    payloads.push(serde_json::Value::Null);
+    payloads.push(5.into());
+
+    let mut taken = Vec::new();
+    for payload in payloads {
+        assert!(
+            serde_json::from_value::<EvalValue>(decimal(&payload)).is_err(),
+            "the kernel reads {payload}"
+        );
+        let mut tx = pool.begin().await.unwrap();
+        let mut refused = false;
+        for (predicate, arguments) in [
+            (
+                "Lot",
+                serde_json::json!([subject("odd"), subject("bad"), decimal(&payload)]),
+            ),
+            (
+                "Load",
+                serde_json::json!([subject("odd"), subject("bad"), weight(&payload)]),
+            ),
+            (
+                "Rate",
+                serde_json::json!([subject("bad"), decimal(&payload)]),
+            ),
+        ] {
+            refused |= sqlx::query(
+                "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+                 VALUES ($1, $2, uuidv7())",
+            )
+            .bind(predicate)
+            .bind(arguments)
+            .execute(&mut *tx)
+            .await
+            .is_err();
+            if refused {
+                break;
+            }
+        }
+        if refused {
+            continue;
+        }
+        taken.push(payload.to_string());
+        for (view, good) in figures {
+            let rows: Vec<(String, Option<String>, Option<String>)> =
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT part, trim_scale(figure)::text, _morpholog_error
+                     FROM morpholog_views.{view} ORDER BY part DESC, figure NULLS LAST"
+                )))
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap_or_else(|e| panic!("{view}: {payload} stops the read: {e}"));
+            let good = ("good".to_string(), Some(good.to_string()), None);
+            assert_eq!(rows[0], good, "{view}: {payload}");
+            let (part, figure, error) = rows.last().unwrap();
+            assert_eq!(
+                (part.as_str(), figure),
+                ("bad", &None),
+                "{view}: {payload}: {rows:?}"
+            );
+            assert!(error.is_some(), "{view}: {payload}: {rows:?}");
+        }
+        tx.rollback().await.unwrap();
+    }
+    for text in ["\"NaN\"", "\"Infinity\"", "\"1e3\"", "null"] {
+        assert!(
+            taken.iter().any(|t| t == text),
+            "{text} reached no view: {taken:?}"
+        );
+    }
+}
+
+/// A choice reads the numbers of the branch it takes, and no other. Text
+/// that is no number, `NaN` here, in a branch the test does not choose,
+/// fails nothing, as the kernel evaluates only the chosen branch. Each
+/// group counts one claim through a comparison over a choice, so the
+/// numbers are the claim's own fields, not keys, which fail by themselves.
+#[tokio::test]
+async fn a_choice_fails_only_for_the_numbers_of_its_chosen_branch() {
+    let pool = test_pool().await;
+    reset(&pool).await;
+    apply(
+        &pool,
+        &script(
+            "program choice
+predicate Group(g: Subject)
+predicate Pair(g: Subject, c: Decimal, a: Decimal, b: Decimal)
+predicate Picked(g: Subject, figure: Decimal)
+predicate Nested(g: Subject, figure: Decimal)
+derived Picked(g):
+    over Group(g)
+    value figure = sum(1 | Pair(g, c, a, b) and if(c > 0, a, b) > 3)
+derived Nested(g):
+    over Group(g)
+    value figure = sum(1 | Pair(g, c, a, b) and if(c > 0, if(c > 5, a, b), a + b) > 3)
+transformation add(g):
+    admit Group(g)
+",
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    let subject = |s: &str| serde_json::json!({"type": "subject", "value": s});
+    let decimal = |n: &str| serde_json::json!({"type": "decimal", "value": n});
+    for (g, c, a, b) in [
+        ("a_bad_chosen", "1", "NaN", "5"),
+        ("a_bad_unchosen", "-1", "NaN", "5"),
+        ("b_bad_chosen", "-1", "5", "NaN"),
+        ("b_bad_unchosen", "1", "5", "NaN"),
+        ("inner_a_bad_unchosen", "2", "NaN", "5"),
+        ("inner_b_bad_unchosen", "9", "5", "NaN"),
+    ] {
+        store(&pool, "Group", &serde_json::json!([subject(g)])).await;
+        store(
+            &pool,
+            "Pair",
+            &serde_json::json!([subject(g), decimal(c), decimal(a), decimal(b)]),
+        )
+        .await;
+    }
+    let read = |view: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let rows: Vec<(String, Option<String>, bool)> =
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT g, trim_scale(figure)::text, _morpholog_error IS NOT NULL
+                     FROM morpholog_views.{view} ORDER BY g"
+                )))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            rows
+        }
+    };
+    // One claim counted, or a failure named.
+    let row = |g: &str, counted: bool| (g.to_string(), counted.then(|| "1".to_string()), !counted);
+    assert_eq!(
+        read("picked").await,
+        [
+            row("a_bad_chosen", false),
+            row("a_bad_unchosen", true),
+            row("b_bad_chosen", false),
+            row("b_bad_unchosen", true),
+            row("inner_a_bad_unchosen", false),
+            row("inner_b_bad_unchosen", true),
+        ]
+    );
+    assert_eq!(
+        read("nested").await,
+        [
+            row("a_bad_chosen", true),
+            row("a_bad_unchosen", false),
+            row("b_bad_chosen", false),
+            row("b_bad_unchosen", false),
+            row("inner_a_bad_unchosen", true),
+            row("inner_b_bad_unchosen", true),
+        ]
+    );
+}
+
 /// The flag covers the whole claim: one field of another unit, or a claim
 /// of another arity, makes it false, while every field that can be read
 /// still shows. `SUM` passes over the NULL, which is why a total must ask

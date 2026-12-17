@@ -822,7 +822,7 @@ fn expr_sub_subtracts_decimals_and_rejects_other_types() {
         },
     };
 
-    let rows = crate::derive::enumerate_derived(&derived_decimal_ok, &state, &[]).unwrap();
+    let rows = crate::derive::enumerate_derived(&derived_decimal_ok, &state, &[], &[]).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].args[1], EvalValue::Decimal(Decimal::new(70, 0)));
 
@@ -846,7 +846,7 @@ fn expr_sub_subtracts_decimals_and_rejects_other_types() {
         },
     };
 
-    let err = crate::derive::enumerate_derived(&derived_type_error, &state, &[]).unwrap_err();
+    let err = crate::derive::enumerate_derived(&derived_type_error, &state, &[], &[]).unwrap_err();
     let msg = format!("{err}");
     assert!(
         msg.contains("no arithmetic rule for decimal - subject"),
@@ -879,7 +879,7 @@ fn a_derived_value_naming_a_non_key_is_unbound_when_evaluated() {
             super::support::dec(10),
         ],
     )]);
-    let err = crate::derive::enumerate_derived(&derived, &state, &[])
+    let err = crate::derive::enumerate_derived(&derived, &state, &[], &[])
         .expect_err("a non-key value has no binding at evaluation");
     assert!(matches!(err, EvalError::UnboundVariable(_)));
 }

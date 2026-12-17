@@ -52,7 +52,7 @@ LIMIT 1"#
     // entry in scope, in the kernel's order, whose lines hold a value a
     // sum cannot take, or whose total no decimal can hold.
     assert_eq!(
-        set.invariants[2].error_sqls(None, &[]).unwrap(),
+        set.invariants[2].error_sqls(None, None, &[]).unwrap(),
         [
             r#"SELECT CASE WHEN l2.f THEN 'sum_kind' WHEN NOT (min_scale(l2.s) <= 28 AND abs(l2.s) * power(10::numeric, min_scale(l2.s)) < 79228162514264337593543950336::numeric) THEN 'range' WHEN l4.f THEN 'sum_kind' WHEN NOT (min_scale(l4.s) <= 28 AND abs(l4.s) * power(10::numeric, min_scale(l4.s)) < 79228162514264337593543950336::numeric) THEN 'range' END AS "kind",
        NULL::text AS "domain",
@@ -64,10 +64,15 @@ ORDER BY t0.arguments_hash
 LIMIT 1"#
         ]
     );
-    assert!(set.invariants[1].error_sqls(None, &[]).unwrap().is_empty());
+    assert!(
+        set.invariants[1]
+            .error_sqls(None, None, &[])
+            .unwrap()
+            .is_empty()
+    );
     // Bounded to the obligation, like the violation query.
     let bounded = set.invariants[2]
-        .error_sqls(Some("((t0.arguments -> 0 ->> 'value') = 'e42')"), &[])
+        .error_sqls(Some("((t0.arguments -> 0 ->> 'value') = 'e42')"), None, &[])
         .unwrap()
         .pop()
         .unwrap();
@@ -398,7 +403,7 @@ LIMIT 1"#
     // Reports the stored operand whole, so the runner hands the kernel
     // what it would have compared.
     assert_eq!(
-        inv.error_sqls(None, &[]).unwrap(),
+        inv.error_sqls(None, None, &[]).unwrap(),
         [
             r#"SELECT CASE WHEN NOT (((CASE t0.arguments -> 1 ->> 'type' WHEN 'decimal' THEN (t0.arguments -> 1 ->> 'value')::numeric WHEN 'quantity' THEN (t0.arguments -> 1 -> 'value' ->> 'amount')::numeric END)) IS NOT NULL AND ((CASE WHEN t0.arguments -> 1 ->> 'type' = 'quantity' THEN t0.arguments -> 1 -> 'value' ->> 'unit' END)) IS NOT DISTINCT FROM ('MW'::text)) THEN 'compare' END AS "kind",
        CASE WHEN NOT (((CASE t0.arguments -> 1 ->> 'type' WHEN 'decimal' THEN (t0.arguments -> 1 ->> 'value')::numeric WHEN 'quantity' THEN (t0.arguments -> 1 -> 'value' ->> 'amount')::numeric END)) IS NOT NULL AND ((CASE WHEN t0.arguments -> 1 ->> 'type' = 'quantity' THEN t0.arguments -> 1 -> 'value' ->> 'unit' END)) IS NOT DISTINCT FROM ('MW'::text)) THEN 'decimal' END AS "domain",
@@ -465,7 +470,7 @@ fn the_error_query_follows_the_kernels_order() {
             asserted: Vec::new(),
         },
     ];
-    let sql = inv.error_sqls(None, &steps).unwrap().pop().unwrap();
+    let sql = inv.error_sqls(None, None, &steps).unwrap().pop().unwrap();
     assert!(sql.ends_with(
         r#"
 ORDER BY CASE t0.asserted_in WHEN '0192b3a4-0000-7000-8000-000000000001' THEN 1 WHEN '0192b3a4-0000-7000-8000-000000000002' THEN 2 ELSE 0 END, CASE t0.asserted_in WHEN '0192b3a4-0000-7000-8000-000000000001' THEN COALESCE(array_position(ARRAY['[{"type":"subject","value":"t1"},{"type":"quantity","value":{"amount":"5","unit":"MW"}},{"type":"timestamp","value":"2026-01-01T00:00:00Z"},{"type":"timestamp","value":"2026-01-02T00:00:00Z"}]'::jsonb], t0.arguments), 0) ELSE 0 END, t0.arguments_hash
@@ -745,7 +750,7 @@ ORDER BY (morpholog.value_key_v1(t0.arguments -> 1))::text, (morpholog.value_key
 LIMIT 1"#
     );
     assert_eq!(
-        inv.error_sqls(None, &[]).unwrap(),
+        inv.error_sqls(None, None, &[]).unwrap(),
         [
             r#"SELECT CASE WHEN NOT (((CASE t0.arguments -> 1 ->> 'type' WHEN 'decimal' THEN (t0.arguments -> 1 ->> 'value')::numeric WHEN 'quantity' THEN (t0.arguments -> 1 -> 'value' ->> 'amount')::numeric END)) IS NOT NULL AND (NULL::text) IS NOT DISTINCT FROM ((CASE WHEN t0.arguments -> 1 ->> 'type' = 'quantity' THEN t0.arguments -> 1 -> 'value' ->> 'unit' END))) THEN 'compare' WHEN (('0'::numeric) <= ((CASE t0.arguments -> 1 ->> 'type' WHEN 'decimal' THEN (t0.arguments -> 1 ->> 'value')::numeric WHEN 'quantity' THEN (t0.arguments -> 1 -> 'value' ->> 'amount')::numeric END)) AND NOT (((CASE t0.arguments -> 2 ->> 'type' WHEN 'decimal' THEN (t0.arguments -> 2 ->> 'value')::numeric WHEN 'quantity' THEN (t0.arguments -> 2 -> 'value' ->> 'amount')::numeric END)) IS NOT NULL AND (NULL::text) IS NOT DISTINCT FROM ((CASE WHEN t0.arguments -> 2 ->> 'type' = 'quantity' THEN t0.arguments -> 2 -> 'value' ->> 'unit' END)))) THEN 'compare' END AS "kind",
        CASE WHEN NOT (((CASE t0.arguments -> 1 ->> 'type' WHEN 'decimal' THEN (t0.arguments -> 1 ->> 'value')::numeric WHEN 'quantity' THEN (t0.arguments -> 1 -> 'value' ->> 'amount')::numeric END)) IS NOT NULL AND (NULL::text) IS NOT DISTINCT FROM ((CASE WHEN t0.arguments -> 1 ->> 'type' = 'quantity' THEN t0.arguments -> 1 -> 'value' ->> 'unit' END))) THEN 'decimal' WHEN (('0'::numeric) <= ((CASE t0.arguments -> 1 ->> 'type' WHEN 'decimal' THEN (t0.arguments -> 1 ->> 'value')::numeric WHEN 'quantity' THEN (t0.arguments -> 1 -> 'value' ->> 'amount')::numeric END)) AND NOT (((CASE t0.arguments -> 2 ->> 'type' WHEN 'decimal' THEN (t0.arguments -> 2 ->> 'value')::numeric WHEN 'quantity' THEN (t0.arguments -> 2 -> 'value' ->> 'amount')::numeric END)) IS NOT NULL AND (NULL::text) IS NOT DISTINCT FROM ((CASE WHEN t0.arguments -> 2 ->> 'type' = 'quantity' THEN t0.arguments -> 2 -> 'value' ->> 'unit' END)))) THEN 'decimal' END AS "domain",
@@ -778,7 +783,7 @@ WHERE t0.predicate_name = 'A'
 ORDER BY (morpholog.value_key_v1(t0.arguments -> 0))::text
 LIMIT 1"#
     );
-    let error = inv.error_sqls(None, &[]).unwrap().pop().unwrap();
+    let error = inv.error_sqls(None, None, &[]).unwrap().pop().unwrap();
     assert!(error.contains(
         r#"THEN (SELECT CASE WHEN NOT (COALESCE((t1.arguments -> 1 ->> 'type') = 'timestamp', false) AND COALESCE((t1.arguments -> 2 ->> 'type') = 'timestamp', false)) THEN (t1.arguments -> 1)::text END FROM morpholog.claims t1 WHERE (t1.predicate_name = 'Timed' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t1.arguments -> 0))) AND NOT (COALESCE((t1.arguments -> 1 ->> 'type') = 'timestamp', false) AND COALESCE((t1.arguments -> 2 ->> 'type') = 'timestamp', false))) ORDER BY t1.arguments_hash LIMIT 1) END AS "left""#
     ));
@@ -803,7 +808,7 @@ ORDER BY (morpholog.value_key_v1(t0.arguments -> 2))::text, (morpholog.value_key
 LIMIT 1"#
     );
     assert_eq!(
-        inv.error_sqls(None, &[]).unwrap(),
+        inv.error_sqls(None, None, &[]).unwrap(),
         [
             r#"SELECT CASE WHEN NOT (COALESCE((t0.arguments -> 1 ->> 'type') = 'date', false) AND COALESCE((t0.arguments -> 2 ->> 'type') = 'date', false)) THEN 'compare' END AS "kind",
        CASE WHEN NOT (COALESCE((t0.arguments -> 1 ->> 'type') = 'date', false) AND COALESCE((t0.arguments -> 2 ->> 'type') = 'date', false)) THEN 'date' END AS "domain",
@@ -873,7 +878,7 @@ LIMIT 1"#
     );
     // One error scope, over the caller row and the body's join; its
     // probes read the second rendering, never the inlined alias.
-    let errors = inv.error_sqls(None, &[]).unwrap();
+    let errors = inv.error_sqls(None, None, &[]).unwrap();
     assert_eq!(errors.len(), 1);
     let error = &errors[0];
     assert!(error.starts_with("SELECT CASE WHEN EXISTS (SELECT 1 FROM morpholog.claims t3 WHERE"));

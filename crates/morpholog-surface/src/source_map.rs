@@ -292,6 +292,11 @@ impl SourceMap {
                 transformation,
                 statement,
                 ..
+            }
+            | Lint::RowsChangeOneFigure {
+                transformation,
+                statement,
+                ..
             } => self.part(
                 DeclKind::Transformation,
                 transformation,

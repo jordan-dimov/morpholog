@@ -11,8 +11,8 @@ use crate::disciplines::append_only_predicates;
 use crate::fold;
 use crate::impact::ImpactPlan;
 use crate::ir::{
-    DeclaredKind, DefinitionName, Discipline, Invariant, InvariantOrigin, PredicateName, Program,
-    Prop, Stmt, Term, Value, ValueExpr, Var,
+    DeclaredKind, DefinitionName, Discipline, Intent, Invariant, InvariantOrigin, PredicateName,
+    Program, Prop, Stmt, Term, Value, ValueExpr, Var,
 };
 use crate::prepared::PreparedProgram;
 use crate::state::EvalValue;
@@ -220,6 +220,26 @@ pub enum Lint {
         statement: usize,
     },
 
+    /// A loop over a list that replaces a claim's figure with one worked
+    /// out from the stored figure and from the row: `held - taken`. No row
+    /// sees what another did, so two rows alike in `alike`, the names that
+    /// find the claim and those the figure uses, write one claim, and the
+    /// act keeps one change of the two. `keys` are the names that find the
+    /// claim, and `statement` is the loop's 0-based top-level index.
+    ///
+    /// Not raised where those two rows would emit one intent twice, which
+    /// refuses the act. A hint, because the caller may never send two, an
+    /// invariant may refuse the result, and for a figure such as the higher
+    /// of two values one change is right.
+    RowsChangeOneFigure {
+        transformation: String,
+        predicate: String,
+        variable: String,
+        keys: Vec<String>,
+        alike: Vec<String>,
+        statement: usize,
+    },
+
     /// A `periods` grid whose window gate still allows a very large grid:
     /// every rule ranging over it runs once per period on every
     /// proposal. `periods` is the most the grid can hold under the gate's
@@ -359,6 +379,37 @@ impl std::fmt::Display for Lint {
                  so it matches anything; check its spelling, or write `_` if anything will do",
                 statement + 1
             ),
+            Lint::RowsChangeOneFigure {
+                transformation,
+                predicate,
+                variable,
+                keys,
+                alike,
+                statement,
+            } => {
+                let named = |names: &[String]| {
+                    names
+                        .iter()
+                        .map(|name| format!("`{name}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let claim = if keys.is_empty() {
+                    "the act's own parameters".to_string()
+                } else {
+                    named(keys)
+                };
+                write!(
+                    f,
+                    "two rows alike in {} in the list at statement {} of `{transformation}` \
+                     change `{predicate}` once, not twice: each works out `{variable}` from the \
+                     claim as it was before the act; send one act a row through `transact`, or \
+                     `emit` an intent naming only {claim}, which refuses the act at a second row \
+                     for the same claim",
+                    named(alike),
+                    statement + 1
+                )
+            }
             Lint::RequireRematch {
                 transformation,
                 variable,
@@ -615,6 +666,7 @@ pub fn lints(prepared: &PreparedProgram) -> Vec<Lint> {
     client_name_findings(program, &mut out);
     for t in &program.transformations {
         name_used_once_findings(t, &mut out);
+        rows_change_one_figure_findings(t, &mut out);
         require_rematch_findings(t, &mut out);
         bind_only_to_retract_findings(program, t, &mut out);
     }
@@ -1366,6 +1418,230 @@ fn name_used_once_findings(t: &crate::ir::Transformation, out: &mut Vec<Lint>) {
                 statement,
             }),
     );
+}
+
+/// Each loop of `t` over a list in which two rows can replace one claim's
+/// figure, each from what the claim held before the act.
+fn rows_change_one_figure_findings(t: &crate::ir::Transformation, out: &mut Vec<Lint>) {
+    for (index, stmt) in t.body.iter().enumerate() {
+        let Stmt::For { binding, body, .. } = stmt else {
+            continue;
+        };
+        let mut figures = RowFigures {
+            row: binding.names().collect(),
+            ..RowFigures::default()
+        };
+        figures.read_block(body, &[]);
+        if let Some(found) = figures.replaced() {
+            let named = |names: &BTreeSet<&Var>| names.iter().map(ToString::to_string).collect();
+            out.push(Lint::RowsChangeOneFigure {
+                transformation: t.name.to_string(),
+                predicate: found.predicate.to_string(),
+                variable: found.figure.to_string(),
+                keys: named(&found.keys),
+                alike: named(&found.alike),
+                statement: index,
+            });
+        }
+    }
+}
+
+/// A claim two alike rows replace once.
+struct Replaced<'a> {
+    predicate: &'a PredicateName,
+    figure: &'a Var,
+    /// The row's names that find the claim.
+    keys: BTreeSet<&'a Var>,
+    /// Those and the row's names the figure rests on.
+    alike: BTreeSet<&'a Var>,
+}
+
+/// What a loop's body does with stored figures, in source order.
+#[derive(Default)]
+struct RowFigures<'a> {
+    /// The names the loop binds at each row.
+    row: BTreeSet<&'a Var>,
+    /// Every name the body binds.
+    names: BTreeSet<&'a Var>,
+    /// Each claim the body looks up, with the names that hold what it found.
+    bound: Vec<(Pattern<'a>, BTreeSet<&'a Var>)>,
+    /// Each `let`, with every name its value rests on through earlier ones.
+    rests_on: std::collections::BTreeMap<&'a Var, BTreeSet<&'a Var>>,
+    retracted: BTreeSet<&'a PredicateName>,
+    /// Each claim admitted, with the intents every row that reaches it emits.
+    admitted: Vec<(Pattern<'a>, Vec<&'a Intent>)>,
+}
+
+#[derive(Clone, Copy)]
+struct Pattern<'a> {
+    predicate: &'a PredicateName,
+    args: &'a [Term],
+}
+
+impl<'a> RowFigures<'a> {
+    /// One block of the body, and the blocks of its `if`s. `around` holds
+    /// the intents the enclosing blocks emit. A loop inside the loop is
+    /// left alone: it can run no times.
+    fn read_block(&mut self, block: &'a [Stmt], around: &[&'a Intent]) {
+        let mut emitted = around.to_vec();
+        for stmt in block {
+            if let Stmt::Emit(intent) = stmt {
+                emitted.push(intent);
+            }
+        }
+        for stmt in block {
+            if let Stmt::If {
+                then, otherwise, ..
+            } = stmt
+            {
+                self.read_block(then, &emitted);
+                self.read_block(otherwise, &emitted);
+            } else {
+                self.read(stmt, &emitted);
+            }
+        }
+    }
+
+    fn read(&mut self, stmt: &'a Stmt, emitted: &[&'a Intent]) {
+        match stmt {
+            Stmt::BindOne {
+                prop: Prop::Claim { predicate, args },
+                ..
+            } => {
+                let new: BTreeSet<&Var> = args
+                    .iter()
+                    .filter_map(|arg| match arg {
+                        Term::Var(v) if !self.row.contains(v) && !self.names.contains(v) => Some(v),
+                        Term::Var(_)
+                        | Term::Wildcard
+                        | Term::Literal(_)
+                        | Term::Actor
+                        | Term::DecidedAt => None,
+                    })
+                    .collect();
+                self.names.extend(&new);
+                self.bound.push((Pattern { predicate, args }, new));
+            }
+            Stmt::Let { name, value } => {
+                let mut on = BTreeSet::new();
+                crate::fold::walk_value(value, &mut |node| {
+                    if let crate::fold::Node::Value(ValueExpr::Term(Term::Var(v)))
+                    | crate::fold::Node::Slot(Term::Var(v)) = node
+                    {
+                        on.insert(v);
+                        on.extend(self.rests_on.get(v).into_iter().flatten());
+                    } else if let crate::fold::Node::Value(ValueExpr::ValueOf {
+                        predicate,
+                        args,
+                        ..
+                    }) = node
+                    {
+                        // A lookup finds a claim as a `bind` does, its
+                        // figure held under the `let`'s name.
+                        self.bound
+                            .push((Pattern { predicate, args }, BTreeSet::from([name])));
+                    }
+                });
+                self.names.insert(name);
+                self.rests_on.insert(name, on);
+            }
+            Stmt::LetNewSubject { name } => {
+                self.names.insert(name);
+            }
+            Stmt::Retract { predicate, .. } => {
+                self.retracted.insert(predicate);
+            }
+            Stmt::Assert(claim) => self.admitted.push((
+                Pattern {
+                    predicate: &claim.predicate,
+                    args: &claim.args,
+                },
+                emitted.to_vec(),
+            )),
+            Stmt::Require { .. }
+            | Stmt::BindOne { .. }
+            | Stmt::Emit(_)
+            | Stmt::ForEach { .. }
+            | Stmt::For { .. }
+            | Stmt::If { .. } => {}
+        }
+    }
+
+    /// The first claim the body finds by the row's own names and replaces,
+    /// those names unchanged, with a figure resting both on what it held
+    /// and on another of the row's names, where nothing refuses two rows
+    /// alike in all it rests on.
+    fn replaced(&self) -> Option<Replaced<'a>> {
+        self.admitted.iter().find_map(|(admitted, emitted)| {
+            if !self.retracted.contains(admitted.predicate) {
+                return None;
+            }
+            self.bound.iter().find_map(|(found, held)| {
+                if found.predicate != admitted.predicate {
+                    return None;
+                }
+                let mut keys = BTreeSet::new();
+                for (was, is) in found.args.iter().zip(admitted.args) {
+                    match was {
+                        Term::Var(v) if held.contains(v) => {}
+                        Term::Wildcard => {}
+                        // The claim is found by this argument: another claim
+                        // is admitted where it changes.
+                        _ if was != is => return None,
+                        Term::Var(v) if self.row.contains(v) => {
+                            keys.insert(v);
+                        }
+                        Term::Var(_) | Term::Literal(_) | Term::Actor | Term::DecidedAt => {}
+                    }
+                }
+                admitted.args.iter().find_map(|arg| {
+                    let Term::Var(figure) = arg else {
+                        return None;
+                    };
+                    let on = self.rests_on.get(figure)?;
+                    let uses: BTreeSet<&'a Var> = on.intersection(&self.row).copied().collect();
+                    let from_claim = held.contains(figure) || on.iter().any(|v| held.contains(v));
+                    if !from_claim || uses.is_subset(&keys) {
+                        return None;
+                    }
+                    let alike: BTreeSet<&'a Var> = keys.union(&uses).copied().collect();
+                    let refused = emitted
+                        .iter()
+                        .any(|intent| intent.args.iter().all(|arg| self.same(arg, &alike, held)));
+                    (!refused).then(|| Replaced {
+                        predicate: admitted.predicate,
+                        figure,
+                        keys: keys.clone(),
+                        alike,
+                    })
+                })
+            })
+        })
+    }
+
+    /// Whether `term` has one value for two rows alike in `alike`, which
+    /// find one claim holding `held`. A name the body binds any other way,
+    /// a fresh subject among them, may differ.
+    fn same(&self, term: &Term, alike: &BTreeSet<&Var>, held: &BTreeSet<&Var>) -> bool {
+        let one_value = |v: &Var| {
+            if self.row.contains(v) {
+                alike.contains(v)
+            } else {
+                !self.names.contains(v) || held.contains(v) || self.rests_on.contains_key(v)
+            }
+        };
+        match term {
+            Term::Var(v) => {
+                one_value(v)
+                    && self
+                        .rests_on
+                        .get(v)
+                        .is_none_or(|on| on.iter().all(|v| one_value(v)))
+            }
+            Term::Literal(_) | Term::Actor | Term::DecidedAt => true,
+            Term::Wildcard => false,
+        }
+    }
 }
 
 fn require_rematch_findings(t: &crate::ir::Transformation, out: &mut Vec<Lint>) {

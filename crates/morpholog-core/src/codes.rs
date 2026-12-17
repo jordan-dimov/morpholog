@@ -104,6 +104,7 @@ codes!(Lint {
     ClientName => "name_refused_by_client",
     RequireRematch => "require_rematch",
     NameUsedOnce => "name_used_once",
+    RowsChangeOneFigure => "rows_change_one_figure",
     LargeGrid => "large_grid",
     BindOnlyToRetract => "bind_only_to_retract",
 });

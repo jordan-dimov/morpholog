@@ -1239,11 +1239,7 @@ fn history_view_name(predicate: &str) -> String {
 ///
 /// **No `_` arm**, as in [`column_sql_at`]: a new kind must say what a
 /// stored value of it looks like.
-pub(crate) fn stored_kind_test(
-    kind: &PredicateArgKind,
-    qualifier: &str,
-    i: usize,
-) -> Option<String> {
+fn stored_kind_test(kind: &PredicateArgKind, qualifier: &str, i: usize) -> Option<String> {
     let at = format!("{qualifier}arguments -> {i}");
     let tagged = |tag: &str| Some(format!("{at} ->> 'type' = '{tag}'"));
     match kind {
@@ -1264,7 +1260,8 @@ pub(crate) fn stored_kind_test(
 }
 
 /// A SQL test that column [`column_sql`] can show the stored value at
-/// position `i`, and shows what the kernel reads there: the declared kind
+/// position `i` of `{qualifier}arguments`, and shows what the kernel reads
+/// there: the declared kind
 /// ([`stored_kind_test`]), and under it a value the kernel reads as that
 /// kind and the column's type holds. NULL, as false, where a part of the
 /// value is missing, and no stored value makes it raise. `None` for a kind
@@ -1272,10 +1269,10 @@ pub(crate) fn stored_kind_test(
 ///
 /// A collection is tested as a list and no further: its column is the
 /// stored JSON, in which each element still carries its own kind and unit.
-fn shown_test(kind: &PredicateArgKind, i: usize) -> Option<String> {
-    let kept = stored_kind_test(kind, "", i)?;
-    let value = format!("arguments -> {i} -> 'value'");
-    let text = format!("arguments -> {i} ->> 'value'");
+pub(crate) fn shown_test(kind: &PredicateArgKind, qualifier: &str, i: usize) -> Option<String> {
+    let kept = stored_kind_test(kind, qualifier, i)?;
+    let value = format!("{qualifier}arguments -> {i} -> 'value'");
+    let text = format!("{qualifier}arguments -> {i} ->> 'value'");
     let valid = match kind {
         PredicateArgKind::Subject => format!("jsonb_typeof({value}) = 'string'"),
         PredicateArgKind::Bool => format!("jsonb_typeof({value}) = 'boolean'"),
@@ -1309,7 +1306,7 @@ fn shown_test(kind: &PredicateArgKind, i: usize) -> Option<String> {
 /// as written: its [`DECIMAL_PATTERN`], at most 28 fractional digits and a
 /// coefficient below 2^96. A text of 28 characters is within both limits,
 /// and counting repeats is slow, so only a longer one is measured.
-fn decimal_test(value: &str, text: &str) -> String {
+pub(crate) fn decimal_test(value: &str, text: &str) -> String {
     format!(
         "jsonb_typeof({value}) = 'string' AND {text} ~ {} \
          AND CASE WHEN length({text}) <= 28 THEN true \
@@ -1330,7 +1327,7 @@ fn pattern(wire: &str) -> String {
 /// holds, NULL elsewhere.
 fn field_sql(kind: &PredicateArgKind, i: usize) -> ColumnSql {
     let mut col = column_sql(kind, i);
-    if let Some(test) = shown_test(kind, i) {
+    if let Some(test) = shown_test(kind, "", i) {
         col.expr = format!("CASE WHEN {test} THEN {} END", col.expr);
     }
     col
@@ -1351,7 +1348,7 @@ fn shape_sql(predicate: &PredicateDecl) -> String {
             .args
             .iter()
             .enumerate()
-            .filter_map(|(i, arg)| shown_test(&arg.kind, i)),
+            .filter_map(|(i, arg)| shown_test(&arg.kind, "", i)),
     )
     .collect::<Vec<_>>()
     .join(" AND ");

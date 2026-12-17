@@ -466,19 +466,34 @@ impl CompiledInvariantSet {
             if row.is_none() {
                 continue;
             }
-            for error_sql in inv.error_sqls(bound.as_deref(), steps)? {
-                let erroring = sqlx::query(sqlx::AssertSqlSafe(error_sql))
+            // The kernel finishes one case before the next, so a later
+            // scope's error wins where it lies in an earlier case.
+            let mut erroring: Option<(i32, sqlx::postgres::PgRow)> = None;
+            for error_sql in inv.error_sqls(bound.as_deref(), cases.as_ref(), steps)? {
+                let found = sqlx::query(sqlx::AssertSqlSafe(error_sql))
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(classify)?;
-                if let Some(erroring) = erroring {
-                    match decode_error(&erroring, &inv.values)? {
-                        Some(error) => return Err(PgError::Kernel(error)),
-                        None => match fallback.verdict(tx, &inv.name, steps).await? {
-                            Some(violation) => return Ok(Some(violation)),
-                            None => continue 'invariants,
-                        },
+                if let Some(found) = found {
+                    let case = match &cases {
+                        Some(_) => read_case(&found)?,
+                        None => 0,
+                    };
+                    if erroring.as_ref().is_none_or(|(first, _)| case < *first) {
+                        erroring = Some((case, found));
                     }
+                    if case == 0 {
+                        break;
+                    }
+                }
+            }
+            if let Some((_, erroring)) = erroring {
+                match decode_error(&erroring, &inv.values)? {
+                    Some(error) => return Err(PgError::Kernel(error)),
+                    None => match fallback.verdict(tx, &inv.name, steps).await? {
+                        Some(violation) => return Ok(Some(violation)),
+                        None => continue 'invariants,
+                    },
                 }
             }
             let d = inv.diagnose(tx, cases.as_ref(), bound, steps).await?;
@@ -982,12 +997,21 @@ pub(crate) struct BoundedCases {
     cases: Vec<Case>,
 }
 
-/// One case: the seek expression of each column it binds, and the key
-/// each must hold, in the same order.
+/// One case: the seek expression of each column it binds, the key each
+/// must hold, and the column with the value the act brought, in the same
+/// order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Case {
     seeks: Vec<String>,
     keys: Vec<String>,
+    brought: Vec<(ColRef, serde_json::Value)>,
+}
+
+/// The case a row was found in: [`BoundedCases::rank`], selected as
+/// `"case"`.
+fn read_case(row: &sqlx::postgres::PgRow) -> Result<i32, PgError> {
+    row.try_get("case")
+        .map_err(|e| PgError::InvalidState(format!("the case of a failing row: {e}")))
 }
 
 impl Case {
@@ -1089,7 +1113,7 @@ fn group_filter(seeks: &[String], members: &[&Case]) -> String {
     parts.join(" AND ")
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ColRef {
     alias: String,
     predicate: PredicateName,
@@ -1520,6 +1544,26 @@ impl Chosen {
         Ok(())
     }
 
+    /// Read the case's columns as the act wrote them. A stored row of the
+    /// case can spell an equal value another way, `2.0` for `2`, and the
+    /// kernel, which fixes the case before it matches, reports the act's.
+    fn keep_brought(&mut self, cases: &BoundedCases, case: i32) -> Result<(), PgError> {
+        let brought = usize::try_from(case)
+            .ok()
+            .and_then(|case| cases.cases.get(case))
+            .ok_or_else(|| PgError::InvalidState(format!("no case {case} to diagnose")))?;
+        for (col, value) in &brought.brought {
+            if let Some(cell) = self
+                .rows
+                .get_mut(&col.alias)
+                .and_then(|(_, _, args)| args.get_mut(col.position))
+            {
+                cell.clone_from(value);
+            }
+        }
+        Ok(())
+    }
+
     /// The chosen rows, pinned by primary key, ahead of `from`; no clause
     /// at all when there is nothing to read from.
     fn sources_clause(&self, from: &str) -> String {
@@ -1595,12 +1639,13 @@ impl CompiledInvariant {
 
     /// The error queries over the same obligation as the violation query,
     /// one per scope in the kernel's evaluation order, each ordered as the
-    /// kernel evaluates: rows loaded before the transitions, then each
-    /// step's admissions in statement order, alias by alias in the
+    /// kernel evaluates: case by case, and within one the rows loaded
+    /// before the transitions, then each step's admissions in statement order, alias by alias in the
     /// scope's nesting order.
     pub(crate) fn error_sqls(
         &self,
         case_filter: Option<&str>,
+        cases: Option<&BoundedCases>,
         steps: &[DeltaStep],
     ) -> Result<Vec<String>, PgError> {
         let order = |aliases: &[(String, PredicateName)]| -> Result<String, PgError> {
@@ -1615,6 +1660,9 @@ impl CompiledInvariant {
             .map(|scope| {
                 let report = error_report(&scope.probes, &order)?;
                 let mut sql = format!("SELECT {report}");
+                if let Some(cases) = cases {
+                    let _ = write!(sql, ",\n       {} AS \"case\"", cases.rank());
+                }
                 // A scope with no sources of its own reads its probes on
                 // the one empty binding: nothing to join, nothing to order.
                 if !scope.from.is_empty() {
@@ -1624,8 +1672,15 @@ impl CompiledInvariant {
                 if let Some(filter) = case_filter {
                     let _ = write!(sql, "\n  AND ({filter})");
                 }
+                let mut order_by = Vec::new();
+                if cases.is_some() {
+                    order_by.push("\"case\"".to_string());
+                }
                 if !scope.aliases.is_empty() {
-                    let _ = write!(sql, "\nORDER BY {}", order(&scope.aliases)?);
+                    order_by.push(order(&scope.aliases)?);
+                }
+                if !order_by.is_empty() {
+                    let _ = write!(sql, "\nORDER BY {}", order_by.join(", "));
                 }
                 sql.push_str("\nLIMIT 1");
                 Ok(sql)
@@ -1667,8 +1722,11 @@ impl CompiledInvariant {
         loop {
             let (level_cases, level_bound) = (bounded.take(), bound.take());
             if let Some(choice) = &level.choice {
+                let case = level_cases.map_or(String::new(), |cases| {
+                    format!(", {} AS \"case\"", cases.rank())
+                });
                 let mut sql = format!(
-                    "{label}\nSELECT {}{}\nWHERE {}",
+                    "{label}\nSELECT {}{case}{}\nWHERE {}",
                     Chosen::select(&choice.aliases),
                     chosen.sources_clause(&choice.from),
                     chosen.pins(&choice.where_)
@@ -1677,8 +1735,8 @@ impl CompiledInvariant {
                     let _ = write!(sql, "\n  AND ({bound})");
                 }
                 let mut order_by = Vec::new();
-                if let Some(cases) = level_cases {
-                    order_by.push(cases.rank());
+                if level_cases.is_some() {
+                    order_by.push("\"case\"".to_string());
                 }
                 if !choice.aliases.is_empty() {
                     order_by.push(order(&choice.aliases)?);
@@ -1688,7 +1746,12 @@ impl CompiledInvariant {
                 }
                 sql.push_str("\nLIMIT 1");
                 match fetch(tx, sql).await? {
-                    Some(row) => chosen.read(&choice.aliases, &row)?,
+                    Some(row) => {
+                        chosen.read(&choice.aliases, &row)?;
+                        if let Some(cases) = level_cases {
+                            chosen.keep_brought(cases, read_case(&row)?)?;
+                        }
+                    }
                     // The kernel found nothing to descend into and blames
                     // the conjunct as a unit.
                     None if chosen.rows.is_empty() => {
@@ -1802,6 +1865,7 @@ impl CompiledInvariant {
             let mut one = Case {
                 seeks: Vec::new(),
                 keys: Vec::new(),
+                brought: Vec::new(),
             };
             for (var, ev) in case {
                 let Some(col) = self.case_cols.get(var) else {
@@ -1812,6 +1876,10 @@ impl CompiledInvariant {
                 };
                 one.seeks.push(seek_sql(col));
                 one.keys.push(key);
+                let Ok(value) = serde_json::to_value(ev) else {
+                    return CaseFilter::Unbounded;
+                };
+                one.brought.push((col.clone(), value));
             }
             // Core lists each case once. A repeat would only lengthen the
             // SQL: an array entry or a rank arm twice changes no answer.
@@ -2075,12 +2143,13 @@ impl<'a> Ctx<'a> {
             in_consequent: false,
             binding_calls: false,
             in_domain: false,
-            computed_targets: false,
+            live: false,
             materialise: false,
             in_truth_call: false,
             counter: 0,
             required: BTreeSet::new(),
             pending: Vec::new(),
+            numbers: Vec::new(),
             values: Vec::new(),
         }
     }
@@ -2111,10 +2180,11 @@ struct Ctx<'a> {
     /// `or` body, renders as the distinct projection of its branches, as
     /// under a sum.
     in_domain: bool,
-    /// Whether a sum's target may be arithmetic over its body's bound
-    /// decimals, computed per row: a live derived view's values. The
-    /// compiled invariant checks decide admission, and keep refusing it.
-    computed_targets: bool,
+    /// Rendering a live derived view, not an invariant's check. A sum's
+    /// target may then be arithmetic over its body's bound decimals,
+    /// computed per row: the checks decide admission, and keep refusing
+    /// it. A stored number is read as [`number_sql`] says.
+    live: bool,
     /// Rendering a live view's value as a whole, where an exact value is
     /// kept as the decimal that holds it, or the row names its failure.
     /// Cleared inside a comparison and for a sum inside arithmetic.
@@ -2134,6 +2204,9 @@ struct Ctx<'a> {
     /// What a comparison's operands rendered, in the kernel's order of
     /// evaluation: the comparison collects it into its own rendering.
     pending: Vec<Pending>,
+    /// The tests of the stored numbers a live view's arithmetic has read
+    /// and not yet been held to.
+    numbers: Vec<String>,
     /// The computed values whose errors a `value` report names, by index.
     values: Vec<ValueExpr>,
 }
@@ -2924,10 +2997,31 @@ fn tagged_as_sql(col: &ColRef, tag: &str) -> String {
 
 /// A decimal position's amount as numeric, NULL for a value of another
 /// kind: a guarded read, since the planner may evaluate it on any row.
-fn decimal_sql(col: &ColRef) -> String {
+fn decimal_sql(col: &ColRef, ctx: &Ctx<'_>) -> String {
+    let at = tagged_sql(col);
     format!(
-        "(CASE WHEN ({}.arguments -> {} ->> 'type') = 'decimal' THEN ({}.arguments -> {} ->> 'value')::numeric END)",
-        col.alias, col.position, col.alias, col.position
+        "(CASE WHEN ({at} ->> 'type') = 'decimal' THEN {} END)",
+        number_sql(&at, "value", ctx.live)
+    )
+}
+
+/// The number in the string at `field` of the stored value `at`. Read
+/// strictly, as a live view reads it, a string the kernel reads no decimal
+/// in is NULL, and the row names the failure. No act can store one, so an
+/// invariant's check leaves it to `audit verify`.
+fn number_sql(at: &str, field: &str, strict: bool) -> String {
+    let number = format!("({at} ->> '{field}')::numeric");
+    if strict {
+        format!("CASE WHEN {} THEN {number} END", number_test(at, field))
+    } else {
+        number
+    }
+}
+
+fn number_test(at: &str, field: &str) -> String {
+    crate::sql_views::decimal_test(
+        &format!("{at} -> '{field}'"),
+        &format!("{at} ->> '{field}'"),
     )
 }
 
@@ -3472,9 +3566,14 @@ fn render_binding_call(
     let mut raising = Vec::new();
     let mut kinds: Vec<Option<PredicateArgKind>> = vec![None; def.parameters.len()];
     for branch in branches {
-        let r = nested_scope(outside_consequent(ctx, |ctx| {
-            render_prop(branch, frame.clone(), ctx)
-        })?)?;
+        let r = outside_consequent(ctx, |ctx| render_prop(branch, frame.clone(), ctx))?;
+        if r.closes_scope {
+            return Err(CompileReason::SumShape {
+                detail: "a called condition that works out a sum may only test names \
+                         already found, so write the claim that supplies them first \
+                         and the call after it",
+            });
+        }
         raising.extend(r.probes.iter().cloned());
         if r.from.is_empty() {
             return Err(CompileReason::SumShape {
@@ -3980,7 +4079,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             };
             let ordered = match &col.kind {
                 PredicateArgKind::Decimal => Ordered::Numeric {
-                    sql: decimal_sql(col),
+                    sql: decimal_sql(col, ctx),
                     tagged: tagged_sql(col),
                 },
                 PredicateArgKind::Quantity(_) => Ordered::Quantity {
@@ -4006,7 +4105,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             Ok(Operand {
                 key: Some(key_sql(col)),
                 ordered,
-                dd: arith::column_dd(col),
+                dd: arith::column_dd(col, ctx),
                 static_unit: None,
                 exact: false,
             })
@@ -4024,7 +4123,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             // amounts of the one unit the target declares.
             let unit = match seed {
                 SumSeed::Decimal => None,
-                SumSeed::Quantity(unit) if ctx.computed_targets => Some(unit),
+                SumSeed::Quantity(unit) if ctx.live => Some(unit),
                 SumSeed::Quantity(_) | SumSeed::Duration => {
                     return Err(CompileReason::SumShape {
                         detail: "non-decimal seed",
@@ -4039,7 +4138,12 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             let r = r?;
             if r.from.is_empty() {
                 return Err(CompileReason::SumShape {
-                    detail: "body binds no claims",
+                    detail: if ctx.binding_calls {
+                        "its condition only tests names already found, so there is \
+                         nothing to add up: write `if(<condition>, <value>, 0)`"
+                    } else {
+                        "body binds no claims"
+                    },
                 });
             }
             // A raising row fails its own condition, so it drops out of
@@ -4068,7 +4172,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                     };
                     match (&col.kind, unit) {
                         (PredicateArgKind::Decimal, None) => (
-                            decimal_sql(col),
+                            decimal_sql(col, ctx),
                             format!(
                                 "bool_or(({}.arguments -> {} ->> 'type') IS DISTINCT FROM 'decimal')",
                                 col.alias, col.position
@@ -4076,7 +4180,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                             true,
                         ),
                         (PredicateArgKind::Quantity(declared), Some(unit)) if declared == unit => {
-                            let (amount, foreign) = arith::amount_in(col, unit);
+                            let (amount, foreign) = arith::amount_in(col, unit, ctx);
                             (amount, format!("bool_or({foreign})"), true)
                         }
                         _ => {
@@ -4094,7 +4198,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 // NULL exactly on a row the kernel cannot compute, so the
                 // row drops out of the total and its flag reports it.
                 ValueExpr::Arith { .. } | ValueExpr::Call { .. } | ValueExpr::Defined { .. }
-                    if ctx.computed_targets =>
+                    if ctx.live =>
                 {
                     let (amount, exact) = arith::row_target(value, unit, &r.env, ctx)?;
                     rat = exact;
@@ -4127,7 +4231,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 // A live view's total inside arithmetic is exact and
                 // need not be a decimal. Kept, or compared in a check, it
                 // must be.
-                let range_error = if ctx.computed_targets && !ctx.materialise {
+                let range_error = if ctx.live && !ctx.materialise {
                     "false".to_string()
                 } else {
                     range_error_sql(&total)
@@ -4170,12 +4274,21 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 )
             };
             let exact = rat && !ctx.materialise;
+            let rows = format!("{} WHERE {}", from_list(&r), r.conjunction());
+            // A live view's read of a stored number is worth doing once a
+            // row: `OFFSET 0` keeps the planner from copying it into both
+            // the total and the flag.
+            let lateral = if ctx.live && can_meet_foreign && !computed {
+                format!(
+                    "LATERAL (SELECT COALESCE(sum(v), 0::numeric) AS s, COALESCE(bool_or(v IS NULL), false) AS f FROM (SELECT {val} AS v FROM {rows} OFFSET 0) v) {alias}"
+                )
+            } else {
+                format!(
+                    "LATERAL (SELECT {aggregate} AS s, COALESCE({kind_test}, false) AS f FROM {rows}) {alias}"
+                )
+            };
             ctx.pending.push(Pending::Sum(RenderedSum {
-                lateral: format!(
-                    "LATERAL (SELECT {aggregate} AS s, COALESCE({kind_test}, false) AS f FROM {} WHERE {}) {alias}",
-                    from_list(&r),
-                    r.conjunction()
-                ),
+                lateral,
                 body,
                 range_error,
                 kind_error: format!("{alias}.f"),
@@ -4215,7 +4328,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
         ValueExpr::ValueOf { .. } => Err(CompileReason::Construct {
             construct: "value lookup",
         }),
-        ValueExpr::Cond { .. } if ctx.computed_targets => arith::computed_operand(expr, env, ctx),
+        ValueExpr::Cond { .. } if ctx.live => arith::computed_operand(expr, env, ctx),
         ValueExpr::Cond { .. } => Err(CompileReason::Construct {
             construct: "conditional value",
         }),

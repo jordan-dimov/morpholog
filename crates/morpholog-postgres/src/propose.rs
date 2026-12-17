@@ -1047,7 +1047,32 @@ pub(crate) async fn load_state(
     if scope.filters.is_empty() {
         return Ok(State::default());
     }
-    let (sql, binds) = load_sql(scope)?;
+    load_rows(tx, load_sql(scope)?).await
+}
+
+/// [`load_state`] for a read that shows what it finds: the claims in the
+/// order a whole read gives them, so of two spellings of one value it
+/// shows the one the whole read does.
+pub(crate) async fn load_state_as_asserted(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: &LoadScope,
+) -> Result<State, PgError> {
+    if scope.filters.is_empty() {
+        return Ok(State::default());
+    }
+    let (union, binds) = load_union(scope, ", asserted_at")?;
+    let sql = format!(
+        "SELECT predicate_name, arguments, arguments_hash FROM (\n{union}\n) AS scope\n ORDER BY asserted_at, predicate_name, arguments::text, arguments_hash"
+    );
+    load_rows(tx, (sql, binds)).await
+}
+
+/// The claims a load's statement returns, each once: the statement puts a
+/// repeat beside the row it repeats.
+async fn load_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    (sql, binds): (String, Vec<serde_json::Value>),
+) -> Result<State, PgError> {
     if binds.len() > PG_BIND_LIMIT {
         return Err(PgError::InvalidState(format!(
             "the load would bind {} parameters, more than PostgreSQL accepts in one statement",
@@ -1067,7 +1092,6 @@ pub(crate) async fn load_state(
     for row in rows {
         let predicate: String = row.try_get("predicate_name").map_err(classify)?;
         let hash: Vec<u8> = row.try_get("arguments_hash").map_err(classify)?;
-        // Ordered by predicate and hash, so a repeat is the row before.
         if last
             .as_ref()
             .is_some_and(|(p, h)| *p == predicate && *h == hash)
@@ -1088,6 +1112,21 @@ pub(crate) async fn load_state(
 /// The loader's statement and its bound values, apart so a plan gate can
 /// explain what production runs.
 pub(crate) fn load_sql(scope: &LoadScope) -> Result<(String, Vec<serde_json::Value>), PgError> {
+    let (union, binds) = load_union(scope, "")?;
+    // Ordered because a refusal's witness is the first violating match;
+    // an unordered scan could explain the same refusal differently between
+    // runs. By the primary key, which the index already provides: ordering
+    // by `asserted_at` forces a sort (measured ~1.8x propose latency at 20k
+    // claims) and depends on history.
+    let sql = format!(
+        "SELECT predicate_name, arguments, arguments_hash FROM (\n{union}\n) AS scope\n ORDER BY predicate_name, arguments_hash"
+    );
+    Ok((sql, binds))
+}
+
+/// The rows of `scope`, once for each pattern they match, and the values
+/// the statement binds. `also` names further columns.
+fn load_union(scope: &LoadScope, also: &str) -> Result<(String, Vec<serde_json::Value>), PgError> {
     // One select per pattern, joined by UNION ALL, so the planner plans
     // each on its own: a keyed pattern seeks its index whatever a whole
     // predicate beside it costs, and each read's lock footprint is its
@@ -1108,20 +1147,11 @@ pub(crate) fn load_sql(scope: &LoadScope) -> Result<(String, Vec<serde_json::Val
         }
         for condition in conditions {
             selects.push(format!(
-                "SELECT predicate_name, arguments, arguments_hash FROM morpholog.claims WHERE {condition}"
+                "SELECT predicate_name, arguments, arguments_hash{also} FROM morpholog.claims WHERE {condition}"
             ));
         }
     }
-    // Ordered because a refusal's witness is the first violating match;
-    // an unordered scan could explain the same refusal differently between
-    // runs. By the primary key, which the index already provides: ordering
-    // by `asserted_at` forces a sort (measured ~1.8x propose latency at 20k
-    // claims) and depends on history.
-    let sql = format!(
-        "SELECT predicate_name, arguments, arguments_hash FROM (\n{}\n) AS scope\n ORDER BY predicate_name, arguments_hash",
-        selects.join("\nUNION ALL\n")
-    );
-    Ok((sql, binds))
+    Ok((selects.join("\nUNION ALL\n"), binds))
 }
 
 /// The conjunction that seeks one pattern's coordinates on the rows

@@ -11,7 +11,7 @@
     reason = "helper functions here fail fast on a broken fixture, and clippy exempts only `#[test]` functions"
 )]
 
-use morpholog_core::{Lint, lints};
+use morpholog_core::{ClaimInstance, EvalValue, Lint, Outcome, State, Transition, lints};
 use morpholog_surface::parse_program;
 
 fn lints_of(source: &str) -> Vec<Lint> {
@@ -38,6 +38,7 @@ fn unsupplied_missing(found: &[Lint]) -> Vec<&str> {
             | Lint::CaseWiderThanClaim { .. }
             | Lint::RequireRematch { .. }
             | Lint::NameUsedOnce { .. }
+            | Lint::RowsChangeOneFigure { .. }
             | Lint::LargeGrid { .. }
             | Lint::WildcardedCallUnderSum { .. }
             | Lint::OverlappingOrUnderSum { .. }
@@ -66,6 +67,7 @@ fn governing_finding(found: &[Lint]) -> Option<(&str, Vec<&str>)> {
         | Lint::CaseWiderThanClaim { .. }
         | Lint::RequireRematch { .. }
         | Lint::NameUsedOnce { .. }
+        | Lint::RowsChangeOneFigure { .. }
         | Lint::LargeGrid { .. }
         | Lint::WildcardedCallUnderSum { .. }
         | Lint::OverlappingOrUnderSum { .. }
@@ -2212,6 +2214,221 @@ fn a_name_used_once_in_a_transformation_is_a_hint() {
         let found = used_once(&format!("    require expense = expense\n{pattern}"));
         assert_eq!(found, [(1, "expnse".to_string())], "{pattern}");
     }
+}
+
+/// A hint's figure, and the names two rows agree on to lose a change.
+type LostChange = (String, Vec<String>);
+
+/// What `split` with `body` is told of its list, and what two rows do
+/// that take 4 each from an item of 15, on lines of their own.
+fn split_twice(body: &str) -> (Option<LostChange>, Option<Vec<EvalValue>>) {
+    let source = format!(
+        "program stock
+predicate Item(item: Subject, held: Decimal)
+    unique by (item)
+predicate Moves(item: Subject, times: Decimal)
+    unique by (item)
+intent Moved(item: Subject)
+intent Took(item: Subject, taken: Decimal)
+intent Left(item: Subject, left: Decimal)
+intent Line(item: Subject, line: Subject)
+define less(x, y) = (0 + x - y)
+transformation split(
+    shop, rows: Collection(item: Subject, taken: Decimal, line: Subject)
+):
+    for (item, taken, line) in rows:
+{body}
+"
+    );
+    let hint = lints_of(&source).into_iter().find_map(|l| match l {
+        Lint::RowsChangeOneFigure {
+            variable, alike, ..
+        } => Some((variable, alike)),
+        _ => None,
+    });
+    let ex = prepared(&parse_program(&source).expect("parses"));
+    let number = |n: i64| EvalValue::Decimal(n.into());
+    let item = || EvalValue::Subject("shelf".into());
+    let held = State::from_claims(vec![
+        ClaimInstance {
+            predicate: "Item".into(),
+            args: vec![item(), number(15)],
+        },
+        ClaimInstance {
+            predicate: "Moves".into(),
+            args: vec![item(), number(0)],
+        },
+    ]);
+    let rows = ["first", "second"]
+        .map(|line| EvalValue::Collection(vec![item(), number(4), EvalValue::Subject(line.into())]))
+        .to_vec();
+    let transition = Transition {
+        transformation_name: "split".into(),
+        args: vec![
+            EvalValue::Subject("shop".into()),
+            EvalValue::Collection(rows),
+        ],
+        actor: "clerk".into(),
+        decided_at: None,
+    };
+    let mut fresh = (0..).map(|n| format!("fresh_{n}").into());
+    let outcome = ex
+        .propose(&transition, &held, &mut fresh)
+        .expect("evaluates")
+        .expect("declared");
+    let after = match outcome {
+        Outcome::Accepted {
+            candidate_state, ..
+        } => Some(
+            candidate_state
+                .claims()
+                .into_iter()
+                .filter(|c| c.predicate.as_str() == "Item" && c.args[0] == item())
+                .map(|c| c.args[1].clone())
+                .collect(),
+        ),
+        Outcome::Rejected { .. } => None,
+    };
+    (hint, after)
+}
+
+/// No row sees another's change. Wherever the hint is given, two rows
+/// alike in the names it lists are admitted and leave 11 of 15: one
+/// change, not two (#1007).
+#[test]
+fn a_hint_of_a_lost_change_is_a_change_the_kernel_loses() {
+    for (body, alike) in [
+        (
+            "        bind Item(item, held)
+        let left = held - taken
+        retract Item(item, held)
+        admit Item(item, left)
+        admit Item(new Subject(), taken)",
+            "item taken",
+        ),
+        (
+            "        bind Item(item, held)
+        let same = held + 0
+        let left = less(same, taken)
+        retract Item(item, _)
+        admit Item(item, left)",
+            "item taken",
+        ),
+        (
+            "        let left = value Item(item, _) - taken
+        retract Item(item, _)
+        admit Item(item, left)",
+            "item taken",
+        ),
+        // Intents that do not refuse the second row: each names its line,
+        // a fresh subject, or is not reached.
+        (
+            "        bind Item(item, held)
+        let left = held - taken
+        retract Item(item, held)
+        admit Item(item, left)
+        emit Line(item, line)",
+            "item taken",
+        ),
+        (
+            "        let part = new Subject()
+        bind Item(item, held)
+        let left = held - taken
+        retract Item(item, held)
+        admit Item(item, left)
+        emit Line(item, part)",
+            "item taken",
+        ),
+        (
+            "        bind Item(item, held)
+        let left = held - taken
+        retract Item(item, held)
+        admit Item(item, left)
+        if taken > 10:
+            emit Moved(item)",
+            "item taken",
+        ),
+    ] {
+        let (hint, after) = split_twice(body);
+        let alike = alike.split(' ').map(String::from).collect();
+        assert_eq!(hint, Some(("left".to_string(), alike)), "{body}");
+        assert_eq!(after, Some(vec![EvalValue::Decimal(11.into())]), "{body}");
+    }
+}
+
+/// Silent where the act's own intent refuses the second row: one that
+/// names the claim alone, the figure too, or what the figure leaves, in
+/// the block that admits or around it.
+#[test]
+fn rows_an_intent_keeps_apart_are_no_hint() {
+    for emitted in ["Moved(item)", "Took(item, taken)", "Left(item, left)"] {
+        for body in [
+            format!(
+                "        bind Item(item, held)
+        let left = held - taken
+        retract Item(item, held)
+        admit Item(item, left)
+        emit {emitted}"
+            ),
+            format!(
+                "        bind Item(item, held)
+        let left = held - taken
+        if taken > 0:
+            retract Item(item, held)
+            admit Item(item, left)
+            emit {emitted}"
+            ),
+            format!(
+                "        bind Item(item, held)
+        let left = held - taken
+        emit {emitted}
+        if taken > 0:
+            retract Item(item, held)
+            admit Item(item, left)"
+            ),
+        ] {
+            assert_eq!(split_twice(&body), (None, None), "{body}");
+        }
+    }
+}
+
+/// Silent where two rows for one claim say the same thing: the new figure
+/// is the row's own, or rests on the stored one alone. And where the claim
+/// admitted is another than the one found, or the old one stays.
+#[test]
+fn rows_that_rest_on_no_stored_figure_are_no_hint() {
+    for body in [
+        "        bind Item(item, held)
+        retract Item(item, held)
+        admit Item(item, taken)",
+        "        bind Moves(item, times)
+        let next = times + 1
+        retract Moves(item, times)
+        admit Moves(item, next)",
+        "        let other = new Subject()
+        bind Item(item, held)
+        let left = held - taken
+        retract Item(item, held)
+        admit Item(other, left)",
+        "        bind Item(item, held)
+        let left = held - taken
+        admit Item(item, left)",
+    ] {
+        assert_eq!(split_twice(body).0, None, "{body}");
+    }
+}
+
+/// One claim for the whole list, found by the act's own parameter: every
+/// two rows that take alike meet on it.
+#[test]
+fn a_figure_every_row_changes_is_a_hint_with_no_key() {
+    let (hint, _) = split_twice(
+        "        bind Item(shop, held)
+        let left = held - taken
+        retract Item(shop, held)
+        admit Item(shop, left)",
+    );
+    assert_eq!(hint, Some(("left".to_string(), vec!["taken".to_string()])));
 }
 
 /// Silent where the name is used again, where the author wrote `_`, where

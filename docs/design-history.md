@@ -1831,3 +1831,33 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** #1019 and #1022. A base view showed 5000 kW under a field declared in MW as 5000, and a view for a claim the programme had dropped kept answering by the old rules.
 
 **Landed:** a base view now shows a field, and flags the row, by the same test a history view does, and that test grew from the stored value's tag to the whole value, held to the kernel's own reader over a grid of values of every kind. The flag is the last column, so the script applies over the views v0.0.23 wrote; the price is that a predicate gaining a field needs its one view dropped. The script drops the generated views and lookups it no longer creates, never with `CASCADE`, and refuses a schema whose generated views its catalogue does not account for: two programmes could share a schema before, and nothing recorded whose view was whose.
+
+### A live figure rests only on numbers Morpholog reads
+
+**Forced by:** #1025. A `NaN`, `1e3` or null written straight into the claims table gave a live view a total of NaN, 1000 or 0, and no error. No act can store one, but a view is read by people who did not see the edit.
+
+**Landed:** a live view reads a stored number by the base view's test, so every sum, comparison, extremum, calculation and shown field that meets such a text names its failure. Arithmetic copies its operands' text, and a longer read made calculations that compile today too large, so there the numbers are tested once, around the whole value, and around each branch of an `if` apart, since the branch not chosen reads none. The compiled checks of invariants read as before and leave the edit to `audit verify`.
+
+### A read of one key computes one key
+
+**Forced by:** #985. `inspect derived --where` worked out every row and kept one, so an application showing one order paid for the whole record, or kept its own copy of the figure.
+
+**Landed:** a read of one key is an evaluation of that key, not the whole read filtered. It is planned as an act whose parameter is the key: the planner and loader that serve a proposal's body fetch what the row rests on, and the kernel matches with the key fixed. The test that lets an invariant's case be seeded decides when that is sound, and where it cannot show it every key is matched as before, though only the asked one's figures are computed. One order's total among 5,000 went from 237 milliseconds to 20. A decimal key is compared after the match, because a row shows a fixed key as the caller spelt it. So a failure under another key no longer fails the read; a live view already answered so.
+
+### A hint where one act loses a change
+
+**Forced by:** #1007. An act over a list can split a stock item twice. Both rows work out the remainder from the item as it was before the act, the two equal remainders are one claim, and 15 becomes 19 with nothing refused.
+
+**Landed:** `check` gives a hint where a loop replaces a claim with a figure resting on both the stored figure and the row's own value. A wider hint, for any loop that reads and replaces a claim, would have been wrong about example 28's corrections. The hint says which of the row's names two rows must share, and the test sends the kernel those two rows: each hinted loop admits them and keeps one change. It is silent where an intent the loop emits would be the same for both, since the second refuses the act. It misses a loop that adds a fixed step for each row.
+
+### A refusal is worded alike by both evaluators
+
+**Forced by:** #1001, found by the generated states of #965. Where an act wrote `2` and a stored row of the same case held `2.0`, `explain` named the act's figure and `propose` the row's. Where old rows made a rule fail with an error in two cases, the two could name different ones.
+
+**Landed:** the queries that explain a refusal also say which case a row belongs to. The case's values are then reported as the act wrote them, and an error is taken from the earliest case. The generated test compares the two answers word for word, with no exception left.
+
+### A filtered claims read uses the indexes
+
+**Forced by:** #257. `inspect claims --where` compared every row of the predicate, though `provision indexes` had already put an index on many of the fields an application asks by.
+
+**Landed:** the filter asks each field by its stored value and by the key the indexes hold. PostgreSQL finds the rows through the index where there is one, and otherwise makes the plain comparison first, so a field with no index costs no more than before. Counting each row's fields still reads the whole predicate. It is kept, because a row of an older shape is an error and never a gap in the answer. Five rows among 250,000 went from 190 milliseconds to 35.

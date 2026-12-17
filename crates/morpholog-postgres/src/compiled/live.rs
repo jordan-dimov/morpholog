@@ -24,7 +24,7 @@ use super::{
     ScopeDraft, from_list, joined, lift, nested_scope, or_all, outside_consequent, quote_literal,
     render_claim, render_prop, seek_sql, tagged_sql, value_call_frame, value_sql, violated,
 };
-use crate::sql_views::{column_sql_at, stored_kind_test};
+use crate::sql_views::{column_sql_at, shown_test};
 
 /// One live view's body: the `SELECT` that computes the derived claim's
 /// rows, and the metadata columns it leads with.
@@ -60,7 +60,7 @@ pub(crate) fn compile_derived(
 ) -> Result<LiveDerived, CompileReason> {
     let mut ctx = Ctx::fresh(decls, defs);
     ctx.binding_calls = true;
-    ctx.computed_targets = true;
+    ctx.live = true;
     ctx.in_domain = true;
     let domain = render_prop(&derived.domain, Env::new(), &mut ctx);
     ctx.in_domain = false;
@@ -119,7 +119,7 @@ pub(crate) fn compile_derived(
         // scale while its column is the raw JSON, and an `Any` value has no
         // kind to decode, so those keys keep the value key alone.
         if !matches!(kind, PredicateArgKind::Collection)
-            && let Some(test) = stored_kind_test(kind, &claim, col.position)
+            && let Some(test) = shown_test(kind, &claim, col.position)
         {
             let lead = format!(
                 "CASE WHEN {test} THEN {} END",
@@ -128,7 +128,7 @@ pub(crate) fn compile_derived(
             decoded.push(format!("{lead} AS k{i}"));
             leads.push(lead);
             column = format!("{KEYS}.k{i}");
-            if let Some(test) = stored_kind_test(kind, &format!("{KEYS}."), i) {
+            if let Some(test) = shown_test(kind, &format!("{KEYS}."), i) {
                 failures.push((format!("(({test}) IS NOT TRUE)"), "value"));
             }
         }
@@ -452,7 +452,7 @@ fn column_value(col: &ColRef, kind: &PredicateArgKind) -> Result<(String, String
         return Err(refused());
     }
     let qualifier = format!("{}.", col.alias);
-    let held = stored_kind_test(kind, &qualifier, col.position).ok_or_else(refused)?;
+    let held = shown_test(kind, &qualifier, col.position).ok_or_else(refused)?;
     let decoded = column_sql_at(kind, &qualifier, col.position).expr;
     Ok((
         format!("(CASE WHEN {held} THEN {decoded} END)"),

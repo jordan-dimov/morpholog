@@ -68,8 +68,10 @@ pub(super) fn row_target(
     ctx: &mut Ctx<'_>,
 ) -> Result<(String, bool), CompileReason> {
     let start = ctx.pending.len();
+    let read = ctx.numbers.len();
     let mut sums = Vec::new();
-    let dd = render(expr, env, ctx, &mut sums)?;
+    let mut dd = render(expr, env, ctx, &mut sums)?;
+    dd.amount = over_numbers(dd.amount, read, ctx);
     if !sums.is_empty() {
         return Err(CompileReason::SumShape {
             detail: "a computed target with an aggregate of its own",
@@ -110,8 +112,8 @@ pub(super) fn unit_sql(unit: Option<&str>) -> String {
 
 /// A stored value's amount where it is held in `unit`, NULL elsewhere,
 /// and the test for elsewhere.
-pub(super) fn amount_in(col: &super::ColRef, unit: &Unit) -> (String, String) {
-    let (amount, carried) = runtime_dd(col);
+pub(super) fn amount_in(col: &super::ColRef, unit: &Unit, ctx: &Ctx<'_>) -> (String, String) {
+    let (amount, carried) = runtime_dd(col, ctx.live);
     let held = format!(
         "({carried}) IS NOT DISTINCT FROM {}",
         unit_sql(Some(unit.as_str()))
@@ -130,8 +132,10 @@ pub(super) fn computed_operand(
     ctx: &mut Ctx<'_>,
 ) -> Result<Operand, CompileReason> {
     let start = ctx.pending.len();
+    let read = ctx.numbers.len();
     let mut sums = Vec::new();
     let mut dd = render(expr, env, ctx, &mut sums)?;
+    dd.amount = over_numbers(dd.amount, read, ctx);
     if dd.rat && ctx.materialise {
         // The decimal that holds the exact value, NULL where none does:
         // the kernel refuses to keep such a value, naming it.
@@ -235,7 +239,12 @@ fn render(
                         });
                     }
                 };
-                let (amount, unit) = runtime_dd(col);
+                // Arithmetic repeats its operands' text, so the number is
+                // tested once, around the whole value.
+                if ctx.live {
+                    ctx.numbers.push(holds_number(col));
+                }
+                let (amount, unit) = runtime_dd(col, false);
                 Ok(Dd {
                     amount,
                     unit,
@@ -279,7 +288,7 @@ fn render(
             // amount, as a target of another kind does. The compiled
             // checks hand a binding that raises to the kernel, which is
             // given no account of a body's, so there it stays refused.
-            let body = if ctx.computed_targets {
+            let body = if ctx.live {
                 std::mem::take(body)
             } else {
                 Vec::new()
@@ -315,11 +324,10 @@ fn render(
             let l = render(left, env, ctx, sums)?;
             let r = render(right, env, ctx, sums)?;
             within_budget(&[&l, &r])?;
-            if ctx.computed_targets && (matches!(op, ArithOp::Div | ArithOp::Mod) || l.rat || r.rat)
-            {
+            if ctx.live && (matches!(op, ArithOp::Div | ArithOp::Mod) || l.rat || r.rat) {
                 rat_arith(*op, &l, &r)
             } else {
-                arith(*op, &l, &r, ctx.computed_targets)
+                arith(*op, &l, &r, ctx.live)
             }
         }
         ValueExpr::Call { builtin, args } => {
@@ -337,9 +345,7 @@ fn render(
             within_budget(&rendered.iter().collect::<Vec<_>>())?;
             // A live view's `round` is exact: its multiple need not be a
             // decimal, and no kernel stands behind the view to decide.
-            if rendered.iter().any(|d| d.rat)
-                || (ctx.computed_targets && *builtin == Builtin::Round)
-            {
+            if rendered.iter().any(|d| d.rat) || (ctx.live && *builtin == Builtin::Round) {
                 rat_call(*builtin, &rendered)
             } else {
                 call(*builtin, &rendered)
@@ -363,15 +369,21 @@ fn render(
             when,
             then,
             otherwise,
-        } if ctx.computed_targets => {
+        } if ctx.live => {
             let mut laterals = Vec::new();
             let (holds, probes) = super::live::choice_test(when, env, ctx, &mut laterals)?;
             ctx.pending
                 .extend(laterals.into_iter().map(Pending::Covered));
             let holds = read_once(&holds, ctx);
             let raises = (!probes.is_empty()).then(|| raised(&probes, ctx));
-            let x = render(then, env, ctx, sums)?;
-            let y = render(otherwise, env, ctx, sums)?;
+            // Each branch's stored numbers are tested inside it: the
+            // branch not chosen reads none.
+            let read = ctx.numbers.len();
+            let mut x = render(then, env, ctx, sums)?;
+            x.amount = over_numbers(x.amount, read, ctx);
+            let read = ctx.numbers.len();
+            let mut y = render(otherwise, env, ctx, sums)?;
+            y.amount = over_numbers(y.amount, read, ctx);
             within_budget(&[&x, &y])?;
             if x.flavour != y.flavour {
                 return Err(across_flavours("a choice"));
@@ -416,11 +428,41 @@ fn raised(probes: &[Probe], ctx: &mut Ctx<'_>) -> String {
     read_once(&super::or_all(&conditions), ctx)
 }
 
-fn runtime_dd(col: &super::ColRef) -> (String, String) {
+/// Whether the decimal or quantity stored at a position holds a number
+/// the kernel reads. A value of another kind passes: the arithmetic
+/// itself fails on it, and only where it is used.
+fn holds_number(col: &super::ColRef) -> String {
+    let at = super::tagged_sql(col);
+    format!(
+        "CASE {at} ->> 'type' WHEN 'decimal' THEN {} WHEN 'quantity' THEN {} ELSE true END",
+        super::number_test(&at, "value"),
+        super::number_test(&format!("{at} -> 'value'"), "amount")
+    )
+}
+
+/// `amount`, NULL where a stored number it was computed from, one noted
+/// since `start`, is none.
+fn over_numbers(amount: String, start: usize, ctx: &mut Ctx<'_>) -> String {
+    let mut tests: Vec<String> = ctx.numbers.drain(start..).collect();
+    tests.sort();
+    tests.dedup();
+    if tests.is_empty() {
+        return amount;
+    }
+    format!("(CASE WHEN {} THEN {amount} END)", tests.join(" AND "))
+}
+
+fn runtime_dd(col: &super::ColRef, strict: bool) -> (String, String) {
     let (a, p) = (&col.alias, col.position);
     (
         format!(
-            "(CASE {a}.arguments -> {p} ->> 'type' WHEN 'decimal' THEN ({a}.arguments -> {p} ->> 'value')::numeric WHEN 'quantity' THEN ({a}.arguments -> {p} -> 'value' ->> 'amount')::numeric END)"
+            "(CASE {a}.arguments -> {p} ->> 'type' WHEN 'decimal' THEN {} WHEN 'quantity' THEN {} END)",
+            super::number_sql(&format!("{a}.arguments -> {p}"), "value", strict),
+            super::number_sql(
+                &format!("{a}.arguments -> {p} -> 'value'"),
+                "amount",
+                strict
+            )
         ),
         format!(
             "(CASE WHEN {a}.arguments -> {p} ->> 'type' = 'quantity' THEN {a}.arguments -> {p} -> 'value' ->> 'unit' END)"
@@ -430,12 +472,12 @@ fn runtime_dd(col: &super::ColRef) -> (String, String) {
 
 /// A decimal- or quantity-declared position's amount and the unit its
 /// value carries; none for a position of another kind.
-pub(super) fn column_dd(col: &super::ColRef) -> Option<(String, String)> {
+pub(super) fn column_dd(col: &super::ColRef, ctx: &Ctx<'_>) -> Option<(String, String)> {
     matches!(
         col.kind,
         PredicateArgKind::Decimal | PredicateArgKind::Quantity(_)
     )
-    .then(|| runtime_dd(col))
+    .then(|| runtime_dd(col, ctx.live))
 }
 
 /// A decimal or quantity literal's amount and unit; none for another.

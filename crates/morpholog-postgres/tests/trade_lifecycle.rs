@@ -181,8 +181,8 @@ async fn timeline(pool: &PgPool, at: Option<Uuid>) -> Vec<ClaimInstance> {
     let program = morpholog_test_support::validated(&source);
     let predicate = trade_lifecycle::terms_timeline().predicate;
     let rows = match at {
-        Some(tid) => list_derived_at(pool, &program, predicate.as_str(), tid).await,
-        None => list_derived(pool, &program, predicate.as_str()).await,
+        Some(tid) => list_derived_at(pool, &program, predicate.as_str(), tid, &[]).await,
+        None => list_derived(pool, &program, predicate.as_str(), &[]).await,
     };
     rows.unwrap()
         .expect("the programme derives it")

@@ -11,8 +11,12 @@ use crate::definitions::DefinitionTable;
 use crate::eval::{
     EvalContext, EvalError, Failure, Memo, Numbering, eval_value, find_failure, find_matches,
 };
-use crate::ir::{Definition, DerivedClaim, Invariant, Prop, Var};
-use crate::propose::WitnessBinding;
+use crate::impact::may_fix;
+use crate::ir::{
+    Definition, DerivedClaim, Invariant, Prop, Stmt, Subject, Transformation, TransformationName,
+    Var,
+};
+use crate::propose::{Transition, WitnessBinding};
 use crate::state::{Bindings, Bound, ClaimInstance, EvalValue, EvalValueOrd, State, StateRef};
 
 /// Evaluate an invariant against a state. Returns true if the invariant
@@ -309,6 +313,84 @@ fn in_invariant_context<T>(
     body(&ctx)
 }
 
+/// The keys `filters` fixes before the domain is matched, each with its
+/// value: none unless [`may_fix`] shows that matching with them gives the
+/// rows matching without them would keep. A row shows a fixed key as the
+/// filter spells it, so only a kind with one spelling for a value is
+/// fixed; another is compared after the match.
+fn fixed_keys(
+    derived: &DerivedClaim,
+    definitions: &[Definition],
+    filters: &[(usize, EvalValue)],
+) -> BTreeMap<Var, EvalValue> {
+    let mut fixed = BTreeMap::new();
+    for (position, value) in filters {
+        let one_spelling = match value {
+            EvalValue::Subject(_)
+            | EvalValue::Bool(_)
+            | EvalValue::Date(_)
+            | EvalValue::Timestamp(_)
+            | EvalValue::Duration(_) => true,
+            EvalValue::Decimal(_)
+            | EvalValue::Fraction(_)
+            | EvalValue::Quantity { .. }
+            | EvalValue::CalendarSpan(_)
+            | EvalValue::Collection(_) => false,
+        };
+        if let Some(key) = derived.keys.get(*position)
+            && one_spelling
+        {
+            fixed.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    let names: Vec<&Var> = fixed.keys().collect();
+    if may_fix(&derived.domain, &names, definitions) {
+        fixed
+    } else {
+        BTreeMap::new()
+    }
+}
+
+/// The body of an act that reads what [`enumerate_derived`] reads under
+/// `filters`, with the fixed keys as its parameters: what an adapter loads
+/// for the one it loads for the other. `None` when no key is fixed, so the
+/// read is of everything.
+pub(crate) fn keyed_read(
+    derived: &DerivedClaim,
+    definitions: &[Definition],
+    filters: &[(usize, EvalValue)],
+) -> Option<(Transformation, Transition)> {
+    let fixed = fixed_keys(derived, definitions, filters);
+    if fixed.is_empty() {
+        return None;
+    }
+    let (parameters, args): (Vec<Var>, Vec<EvalValue>) = fixed.into_iter().unzip();
+    let name = TransformationName::from(derived.predicate.to_string());
+    let mut body = vec![Stmt::Require {
+        prop: derived.domain.clone(),
+        name: None,
+    }];
+    // Under a name no source can spell, so it hides no parameter.
+    body.extend(derived.values.iter().map(|value| Stmt::Let {
+        name: Var::from("=".to_string()),
+        value: value.expr.clone(),
+    }));
+    Some((
+        Transformation {
+            name: name.clone(),
+            declared_kinds: vec![None; parameters.len()],
+            parameters,
+            body,
+        },
+        Transition {
+            transformation_name: name,
+            args,
+            actor: Subject::from(String::new()),
+            decided_at: None,
+        },
+    ))
+}
+
 /// Enumerate a derived claim against current admitted state. Returns
 /// one [`ClaimInstance`] per distinct key tuple, in deterministic key
 /// order.
@@ -317,20 +399,26 @@ fn in_invariant_context<T>(
 /// each [`crate::DerivedValue::expr`] evaluated under that key.
 ///
 /// Evaluation errors propagate, as does a key the domain leaves unbound.
-/// The rows are *not* added to `state.claims`.
+/// The rows are *not* added to `state.claims`. `filters` keeps the rows
+/// whose argument at each position equals the value beside it, and a key
+/// it drops has no value evaluated.
 pub(crate) fn enumerate_derived(
     derived: &DerivedClaim,
     state: &State,
     definitions: &[Definition],
+    filters: &[(usize, EvalValue)],
 ) -> Result<Vec<ClaimInstance>, EvalError> {
     // A derived claim reads one state with no transition in scope, so
     // `actor` is `UnboundActor` and `pre(...)` is `PreStateUnavailable`.
-    let empty_bindings = Bindings::new();
+    let fixed: Bindings = fixed_keys(derived, definitions, filters)
+        .into_iter()
+        .map(|(key, value)| (key, Bound::from(value)))
+        .collect();
     let index = DefinitionTable::new(definitions);
     // One memo for the domain and every row: a figure that does not
     // depend on the key is computed once.
     let memo = Memo::default();
-    let domain_ctx = EvalContext::new(state, None, &empty_bindings, None, index).with_memo(&memo);
+    let domain_ctx = EvalContext::new(state, None, &fixed, None, index).with_memo(&memo);
     let raw_bindings = find_matches(&derived.domain, &domain_ctx)?;
 
     let mut key_tuples: BTreeSet<Vec<EvalValueOrd>> = BTreeSet::new();
@@ -345,7 +433,12 @@ pub(crate) fn enumerate_derived(
             })?;
             tuple.push(EvalValueOrd((**v).clone()));
         }
-        key_tuples.insert(tuple);
+        let asked = filters
+            .iter()
+            .all(|(i, wanted)| tuple.get(*i).is_none_or(|key| key.0 == *wanted));
+        if asked {
+            key_tuples.insert(tuple);
+        }
     }
 
     let mut out: Vec<ClaimInstance> = Vec::with_capacity(key_tuples.len());
@@ -373,10 +466,15 @@ pub(crate) fn enumerate_derived(
             }
             args.push(v);
         }
-        out.push(ClaimInstance {
-            predicate: derived.predicate.clone(),
-            args,
-        });
+        if filters
+            .iter()
+            .all(|(i, wanted)| args.get(*i) == Some(wanted))
+        {
+            out.push(ClaimInstance {
+                predicate: derived.predicate.clone(),
+                args,
+            });
+        }
     }
     Ok(out)
 }
