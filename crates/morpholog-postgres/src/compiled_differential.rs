@@ -822,6 +822,23 @@ transformation open(b):
 transformation line(b, status, v):
     admit Line(b, status, v)
 ",
+    // An implication whose antecedent binds no row. With nothing flagged
+    // and nothing marked it holds, so an unrelated note is admitted; once
+    // a flag stands, the consequent is checked, and its division by a
+    // zero rate raises as the kernel's does.
+    "program filter_only_implication
+predicate Flag(x: Subject)
+predicate Rate(m: Subject, d: Decimal)
+predicate Note(x: Subject)
+invariant flags_need_a_rate:
+    (exists x: Flag(x)) implies (exists m: Rate(m, d) and 10 / d >= 0)
+transformation note(x):
+    admit Note(x)
+transformation flag(x):
+    admit Flag(x)
+transformation rate(m, d):
+    admit Rate(m, d)
+",
 ];
 
 #[tokio::test]
