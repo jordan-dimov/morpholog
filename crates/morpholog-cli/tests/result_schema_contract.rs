@@ -1581,6 +1581,7 @@ fn outbox_row_serializes_as_pinned() {
         compensation_transition_id: None,
         locked_by: Some("worker-1".to_string()),
         lock_expires_at: Some("2026-06-01T12:00:30Z".parse::<jiff::Timestamp>().unwrap()),
+        lease_count: 1,
     };
     assert_golden("outbox_row.json", &to_value(&row));
     // The claim and update wrappers, built as commands/outbox.rs does.

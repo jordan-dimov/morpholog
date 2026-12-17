@@ -408,6 +408,8 @@ A reader may skip the control rows by name and rely on it. A row is a control ro
 
 The operator's read of delivery state: the intents awaiting delivery (`--status pending`, the default), or `in-progress`, `delivered`, `failed` or `all`, narrowed by `--intent-type`, in enqueue order, as an array of `outbox_row` objects, the same shape `outbox claim` returns inside `row`. Read the outbox this way; do not claim rows to see them, since a claim leases the row and holds it from the deliverer. The lease protocol itself is `outbox claim` / `complete` / `release`, for an external deliverer that is not a Rust `Deliverer`. `--as-of` does not apply: the outbox is delivery state, not claim state.
 
+`attempt_count` counts the outcomes a worker recorded: delivered, failed for now, or failed for good. `lease_count` counts the times a worker leased the row for delivery, from migration 040 on, so a row enqueued earlier counts from 0. The two say different things. A lease does not show that the worker reached the receiver, and a lease given back at shutdown or one still held records no outcome, so no figure follows from their difference. A row with more leases than it needed had a lease run out or given back; delivery is at least once, and the receiver's deduplication on `idempotency_key` is what makes that harmless. Leases taken to compensate are not counted.
+
 ### Restricting who may assert an actor
 
 Gateway attestation records which login role vouched for an actor. It does not restrict which actors a role may name, and by default any role may name any actor - which is fine until a rule depends on two actors being different people, at which point one application holding one connection can satisfy it alone.

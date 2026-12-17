@@ -1222,7 +1222,8 @@
         "next_attempt_at",
         "compensation_transition_id",
         "locked_by",
-        "lock_expires_at"
+        "lock_expires_at",
+        "lease_count"
       ],
       "properties": {
         "intent_id": { "type": "string", "format": "uuid" },
@@ -1240,7 +1241,12 @@
         "next_attempt_at": { "type": ["string", "null"], "format": "date-time" },
         "compensation_transition_id": { "type": ["string", "null"], "format": "uuid" },
         "locked_by": { "type": ["string", "null"] },
-        "lock_expires_at": { "type": ["string", "null"], "format": "date-time" }
+        "lock_expires_at": { "type": ["string", "null"], "format": "date-time" },
+        "lease_count": {
+          "description": "Delivery leases taken on the row since migration 040: a row enqueued before it counts from 0. Not attempts, since a lease does not show the worker reached the receiver; compensation leases are not counted.",
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "outbox_claim": {

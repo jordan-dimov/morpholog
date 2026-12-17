@@ -1507,6 +1507,7 @@ class OutboxRow:
     compensation_transition_id: str | None
     locked_by: str | None
     lock_expires_at: datetime | None
+    lease_count: int
 
     @classmethod
     def from_json(cls, payload: object) -> OutboxRow:
@@ -1530,6 +1531,7 @@ class OutboxRow:
                 "compensation_transition_id",
                 "locked_by",
                 "lock_expires_at",
+                "lease_count",
             },
         )
         return cls(
@@ -1549,6 +1551,7 @@ class OutboxRow:
             compensation_transition_id=data.nullable_text("compensation_transition_id"),
             locked_by=data.nullable_text("locked_by"),
             lock_expires_at=data.nullable_timestamp("lock_expires_at"),
+            lease_count=data.integer("lease_count"),
         )
 
 

@@ -650,6 +650,7 @@ async fn a_view_that_divided_before_the_migration_fails_naming_the_fix() {
              morpholog.dec_budget_v1(numeric),
              morpholog.rat_v1(numeric),
              morpholog.rat_norm_v1(numeric, numeric);
+         ALTER TABLE morpholog.outbox DROP COLUMN lease_count;
          DELETE FROM morpholog.schema_migrations WHERE version >= 34;",
     )
     .execute(&pool)
@@ -1500,4 +1501,58 @@ async fn only_these_functions_name_the_schema_as_their_caller() {
         "decimal_round_v2",
     ];
     assert_eq!(found, allowed);
+}
+
+/// A row enqueued before migration 040 keeps its attempts and counts its
+/// leases from zero: the count starts at the migration, not before it.
+/// Its own database, since the test takes the column away.
+#[tokio::test]
+async fn migration_040_counts_leases_from_zero_on_a_row_with_attempts() {
+    let Ok(base) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let name = format!("morpholog_lease_count_{}", std::process::id());
+    let name = name.as_str();
+    let admin = morpholog_postgres::with_connection_defaults(&with_database(&base, "postgres"));
+    let admin_pool = sqlx::PgPool::connect(&admin).await.expect("maintenance db");
+    ddl(
+        &admin_pool,
+        format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+    )
+    .await
+    .unwrap();
+    ddl(&admin_pool, format!("CREATE DATABASE {name}"))
+        .await
+        .unwrap();
+    let pool = sqlx::PgPool::connect(&morpholog_postgres::with_connection_defaults(
+        &with_database(&base, name),
+    ))
+    .await
+    .unwrap();
+    morpholog_postgres::initialise_schema(&pool).await.unwrap();
+    common::commit_entry(&pool, "e1").await;
+    sqlx::raw_sql(
+        "UPDATE morpholog.outbox SET attempt_count = 3;
+         ALTER TABLE morpholog.outbox DROP COLUMN lease_count;
+         DELETE FROM morpholog.schema_migrations WHERE version = 40;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    morpholog_postgres::apply_migrations(&pool).await.unwrap();
+    let rows: Vec<(i32, i32)> =
+        sqlx::query_as("SELECT lease_count, attempt_count FROM morpholog.outbox")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    pool.close().await;
+    ddl(
+        &admin_pool,
+        format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+    )
+    .await
+    .unwrap();
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|r| *r == (0, 3)), "{rows:?}");
 }

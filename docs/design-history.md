@@ -1873,3 +1873,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** Glasshouse (#1028). A delivery is declared and then acted on, and the act relies on the declaration. `explain` judged one act against the record as it is, so it refused the second act of a pair that `transact` would admit, and no dry run could show the pair's verdict.
 
 **Landed:** `explain --acts`, the session's `explain_acts` and the client's `explain_acts(acts)`, over the acts `transact` reads. The kernel threads each admissible act's candidate state into the next act, so the explanation observes one evaluation per act and reconstructs nothing; the answer ends at the first refusal. The load is `transact`'s own batch scope, shared, read in one read-only snapshot whose start is every act's decision time. Nothing is written. Tests hold it to `transact` on the same record: the same act refused for the same rule, or every act admitted.
+
+### A lease that ran out leaves a trace
+
+**Forced by:** the InvenTree spike's outbox failure tests (#736). A worker leased a row, the receiver applied the effect, and the worker died before recording it. Another worker delivered the row again, and it then read as delivered at attempt 1, though the receiver saw it twice.
+
+**Landed:** migration 040 adds `lease_count`, the delivery leases taken on a row, counted in the claim that takes the lease. It is not an attempt count and nothing is derived from the two: a lease given back at shutdown records no outcome either. Rows enqueued earlier count from 0, and compensation leases are not counted.

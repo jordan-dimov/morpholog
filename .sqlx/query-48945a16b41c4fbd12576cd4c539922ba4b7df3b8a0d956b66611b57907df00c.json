@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE morpholog.outbox\n         SET status='in_progress',\n             locked_by=$1,\n             lock_expires_at=now() + ($2::bigint * interval '1 second')\n         WHERE intent_id = (\n             SELECT intent_id\n             FROM morpholog.outbox\n             WHERE intent_type=$3\n               AND (\n                   (status='pending'\n                    AND (next_attempt_at IS NULL OR next_attempt_at <= $4))\n                OR (status='in_progress'\n                    AND lock_expires_at < now())\n               )\n             ORDER BY enqueued_at, intent_id\n             LIMIT 1\n             FOR UPDATE SKIP LOCKED\n         )\n         RETURNING intent_id, transition_id, intent_type, arguments,\n                   idempotency_key, status, attempt_count, enqueued_at,\n                   last_attempt_at, delivered_at, failed_at, failure_reason,\n                   next_attempt_at, compensation_transition_id, locked_by,\n                   lock_expires_at",
+  "query": "SELECT intent_id, transition_id, intent_type, arguments,\n                idempotency_key, status, attempt_count, enqueued_at,\n                last_attempt_at, delivered_at, failed_at, failure_reason,\n                next_attempt_at, compensation_transition_id, locked_by, lock_expires_at, lease_count\n         FROM morpholog.outbox\n         WHERE ($1::text IS NULL OR status = $1)\n           AND ($2::text IS NULL OR intent_type = $2)\n         ORDER BY enqueued_at, intent_id",
   "describe": {
     "columns": [
       {
@@ -178,14 +178,23 @@
             "name": "lock_expires_at"
           }
         }
+      },
+      {
+        "ordinal": 16,
+        "name": "lease_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "morpholog.outbox",
+            "name": "lease_count"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
         "Text",
-        "Int8",
-        "Text",
-        "Timestamptz"
+        "Text"
       ]
     },
     "nullable": [
@@ -204,8 +213,9 @@
       true,
       true,
       true,
-      true
+      true,
+      false
     ]
   },
-  "hash": "fe841ed359f1ad258d647cd36a3322ec93ee92fa5179f5f6229e59c92bc44718"
+  "hash": "48945a16b41c4fbd12576cd4c539922ba4b7df3b8a0d956b66611b57907df00c"
 }
