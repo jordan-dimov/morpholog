@@ -11,7 +11,10 @@
     reason = "helper functions here fail fast on a broken fixture, and clippy exempts only `#[test]` functions"
 )]
 
-use morpholog_core::{EvalValue, Explanation, Program, Rejection, Subject, Transition, Verdict};
+use morpholog_core::{
+    Compared, EvalValue, Explanation, Program, Rejection, Subject, Transition, Verdict,
+    WitnessBinding,
+};
 use morpholog_postgres::{
     PgAtomicOutcome, PgError, PgPool, PgProgram, Proposal, explain_acts_against_pg,
     propose_all_against_pg,
@@ -32,11 +35,17 @@ predicate Flagged(account: Subject)
 predicate Cleared(account: Subject)
 predicate Ticket(account: Subject, ticket: Subject)
 predicate Stamp(account: Subject, at: Timestamp)
+predicate Limit(account: Subject, cap: Decimal)
+    unique by (account)
+predicate Spend(account: Subject, ref: Subject, amount: Decimal)
 
 intent Posted(account: Subject)
 
 invariant a_flag_is_cleared:
     Flagged(a) implies Cleared(a)
+
+invariant spending_within_its_limit:
+    Limit(a, cap) implies sum(n | Spend(a, _, n)) <= cap
 
 transformation open(id):
     admit Account(id)
@@ -66,6 +75,12 @@ transformation draw(account):
 
 transformation stamp(account):
     admit Stamp(account, decided_at)
+
+transformation set_limit(account, cap):
+    admit Limit(account, cap)
+
+transformation spend(account, ref, amount):
+    admit Spend(account, ref, amount)
 
 transformation stamped(account):
     bind Stamp(account, at)
@@ -126,8 +141,28 @@ fn refused_by(explanation: &Explanation) -> Option<String> {
     }
 }
 
+/// What a refusal blames: the bindings and the values compared.
+type Blamed = (Vec<WitnessBinding>, Option<Compared>, Vec<Compared>);
+
+fn blamed(explanation: &Explanation) -> Blamed {
+    match &explanation.verdict {
+        Verdict::Rejected(Rejection::Invariant(r)) => (
+            r.witness.clone(),
+            r.compared.clone(),
+            r.compared_branches.clone(),
+        ),
+        Verdict::Rejected(Rejection::Gate(r)) => (
+            r.witness.clone(),
+            r.compared.clone(),
+            r.compared_branches.clone(),
+        ),
+        Verdict::Admissible | Verdict::Rejected(Rejection::Error(_)) => (vec![], None, vec![]),
+    }
+}
+
 /// Explain, then transact the same acts on the same record: the two
-/// stop at the same act for the same rule, or both admit every act.
+/// stop at the same act for the same rule, blaming the same bindings and
+/// values, or both admit every act.
 async fn agree(pool: &PgPool, pg: &PgProgram, acts: &[Proposal]) -> Vec<Explanation> {
     let explained = explain(pool, pg, acts).await;
     match propose_all_against_pg(pool, pg, acts).await.unwrap() {
@@ -138,11 +173,19 @@ async fn agree(pool: &PgPool, pg: &PgProgram, acts: &[Proposal]) -> Vec<Explanat
                 "{explained:?}"
             );
         }
-        PgAtomicOutcome::Rejected { act, rule, .. } => {
+        PgAtomicOutcome::Rejected {
+            act,
+            rule,
+            witness,
+            compared,
+            compared_branches,
+            ..
+        } => {
             assert_eq!(explained.len() as u64, act, "{explained:?}");
             let (last, earlier) = explained.split_last().unwrap();
             assert!(earlier.iter().all(|e| refused_by(e).is_none()));
             assert_eq!(refused_by(last), rule, "{last:?}");
+            assert_eq!(blamed(last), (witness, compared, compared_branches));
         }
     }
     explained
@@ -300,4 +343,35 @@ async fn an_empty_or_unknown_batch_is_an_input_error_as_in_transact() {
         explain_acts_against_pg(&pool, &pg, &[act("nope", vec![])]).await,
         Err(PgError::UnknownTransformation { .. })
     ));
+}
+
+#[tokio::test]
+async fn a_figure_an_earlier_act_stages_is_blamed_as_transact_blames_it() {
+    let pool = test_pool().await;
+    let pg = common::pg_program(fixture());
+    reset_db(&pool).await;
+    let a = subj("acct_a");
+    let limited = propose_all_against_pg(&pool, &pg, &[act("set_limit", vec![a.clone(), dec(10)])])
+        .await
+        .unwrap();
+    assert!(matches!(limited, PgAtomicOutcome::Committed { .. }));
+    // Six fits the limit alone; five more does not, only because of the six.
+    let explained = agree(
+        &pool,
+        &pg,
+        &[
+            act("spend", vec![a.clone(), subj("r1"), dec(6)]),
+            act("spend", vec![a, subj("r2"), dec(5)]),
+        ],
+    )
+    .await;
+    assert_eq!(explained.len(), 2);
+    assert_eq!(
+        refused_by(&explained[1]).as_deref(),
+        Some("spending_within_its_limit")
+    );
+    let (witness, compared, _) = blamed(&explained[1]);
+    assert!(!witness.is_empty(), "{explained:?}");
+    let compared = compared.expect("the sum against the cap");
+    assert_eq!((compared.left, compared.right), (dec(11), dec(10)));
 }

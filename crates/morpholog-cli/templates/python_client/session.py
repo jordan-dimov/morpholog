@@ -31,6 +31,7 @@ list for its whole lifetime.
 from __future__ import annotations
 
 import collections
+import functools
 import json
 import os
 import queue
@@ -147,9 +148,11 @@ def _decode_explanation(payload: object, expected_row: int) -> envelopes.Explana
         ) from None
 
 
-def _decode_explained_acts(payload: object, expected_row: int) -> envelopes.ExplainedActs:
+def _decode_explained_acts(
+    payload: object, expected_row: int, *, requested: int
+) -> envelopes.ExplainedActs:
     """The explain_acts decoder: the explanations, matched to the row
-    THIS caller sent."""
+    THIS caller sent and to the number of acts it sent."""
     if not isinstance(payload, dict) or payload.get("row") != expected_row:
         raise _ResponseContract(
             "an explain_acts response did not match the request row",
@@ -157,7 +160,7 @@ def _decode_explained_acts(payload: object, expected_row: int) -> envelopes.Expl
             f"to request {expected_row}",
         )
     try:
-        return envelopes.ExplainedActs.from_json(payload)
+        return envelopes.ExplainedActs.answering(payload, requested)
     except envelopes.EnvelopeError as exc:
         raise _ResponseContract(
             "an explain_acts response did not match the explained_acts contract",
@@ -773,7 +776,8 @@ class Session:
         and state. A malformed or empty batch raises
         ``MorphologRequestError``, as for ``transact``."""
         body: dict[str, object] = {"op": "explain_acts", "acts": [dict(a) for a in acts]}
-        return self._exchange(body, commitful=False, decode=_decode_explained_acts)
+        decode = functools.partial(_decode_explained_acts, requested=len(acts))
+        return self._exchange(body, commitful=False, decode=decode)
 
     def submit(
         self, request: Request, actor: str, explain_on_reject: bool = False

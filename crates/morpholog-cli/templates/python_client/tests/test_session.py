@@ -433,6 +433,15 @@ class TranscriptConversation(SessionHarness):
             self.assertIsNone(s._poisoned)
         self.assertEqual(json.loads(self.recorded()[0]), {"op": "explain_acts", "acts": acts})
 
+    def test_an_explain_acts_answer_short_of_the_acts_sent_is_a_broken_contract(self):
+        # The stub explains one act and admits it; two were sent.
+        acts = [{"transformation": "open", "actor": "teller", "args_named": {"id": i}} for i in "ab"]
+        with self.session("explain_acts") as s:
+            with self.assertRaises(MorphologError) as err:
+                s.explain_acts(acts)
+            self.assertIn("1 explanations for 2 acts", str(err.exception))
+            self.assertIsNotNone(s._poisoned)
+
     def test_an_explain_acts_for_the_wrong_row_is_plain_error_and_poisons(self):
         with self.session("wrong_row") as s:
             with self.assertRaises(MorphologError) as err:

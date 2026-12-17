@@ -947,7 +947,8 @@ class Morpholog:
         ndjson = "".join(json.dumps(act) + "\n" for act in acts)
         args = ["explain", self.file, "--acts", "-", "--json", "--database-url", self.database_url]
         proc = self._run(args, stdin=ndjson, timeout=self.timeout)
-        return envelopes.ExplainedActs.from_json(json.loads(self._decided(proc, args)))
+        payload = json.loads(self._decided(proc, args))
+        return envelopes.ExplainedActs.answering(payload, len(acts))
 
     # ------------------------------------------------------------
     # Reading governed state back.
