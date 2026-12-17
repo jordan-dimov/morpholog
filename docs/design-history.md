@@ -1879,3 +1879,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** the InvenTree spike's outbox failure tests (#736). A worker leased a row, the receiver applied the effect, and the worker died before recording it. Another worker delivered the row again, and it then read as delivered at attempt 1, though the receiver saw it twice.
 
 **Landed:** migration 040 adds `lease_count`, the delivery leases taken on a row, counted in the claim that takes the lease. It is not an attempt count and nothing is derived from the two: a lease given back at shutdown records no outcome either. Rows enqueued earlier count from 0, and compensation leases are not counted.
+
+### The checkpoints read without a replay
+
+**Forced by:** Gate Closure's status page (#584), which wanted a checkpoint's attested time and got it only from `audit verify`, a replay of the whole log on every tick; and a second embedder counting audit rows with `psql` to see how far the log ran past its checkpoints.
+
+**Landed:** `inspect checkpoints`: the checkpoints as stored, their witnesses judged by the verifier's own judgement, and a head counted, not hashed: the stable prefix and the rows committed past it. It proves nothing, and says so: a verified witness dates its checkpoint, and only `audit verify` shows the log still agrees. CLI and client only; no session operation, so no remote caller names a file on the server.

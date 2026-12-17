@@ -2949,6 +2949,30 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
             role_rebindings: no_rebindings(),
         },
     );
+    // `inspect checkpoints`: the head, the chain as stored, the judgement;
+    // and a log with no checkpoint, whose read carries no witness axis.
+    assert_golden(
+        "checkpoints_read.json",
+        &to_value(&morpholog_cli::envelopes::CheckpointsRead {
+            head: morpholog_postgres::AuditHead {
+                tree_size: 3,
+                beyond_prefix: 1,
+            },
+            checkpoints: vec![witnessed.clone()],
+            witnesses: Some(witnesses_report.clone()),
+        }),
+    );
+    assert_golden(
+        "checkpoints_read_none.json",
+        &to_value(&morpholog_cli::envelopes::CheckpointsRead {
+            head: morpholog_postgres::AuditHead {
+                tree_size: 0,
+                beyond_prefix: 0,
+            },
+            checkpoints: Vec::new(),
+            witnesses: None,
+        }),
+    );
     assert_golden_bytes(
         "pack_verification_report.json",
         &PackVerificationReport {
@@ -4085,6 +4109,8 @@ async fn every_golden_validates_against_its_defs_entry() {
         ("preflight_error_not_initialised.json", "preflight_error"),
         ("checkpoint_created_witnessed.json", "checkpoint_outcome"),
         ("checkpoint_witnessed.json", "checkpoint"),
+        ("checkpoints_read.json", "checkpoints_read"),
+        ("checkpoints_read_none.json", "checkpoints_read"),
         ("verify_report_witnessed.json", "verify_report"),
         ("pack_verification_report.json", "pack_verification_report"),
         ("evaluation_receipt.json", "evaluation_receipt"),

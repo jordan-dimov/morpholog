@@ -4661,6 +4661,58 @@ async fn a_witness_that_does_not_vouch_for_its_checkpoint_fails_the_live_verify(
     assert!(report["witnesses"].get("earliest_attested_at").is_none());
 }
 
+/// Attacker capability: writes the checkpoint table directly, storing a
+/// checkpoint the log does not agree with, under a genuine token over that
+/// checkpoint. `inspect checkpoints` judges the token, so it reports it
+/// verified: the checkpoint existed by then. Only `audit verify` proves the
+/// tree, and it catches the disagreement.
+#[tokio::test(flavor = "current_thread")]
+async fn a_verified_witness_on_a_checkpoint_the_log_disagrees_with_is_caught_only_by_verify() {
+    reset_db().await;
+    post_balanced_entry("ic1", 100);
+    let pool = PgPool::connect(&database_url()).await.unwrap();
+    // The frozen sample head the recorded DigiCert token was obtained over.
+    sqlx::query(
+        "INSERT INTO morpholog.audit_checkpoints
+             (checkpoint_id, tree_size, root_hash, checkpoint_hash, covered_until, witnesses)
+         VALUES ($1, 42, $2, $3, now(), $4)",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(format!("sha256:{}", "1".repeat(64)))
+    .bind(format!("sha256:{}", "2".repeat(64)))
+    .bind(Value::Array(vec![recorded_witness_json()]))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let chain = format!(
+        "{}/../morpholog-witness/tests/fixtures/rfc3161/digicert_chain.pem",
+        env!("CARGO_MANIFEST_DIR")
+    );
+
+    let (status, stdout, stderr) =
+        run_cli(&["inspect", "checkpoints", "--trusted-tsa-file", &chain]);
+    assert!(status.success(), "{stderr}");
+    let read: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(read["head"]["tree_size"], 1, "{stdout}");
+    assert_eq!(read["head"]["beyond_prefix"], 0, "{stdout}");
+    assert_eq!(read["checkpoints"][0]["tree_size"], 42, "{stdout}");
+    let verdict = &read["witnesses"]["checkpoints"][0]["witnesses"][0];
+    assert_eq!(verdict["status"], "verified", "{stdout}");
+    assert!(
+        read["witnesses"]["earliest_attested_at"].is_string(),
+        "{stdout}"
+    );
+
+    let (status, stdout, _) = run_cli(&["audit", "verify", "--trusted-tsa-file", &chain]);
+    assert!(!status.success(), "the tree disagrees: {stdout}");
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    assert_ne!(report["tree"]["status"], "intact", "{stdout}");
+    assert_eq!(
+        report["witnesses"]["checkpoints"][0]["witnesses"][0]["status"], "verified",
+        "the same judgement of the same token: {stdout}"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn verify_pack_reports_witnesses_only_when_asked() {
     reset_db().await;

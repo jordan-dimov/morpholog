@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) FILTER (WHERE audit_order < $1) AS \"prefix!\",\n                  count(*) FILTER (WHERE audit_order >= $1) AS \"beyond!\"\n           FROM morpholog.audit",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "prefix!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "beyond!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "966ad665fc0d6013c31049de3c1764b499ca9d84a556e8c2ce57ba6505683df8"
+}

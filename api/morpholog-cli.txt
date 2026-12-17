@@ -223,6 +223,19 @@ impl core::marker::Unpin for morpholog_cli::envelopes::CheckpointRefusal
 impl core::marker::UnsafeUnpin for morpholog_cli::envelopes::CheckpointRefusal
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_cli::envelopes::CheckpointRefusal
 impl core::panic::unwind_safe::UnwindSafe for morpholog_cli::envelopes::CheckpointRefusal
+pub struct morpholog_cli::envelopes::CheckpointsRead
+pub morpholog_cli::envelopes::CheckpointsRead::checkpoints: alloc::vec::Vec<morpholog_postgres::checkpoints::Checkpoint>
+pub morpholog_cli::envelopes::CheckpointsRead::head: morpholog_postgres::checkpoints::AuditHead
+pub morpholog_cli::envelopes::CheckpointsRead::witnesses: core::option::Option<morpholog_postgres::witnesses::WitnessesReport>
+impl serde_core::ser::Serialize for morpholog_cli::envelopes::CheckpointsRead
+pub fn morpholog_cli::envelopes::CheckpointsRead::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for morpholog_cli::envelopes::CheckpointsRead
+impl core::marker::Send for morpholog_cli::envelopes::CheckpointsRead
+impl core::marker::Sync for morpholog_cli::envelopes::CheckpointsRead
+impl core::marker::Unpin for morpholog_cli::envelopes::CheckpointsRead
+impl core::marker::UnsafeUnpin for morpholog_cli::envelopes::CheckpointsRead
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_cli::envelopes::CheckpointsRead
+impl core::panic::unwind_safe::UnwindSafe for morpholog_cli::envelopes::CheckpointsRead
 pub struct morpholog_cli::envelopes::ErrorReceipt
 pub morpholog_cli::envelopes::ErrorReceipt::code: morpholog_cli::envelopes::ErrorCode
 pub morpholog_cli::envelopes::ErrorReceipt::error: alloc::string::String

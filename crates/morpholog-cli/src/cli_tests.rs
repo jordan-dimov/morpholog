@@ -17,6 +17,7 @@ fn parsed_url(argv: &[&str]) -> String {
         Inspect::Audit(args) => args.db.database_url,
         Inspect::Rejections(args) => args.db.database_url,
         Inspect::Outbox(args) => args.db.database_url,
+        Inspect::Checkpoints(args) => args.db.database_url,
         Inspect::Coverage(args) => args.db.database_url,
         Inspect::Derived(_) => {
             panic!("use the dedicated inspect-derived parse tests, not parsed_url")

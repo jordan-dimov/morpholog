@@ -768,6 +768,40 @@ async fn with_horizon_diagnosis(
     })
 }
 
+/// The committed log as a checkpoint taken now would see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct AuditHead {
+    /// The rows in the stable prefix: what a checkpoint now would cover.
+    pub tree_size: i64,
+    /// Rows committed past the prefix, which no checkpoint can cover until
+    /// the writers before them finish.
+    pub beyond_prefix: i64,
+}
+
+/// The head and every stored checkpoint, from one snapshot. Rows are
+/// counted, not hashed, and nothing is replayed or proved: a stored
+/// checkpoint is reported as stored, whether or not the log still agrees.
+pub async fn read_checkpoints(pool: &PgPool) -> Result<(AuditHead, Vec<Checkpoint>), PgError> {
+    let horizon = crate::audit::audit_resume_watermark(pool).await?;
+    let mut tx = begin_isolated_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
+    let counts = sqlx::query!(
+        r#"SELECT count(*) FILTER (WHERE audit_order < $1) AS "prefix!",
+                  count(*) FILTER (WHERE audit_order >= $1) AS "beyond!"
+           FROM morpholog.audit"#,
+        horizon.cast_signed(),
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(classify_checked_query)?;
+    let chain = load_checkpoint_chain(&mut tx).await?;
+    tx.commit().await.map_err(classify)?;
+    let head = AuditHead {
+        tree_size: counts.prefix,
+        beyond_prefix: counts.beyond,
+    };
+    Ok((head, chain))
+}
+
 /// Load the whole checkpoint chain, ascending by size.
 pub(crate) async fn load_checkpoint_chain(
     conn: &mut sqlx::PgConnection,

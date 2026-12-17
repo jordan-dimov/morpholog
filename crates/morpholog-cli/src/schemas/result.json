@@ -1989,6 +1989,27 @@
         "witnesses": { "type": "array", "items": { "$ref": "#/$defs/witness" } }
       }
     },
+    "audit_head": {
+      "description": "The committed log as a checkpoint taken now would see it. tree_size is the stable prefix that checkpoint would cover; beyond_prefix counts the rows committed past it, which an older writer still in flight holds back. Counted, not hashed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tree_size", "beyond_prefix"],
+      "properties": {
+        "tree_size": { "type": "integer", "minimum": 0 },
+        "beyond_prefix": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "checkpoints_read": {
+      "description": "inspect checkpoints: the head, every checkpoint as stored, and its witnesses judged as audit verify judges them (absent when no checkpoint has one). A verified witness says the checkpoint existed by its time, not that the log still agrees with it: nothing here is proved, the tree and the signatures included.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["head", "checkpoints"],
+      "properties": {
+        "head": { "$ref": "#/$defs/audit_head" },
+        "checkpoints": { "type": "array", "items": { "$ref": "#/$defs/checkpoint" } },
+        "witnesses": { "$ref": "#/$defs/witnesses_report" }
+      }
+    },
     "witness": {
       "type": "object",
       "additionalProperties": false,

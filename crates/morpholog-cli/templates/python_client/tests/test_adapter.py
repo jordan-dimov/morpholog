@@ -1247,6 +1247,23 @@ class AdapterDiscrimination(unittest.TestCase):
                 self.assertEqual(argv[argv.index("--require-signatures-from") + 1], "7")
                 self.assertEqual(argv[argv.index("--require-signing-key") + 1], "k.pub")
 
+    def test_inspect_checkpoints_passes_the_anchors_and_reads_the_report(self):
+        self._mode("record_argv_stdout")
+        os.environ["STUB_STDOUT"] = (GOLDEN_DIR / "checkpoints_read.json").read_text()
+        self.addCleanup(os.environ.pop, "STUB_STDOUT", None)
+        with recording_argv() as argv_after:
+            argv = argv_after(
+                lambda: self.client.inspect_checkpoints(trusted_tsa_file="tsa.pem")
+            )
+            self.assertEqual(argv[:2], ["inspect", "checkpoints"])
+            self.assertEqual(argv[argv.index("--trusted-tsa-file") + 1], "tsa.pem")
+            argv = argv_after(lambda: self.client.inspect_checkpoints())
+            self.assertNotIn("--trusted-tsa-file", argv)
+            read = self.client.inspect_checkpoints()
+        self.assertEqual((read.head.tree_size, read.head.beyond_prefix), (3, 1))
+        self.assertIsInstance(read.checkpoints[0], envelopes.Checkpoint)
+        self.assertEqual(read.witnesses.checkpoints[0].witnesses[0].status, "verified")
+
     def test_the_witness_axis_flags_and_the_wrapper_report(self):
         # Trust anchors land on the live verify. The pack verifiers always
         # reply with the wrapper report; asking for witnesses (or

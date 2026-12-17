@@ -190,3 +190,45 @@ async fn an_unrelated_serializable_writer_does_not_hold_the_checkpoint_back() {
     assert_eq!(created(run.unwrap()), 1);
     writer.rollback().await.unwrap();
 }
+
+/// The head is counted, not built: the stable prefix a checkpoint taken
+/// now would cover, and the committed rows past it that an older writer
+/// still holds back. Reading it records nothing.
+#[tokio::test]
+async fn the_head_counts_the_prefix_and_the_rows_past_it_and_records_nothing() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    commit_row(&pool).await;
+    let mut older = pool.begin().await.unwrap();
+    common::insert_in_flight_audit_row(&mut older, Uuid::now_v7()).await;
+    commit_row(&pool).await;
+
+    let (head, chain) = morpholog_postgres::read_checkpoints(&pool).await.unwrap();
+    assert_eq!(
+        head,
+        morpholog_postgres::AuditHead {
+            tree_size: 1,
+            beyond_prefix: 1
+        }
+    );
+    assert!(chain.is_empty());
+    assert_eq!(
+        checkpoints_recorded(&pool).await,
+        0,
+        "a read records nothing"
+    );
+
+    older.commit().await.unwrap();
+    let (head, _) = morpholog_postgres::read_checkpoints(&pool).await.unwrap();
+    assert_eq!((head.tree_size, head.beyond_prefix), (3, 0));
+    let covered = created(create_checkpoint(&pool, None, None).await.unwrap());
+    assert_eq!(
+        covered, head.tree_size,
+        "the head is what the checkpoint covers"
+    );
+    let (_, chain) = morpholog_postgres::read_checkpoints(&pool).await.unwrap();
+    assert_eq!(
+        chain.iter().map(|c| c.tree_size).collect::<Vec<_>>(),
+        vec![3]
+    );
+}

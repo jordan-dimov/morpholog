@@ -191,6 +191,8 @@ CASES = {
     "preflight_error_not_initialised.json": ("preflight_error", E.PreflightError.from_json),
     "checkpoint_created_witnessed.json": ("checkpoint_outcome", E.parse_checkpoint_outcome),
     "checkpoint_witnessed.json": ("checkpoint", E.Checkpoint.from_json),
+    "checkpoints_read.json": ("checkpoints_read", E.CheckpointsRead.from_json),
+    "checkpoints_read_none.json": ("checkpoints_read", E.CheckpointsRead.from_json),
     "pack_verification_report.json": (
         "pack_verification_report",
         _pack_report(E.parse_window_verification),
