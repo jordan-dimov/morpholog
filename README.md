@@ -17,10 +17,10 @@ The aim is less business logic scattered through your software, and decisions th
 Here is part of a double-entry ledger:
 
 ```morph
-predicate JournalEntry(entry_id: Subject, posting_date: Subject, period: Subject)
+predicate JournalEntry(entry_id: Subject, posting_date: Date, period: Date)
     unique by (entry_id)
 predicate JournalLine(entry_id: Subject, line_no: Decimal, account: Subject, debit_amount: Decimal, credit_amount: Decimal)
-predicate PeriodClosed(period: Subject)
+predicate PeriodClosed(period: Date)
 
 invariant balanced_posted_entry:
     let debits = (sum(d | JournalLine(entry_id: entry, debit_amount: d, ..)))
@@ -28,10 +28,11 @@ invariant balanced_posted_entry:
     JournalEntry(entry, _, _) implies debits = credits
 
 transformation post_simple_entry(
-    entry_id, posting_date, period,
+    entry_id, posting_date,
     debit_account, credit_account, amount
 ):
     require entry_id_unused: not JournalEntry(entry_id, _, _)
+    let period = month_of(posting_date)
     require period_is_open: not PeriodClosed(period)
     admit JournalEntry(entry_id, posting_date, period)
     admit JournalLine(entry_id, 1, debit_account, amount, 0)
@@ -43,7 +44,7 @@ Read it line by line:
 
 - Each `predicate` declares a kind of record: an entry, a line of an entry, a closed period. `unique by` says an entry id names one entry. A line is numbered within its entry, so two lines with the same account and amount stay two lines.
 - The `invariant` is a rule about the records: for every entry, the debits add up to the credits. Every change is checked against it.
-- The `transformation` is an action, and the only way records change. It `require`s that the entry is new and its period still open, `admit`s the entry and its two numbered lines, and `emit`s a notification for other systems.
+- The `transformation` is an action, and the only way records change. It `require`s that the entry is new. It takes the period from the posting date (`month_of`, defined in the whole ledger, gives the first day of the date's month), so no one can file an entry in a month other than its own. It `require`s that month to be open, `admit`s the entry and its two numbered lines, and `emit`s a notification for other systems.
 
 Those are Morpholog's two building blocks: rules and actions. Everything else is built from them.
 
@@ -60,7 +61,7 @@ An entry that does not balance is refused, and the database stays as it was. The
 
 Morpholog calls a record a **claim**: something stated under someone's authority at a moment, not a neutral fact. So a correction is a new claim that replaces the old one, not an edit that erases it.
 
-The [whole ledger](examples/03_double_entry_ledger/) also closes periods, restates them, and rebuilds a trial balance at any past moment.
+The [whole ledger](examples/03_double_entry_ledger/) also closes months and corrects entries after their month is closed. Its trial balance counts each correction in place of the entry it corrects, and can be rebuilt at any past moment.
 
 ## Where it fits
 
