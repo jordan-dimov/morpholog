@@ -468,10 +468,45 @@ fn a_ledgers_sequences_decide_and_persist_as_the_kernel_does() {
 #[test]
 fn verified_revenues_sequences_decide_and_persist_as_the_kernel_does() {
     let seen = sequences_agree(&morpholog_examples::verified_revenue::program());
-    assert!(
-        seen.accepted > 0 && seen.retracting > 0 && seen.rejected > 0,
-        "anti-vacuity"
+    assert!(seen.accepted > 0 && seen.rejected > 0, "anti-vacuity");
+}
+
+/// A pinned sequence that retracts, which a drawn one may never do: a
+/// figure with a standing, its correction, and a standing revoked.
+#[test]
+fn a_pinned_sequence_retracts() {
+    let seen = pinned_sequence_agrees(
+        &morpholog_examples::verified_revenue::program(),
+        &[
+            (
+                "admit_independent_verification",
+                vec![subj("asset"), subj("period"), dec(100), subj("v1")],
+            ),
+            (
+                "grant_standing",
+                vec![subj("v1"), subj("lending"), subj("bank"), subj("g1")],
+            ),
+            (
+                "correct_independent_verification",
+                vec![
+                    subj("asset"),
+                    subj("period"),
+                    dec(90),
+                    subj("v2"),
+                    subj("v1"),
+                ],
+            ),
+            (
+                "grant_standing",
+                vec![subj("v2"), subj("lending"), subj("bank"), subj("g2")],
+            ),
+            (
+                "revoke_standing",
+                vec![subj("v2"), subj("lending"), subj("r1")],
+            ),
+        ],
     );
+    assert_eq!((seen.accepted, seen.retracting, seen.rejected), (5, 2, 0));
 }
 
 /// Rates set one after another: a gate that divides, an invariant that
@@ -491,12 +526,9 @@ transformation set_rate(market: Subject, divisor: Decimal):
     emit RateSet(market, divisor)
 ";
 
-/// A pinned sequence that meets every outcome: a commit with a message,
-/// a division by zero, a gate's refusal, an invariant's refusal, and a
-/// commit after them all.
-#[test]
-fn a_pinned_sequence_meets_an_error_and_both_kinds_of_refusal() {
-    let program = morpholog_surface::parse_program(RATES).unwrap();
+/// Decide a written sequence alike on both sides, each act by its name
+/// and arguments.
+fn pinned_sequence_agrees(program: &Program, acts: &[(&str, Vec<EvalValue>)]) -> Seen {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -506,21 +538,18 @@ fn a_pinned_sequence_meets_an_error_and_both_kinds_of_refusal() {
     let pg = common::pg_program(program.clone());
     let seen = RefCell::new(Seen::default());
     let mut model = State::default();
-    for (step, (market, divisor)) in [("a", 2), ("b", 0), ("c", -1), ("d", 200), ("a", 5)]
-        .into_iter()
-        .enumerate()
-    {
+    for (step, (name, args)) in acts.iter().enumerate() {
         let transition = Transition {
-            transformation_name: program.transformations[0].name.clone(),
-            args: vec![subj(market), dec(divisor)],
+            transformation_name: (*name).into(),
+            args: args.clone(),
             actor: test_actor(),
             decided_at: None,
         };
-        let at = format!("step {step}, set_rate({market}, {divisor})");
+        let at = format!("step {step}, {name} {args:?}");
         runtime
             .block_on(decide_alike(
                 &pool,
-                &program,
+                program,
                 &pg,
                 &mut model,
                 &transition,
@@ -529,7 +558,18 @@ fn a_pinned_sequence_meets_an_error_and_both_kinds_of_refusal() {
             ))
             .unwrap_or_else(|e| panic!("{e}"));
     }
-    let seen = seen.into_inner();
+    seen.into_inner()
+}
+
+/// A pinned sequence that meets every outcome: a commit with a message,
+/// a division by zero, a gate's refusal, an invariant's refusal, and a
+/// commit after them all.
+#[test]
+fn a_pinned_sequence_meets_an_error_and_both_kinds_of_refusal() {
+    let program = morpholog_surface::parse_program(RATES).unwrap();
+    let acts = [("a", 2), ("b", 0), ("c", -1), ("d", 200), ("a", 5)]
+        .map(|(market, divisor)| ("set_rate", vec![subj(market), dec(divisor)]));
+    let seen = pinned_sequence_agrees(&program, &acts);
     assert_eq!(
         (seen.accepted, seen.emitting, seen.rejected, seen.errors),
         (2, 2, 2, 1)
