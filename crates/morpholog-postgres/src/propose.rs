@@ -1058,7 +1058,9 @@ pub(crate) async fn load_state(
     for part in scope.parts(PATTERNS_PER_LOAD) {
         rows.extend(load_rows(tx, load_sql(&part)?).await?);
     }
-    // The order one statement gives: within a predicate, by digest.
+    // Repeats must meet, and each predicate's claims come by digest, as
+    // from one statement. The predicates may come in another order than
+    // the database's collation gives; the kernel reads one at a time.
     rows.sort_by(|a, b| (&a.predicate, &a.hash).cmp(&(&b.predicate, &b.hash)));
     state_of(rows)
 }

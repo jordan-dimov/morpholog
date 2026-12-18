@@ -827,58 +827,59 @@ async fn a_load_the_budget_cannot_fit_is_refused_explicitly() {
 }
 
 /// A scope of more patterns than one statement takes loads what the plan's
-/// own test admits, in the order one statement gives, and a row two
-/// statements both find comes back once.
+/// own test admits: each claim once, though two statements find it, and
+/// each predicate's claims in the order one statement gives. The two names
+/// sort one way by bytes and the other by a language's collation, so only
+/// the order within each is promised.
 #[tokio::test]
 async fn a_load_of_many_statements_is_the_load_of_one() {
     use crate::propose::LoadFilter;
     use morpholog_core::Key;
     let pool = test_pool().await;
     reset_db(&pool).await;
-    let full: Vec<ClaimInstance> = (0..900)
-        .map(|i| {
-            claim_instance(
-                "Seat",
-                &[subj(&format!("h{}", i % 300)), subj(&format!("p{i}"))],
-            )
+    let predicates = ["SeatRow", "Seat_row"];
+    let full: Vec<ClaimInstance> = predicates
+        .iter()
+        .flat_map(|predicate| {
+            (0..900).map(move |i| {
+                let (hall, place) = (format!("h{}", i % 300), format!("p{i}"));
+                claim_instance(predicate, &[subj(&hall), subj(&place)])
+            })
         })
         .collect();
     seed(&pool, &full).await;
     let by = |position: usize, name: String| vec![(position, Key::Value(subj(&name)))];
-    // Halls first, then places in those same halls: the second half finds
-    // only rows the first half's statements have found already.
-    let patterns: Vec<_> = (0..300)
+    // Halls first, then one place in each: a later statement finds rows
+    // an earlier one has found.
+    let halls = || (0..300).filter(|i| *i != 7);
+    let patterns: Vec<_> = halls()
         .map(|i| by(0, format!("h{i}")))
-        .filter(|pattern| pattern != &by(0, "h7".into()))
-        .chain((0..300).filter(|i| *i != 7).map(|i| by(1, format!("p{i}"))))
+        .chain(halls().map(|i| by(1, format!("p{i}"))))
         .collect();
-    let mut scope = LoadScope::default();
-    scope
-        .filters
-        .insert("Seat".into(), LoadFilter::Keyed(patterns));
+    let (mut scope, mut everything) = (LoadScope::default(), LoadScope::default());
+    for predicate in predicates {
+        let keyed = LoadFilter::Keyed(patterns.clone());
+        scope.filters.insert(predicate.into(), keyed);
+        everything
+            .filters
+            .insert(predicate.into(), LoadFilter::Whole);
+    }
     let whole = morpholog_core::State::from_claims(full.clone());
-    let expected: Vec<ClaimInstance> = full
-        .iter()
-        .filter(|c| scope.admits(c, &whole))
-        .cloned()
-        .collect();
-    assert_eq!(expected.len(), 897);
     let mut tx = begin_isolated_tx(&pool, TxIsolation::RepeatableRead)
         .await
         .unwrap();
     let split = load_state(&mut tx, &scope).await.unwrap();
-    let mut everything = LoadScope::default();
-    everything.filters.insert("Seat".into(), LoadFilter::Whole);
     let one = load_state(&mut tx, &everything).await.unwrap();
     tx.rollback().await.unwrap();
-    assert_eq!(sorted(&split.claims().to_vec()), sorted(&expected));
-    let in_order: Vec<ClaimInstance> = one
-        .claims()
-        .iter()
-        .filter(|c| scope.admits(c, &whole))
-        .cloned()
-        .collect();
-    assert_eq!(split.claims().to_vec(), in_order);
+    for predicate in predicates {
+        let loaded: Vec<&ClaimInstance> = split.claims_for(predicate).collect();
+        let expected: Vec<&ClaimInstance> = one
+            .claims_for(predicate)
+            .filter(|c| scope.admits(c, &whole))
+            .collect();
+        assert_eq!(expected.len(), 897);
+        assert_eq!(loaded, expected, "{predicate}");
+    }
 }
 
 /// Over a small forest with a loop in it: the loader follows the walk up
