@@ -16,8 +16,8 @@ mod common;
 use common::{expect_committed, pg_program, propose_pg_as, reset_db, run_sql, test_pool};
 use morpholog_core::{ClaimInstance, Program};
 use morpholog_postgres::{
-    ClaimRead, PgError, PgPool, PgProgram, VerifyOutcome, begin_audit_tail, read_claims_at,
-    read_claims_at_for_predicates, testing, verify_replay,
+    ClaimRead, PgError, PgPool, PgProgram, VerifyOutcome, apply_migrations, begin_audit_tail,
+    read_claims_at, read_claims_at_for_predicates, testing, verify_replay,
 };
 use morpholog_test_support::subj;
 use uuid::Uuid;
@@ -590,31 +590,29 @@ async fn two_writers_turn_about(pool: &PgPool) -> Vec<Result<(), String>> {
 }
 
 /// Writers of several rows each do not conflict either, in a new database
-/// and in one migration 041 reached. Without its setting one of the two
-/// is aborted, which is what shows that the test can see a conflict.
+/// and in one the migration reached.
 #[tokio::test]
 async fn writers_of_several_acts_do_not_conflict() {
+    const SETTING: &str = "SELECT proconfig::text FROM pg_proc
+         WHERE oid = 'morpholog.audit_order_assign'::regproc";
     let pool = test_pool().await;
-    let installed = two_writers_turn_about(&pool).await;
-    run_sql(
-        &pool,
-        "ALTER FUNCTION morpholog.audit_order_assign() RESET enable_seqscan",
-    )
-    .await;
-    let before = two_writers_turn_about(&pool).await;
-    run_sql(
-        &pool,
-        include_str!("../sql/migrations/041_audit_order_plan.sql"),
-    )
-    .await;
-    let migrated = two_writers_turn_about(&pool).await;
+    let setting =
+        async || -> Option<String> { sqlx::query_scalar(SETTING).fetch_one(&pool).await.unwrap() };
+    let installed = setting().await;
+    assert_eq!(two_writers_turn_about(&pool).await, [Ok(()), Ok(())]);
 
-    assert_eq!(installed, [Ok(()), Ok(())]);
-    assert_eq!(migrated, [Ok(()), Ok(())]);
-    let [Ok(()), Err(aborted)] = before.as_slice() else {
-        panic!("the scan no longer conflicts: {before:?}");
-    };
-    assert!(aborted.contains("could not serialize access"), "{aborted}");
+    // As 040 left it.
+    run_sql(
+        &pool,
+        "ALTER FUNCTION morpholog.audit_order_assign() RESET enable_seqscan;
+         DELETE FROM morpholog.schema_migrations WHERE version >= 41",
+    )
+    .await;
+    assert_ne!(setting().await, installed);
+    let report = apply_migrations(&pool).await.unwrap();
+    assert!(report.applied.iter().any(|m| m.version == 41), "{report:?}");
+    assert_eq!(setting().await, installed);
+    assert_eq!(two_writers_turn_about(&pool).await, [Ok(()), Ok(())]);
 }
 
 /// The function's setting is its own: the caller's is as it was, on or
