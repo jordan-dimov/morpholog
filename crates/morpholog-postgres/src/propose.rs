@@ -14,6 +14,7 @@ use morpholog_core::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, Row as _, Transaction};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use uuid::Uuid;
@@ -1030,7 +1031,7 @@ async fn finalise_outcome(
 /// patterns' coordinates. Nothing else can affect the proposal. An empty
 /// scope returns an empty state without a query.
 ///
-/// One statement, each pattern of each predicate its own branch with the
+/// Each pattern of each predicate is its own branch of a statement, with the
 /// predicate spelled as a literal, so the partial indexes' predicates are
 /// provable and each branch is its own index scan: two patterns in one
 /// `or` became a bitmap scan, which locks heap pages, so a neighbouring
@@ -1039,7 +1040,9 @@ async fn finalise_outcome(
 /// same function, or against the keys a subquery over another predicate's
 /// matching rows yields. A seek that finds nothing still locks the index
 /// range it searched, which is how SERIALIZABLE protects the absence. A
-/// row two patterns both match comes back twice and is kept once.
+/// row two patterns both match comes back twice and is kept once. A scope
+/// of many patterns takes several statements ([`PATTERNS_PER_LOAD`]), so
+/// the caller's transaction must hold one snapshot.
 pub(crate) async fn load_state(
     tx: &mut Transaction<'_, Postgres>,
     scope: &LoadScope,
@@ -1047,7 +1050,17 @@ pub(crate) async fn load_state(
     if scope.filters.is_empty() {
         return Ok(State::default());
     }
-    load_rows(tx, load_sql(scope)?).await
+    refuse_past_bind_limit(scope)?;
+    if scope.patterns() <= PATTERNS_PER_LOAD {
+        return state_of(load_rows(tx, load_sql(scope)?).await?);
+    }
+    let mut rows = Vec::new();
+    for part in scope.parts(PATTERNS_PER_LOAD) {
+        rows.extend(load_rows(tx, load_sql(&part)?).await?);
+    }
+    // The order one statement gives: within a predicate, by digest.
+    rows.sort_by(|a, b| (&a.predicate, &a.hash).cmp(&(&b.predicate, &b.hash)));
+    state_of(rows)
 }
 
 /// [`load_state`] for a read that shows what it finds: the claims in the
@@ -1060,25 +1073,35 @@ pub(crate) async fn load_state_as_asserted(
     if scope.filters.is_empty() {
         return Ok(State::default());
     }
+    refuse_past_bind_limit(scope)?;
     let (union, binds) = load_union(scope, ", asserted_at")?;
     let sql = format!(
         "SELECT predicate_name, arguments, arguments_hash FROM (\n{union}\n) AS scope\n ORDER BY asserted_at, predicate_name, arguments::text, arguments_hash"
     );
-    load_rows(tx, (sql, binds)).await
+    state_of(load_rows(tx, (sql, binds)).await?)
 }
 
-/// The claims a load's statement returns, each once: the statement puts a
-/// repeat beside the row it repeats.
+fn refuse_past_bind_limit(scope: &LoadScope) -> Result<(), PgError> {
+    let parameters = scope.parameters();
+    if parameters > PG_BIND_LIMIT {
+        return Err(PgError::InvalidState(format!(
+            "the load would bind {parameters} parameters, more than PostgreSQL accepts in one statement"
+        )));
+    }
+    Ok(())
+}
+
+/// A claim's row as a load returns it, its arguments not yet read.
+struct LoadedRow {
+    predicate: String,
+    hash: Vec<u8>,
+    row: PgRow,
+}
+
 async fn load_rows(
     tx: &mut Transaction<'_, Postgres>,
     (sql, binds): (String, Vec<serde_json::Value>),
-) -> Result<State, PgError> {
-    if binds.len() > PG_BIND_LIMIT {
-        return Err(PgError::InvalidState(format!(
-            "the load would bind {} parameters, more than PostgreSQL accepts in one statement",
-            binds.len()
-        )));
-    }
+) -> Result<Vec<LoadedRow>, PgError> {
     // Safe: the structure is rendered from the programme with the
     // predicate names quoted; every proposed value is a bound parameter.
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
@@ -1086,19 +1109,23 @@ async fn load_rows(
         query = query.bind(value);
     }
     let rows = query.fetch_all(&mut **tx).await.map_err(classify)?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(LoadedRow {
+                predicate: row.try_get("predicate_name").map_err(classify)?,
+                hash: row.try_get("arguments_hash").map_err(classify)?,
+                row,
+            })
+        })
+        .collect()
+}
 
+/// The claims of a load's rows, each once: a repeat is beside the row it
+/// repeats.
+fn state_of(mut rows: Vec<LoadedRow>) -> Result<State, PgError> {
+    rows.dedup_by(|a, b| a.predicate == b.predicate && a.hash == b.hash);
     let mut claims = Vec::with_capacity(rows.len());
-    let mut last: Option<(String, Vec<u8>)> = None;
-    for row in rows {
-        let predicate: String = row.try_get("predicate_name").map_err(classify)?;
-        let hash: Vec<u8> = row.try_get("arguments_hash").map_err(classify)?;
-        if last
-            .as_ref()
-            .is_some_and(|(p, h)| *p == predicate && *h == hash)
-        {
-            continue;
-        }
-        last = Some((predicate.clone(), hash));
+    for LoadedRow { predicate, row, .. } in rows {
         let arguments: serde_json::Value = row.try_get("arguments").map_err(classify)?;
         let args: Vec<EvalValue> = serde_json::from_value(arguments)?;
         claims.push(ClaimInstance {
@@ -1151,25 +1178,7 @@ fn load_union(scope: &LoadScope, also: &str) -> Result<(String, Vec<serde_json::
             ));
         }
     }
-    let mut union = String::new();
-    write_union(&selects, &mut union);
-    Ok((union, binds))
-}
-
-/// The selects joined by `UNION ALL`, nested in halves. PostgreSQL
-/// recurses as deep as a union nests, and a flat one nests once for each
-/// select: a batch of some thousands of keys would overflow its stack.
-fn write_union(selects: &[String], out: &mut String) {
-    if selects.len() < 2 {
-        out.extend(selects.iter().map(String::as_str));
-        return;
-    }
-    let (left, right) = selects.split_at(selects.len() / 2);
-    out.push('(');
-    write_union(left, out);
-    out.push_str(")\nUNION ALL\n(");
-    write_union(right, out);
-    out.push(')');
+    Ok((selects.join("\nUNION ALL\n"), binds))
 }
 
 /// The conjunction that seeks one pattern's coordinates on the rows
@@ -1308,6 +1317,12 @@ fn reached_keys(
 /// 16-bit field of the protocol).
 pub(crate) const PG_BIND_LIMIT: usize = 65_535;
 
+/// The most patterns one statement of a load seeks. PostgreSQL recurses
+/// once for each select of a union, so some thousands overflow its stack,
+/// and PostgreSQL 19.0 plans a union in time that grows with the cube of
+/// its selects: 10,000 took minutes where 18 took a second.
+const PATTERNS_PER_LOAD: usize = 250;
+
 /// The parameters one key binds in the loader's statement.
 fn parameters_of(key: &Key) -> usize {
     match key {
@@ -1406,6 +1421,44 @@ impl LoadScope {
                     .sum(),
             })
             .sum()
+    }
+
+    /// The selects the loader writes for this scope.
+    fn patterns(&self) -> usize {
+        self.filters
+            .values()
+            .map(|filter| match filter {
+                LoadFilter::Whole => 1,
+                LoadFilter::Keyed(patterns) => patterns.len(),
+            })
+            .sum()
+    }
+
+    /// This scope as several, each of at most `most` patterns: together
+    /// they load what it loads.
+    fn parts(&self, most: usize) -> Vec<LoadScope> {
+        let mut parts = vec![LoadScope::default()];
+        let mut room = most;
+        for (predicate, filter) in &self.filters {
+            let pieces = match filter {
+                LoadFilter::Whole => vec![LoadFilter::Whole],
+                LoadFilter::Keyed(patterns) => patterns
+                    .iter()
+                    .map(|pattern| LoadFilter::Keyed(vec![pattern.clone()]))
+                    .collect(),
+            };
+            for piece in pieces {
+                if room == 0 {
+                    parts.push(LoadScope::default());
+                    room = most;
+                }
+                if let Some(part) = parts.last_mut() {
+                    part.add(predicate.clone(), piece);
+                }
+                room -= 1;
+            }
+        }
+        parts
     }
 
     /// Within what one statement can bind: while over the limit, the

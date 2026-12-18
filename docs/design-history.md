@@ -1896,4 +1896,4 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 
 **Forced by:** the audit benchmark (#682), which tried a batch of 10,000 real acts and met `stack depth limit exceeded` (#1042). The load had one `SELECT` for each key, joined flat, and PostgreSQL recurses once for each.
 
-**Landed:** the same selects, nested in halves. Every key keeps its own index seek and its own lock. Merging the keys into one `ANY` loaded faster, but it cannot serve a key of several values, and that is an ordinary key; it would have been a second way to load state for a tenth of a large batch's time.
+**Landed:** the same selects, at most 250 to a statement, as many statements as the batch needs. They run in the act's own transaction, so they read one snapshot, and every key keeps its own index seek and its own lock. Nesting one statement's selects in halves came first and cured the stack, but not PostgreSQL 19.0, which plans a union over tables in time that grows with the cube of its selects: 18 planned 4,000 in 0.3 seconds, and 19.0 took 27. Merging the keys into one `ANY` cannot serve a key of several values, and that is an ordinary key.
