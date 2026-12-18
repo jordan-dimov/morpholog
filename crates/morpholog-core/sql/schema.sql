@@ -1274,8 +1274,12 @@ REVOKE ALL ON morpholog.audit_order_txn FROM PUBLIC;
 -- The ordering lock G is the advisory session lock (625626, 0). An
 -- order n is held as the transaction lock on the bigint (1 << 62) | n
 -- until commit. Both keys are reserved.
+--
+-- Without its setting, PostgreSQL scans audit_order_txn once statistics
+-- say it is tiny, and the scan conflicts with every other writer.
 CREATE FUNCTION morpholog.audit_order_assign() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = morpholog, pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = morpholog, pg_temp
+SET enable_seqscan = off AS $$
 DECLARE
     -- This transaction's own row, found by its address: a search of the
     -- table would conflict, under serializable isolation, with every
@@ -1460,4 +1464,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (37, 'repeated_intent_refusals'),
     (38, 'claim_key'),
     (39, 'date_ordinal_quick_path'),
-    (40, 'outbox_lease_count');
+    (40, 'outbox_lease_count'),
+    (41, 'audit_order_plan');

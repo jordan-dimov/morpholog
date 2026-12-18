@@ -183,7 +183,8 @@ pub(crate) fn release_binary(
         );
         let partial = dir.join("download.partial");
         let status = std::process::Command::new("curl")
-            .args(["-fsSL", "--retry", "3", "-o"])
+            .args(["-fsSL", "--retry", "3"])
+            .args(["--connect-timeout", "20", "--max-time", "60", "-o"])
             .arg(&partial)
             .arg(&url)
             .status()

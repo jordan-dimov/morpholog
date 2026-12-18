@@ -16,8 +16,8 @@ mod common;
 use common::{expect_committed, pg_program, propose_pg_as, reset_db, run_sql, test_pool};
 use morpholog_core::{ClaimInstance, Program};
 use morpholog_postgres::{
-    ClaimRead, PgError, PgPool, PgProgram, VerifyOutcome, begin_audit_tail, read_claims_at,
-    read_claims_at_for_predicates, testing, verify_replay,
+    ClaimRead, PgError, PgPool, PgProgram, VerifyOutcome, apply_migrations, begin_audit_tail,
+    read_claims_at, read_claims_at_for_predicates, testing, verify_replay,
 };
 use morpholog_test_support::subj;
 use uuid::Uuid;
@@ -554,6 +554,147 @@ const ORDERED_ROW: &str = "INSERT INTO morpholog.audit (
      VALUES (gen_random_uuid(), 'probe', '[]', '{\"type\": \"subject\", \"value\": \"w\"}', 1,
         '[]', '[]', '[]', '[]', '{\"mode\": \"gateway\", \"authenticated_by\": \"w\"}', '[]',
         'sha256:' || repeat('d', 64), 1, '[]', '[]')";
+
+/// Two serializable transactions of two plain rows each, turn about, and
+/// whether each commits. The trigger's table holds one finished row and
+/// its statistics say so, as autoanalyze leaves it in a quiet deployment.
+async fn two_writers_turn_about(pool: &PgPool) -> Vec<Result<(), String>> {
+    reset_db(pool).await;
+    run_sql(pool, ORDERED_ROW).await;
+    run_sql(pool, "VACUUM ANALYZE morpholog.audit_order_txn").await;
+    let mut writers = Vec::new();
+    for _ in 0..2 {
+        let mut tx = pool.begin().await.unwrap();
+        // PostgreSQL's own default, whatever this cluster sets.
+        sqlx::raw_sql(
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL random_page_cost = 4",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        writers.push(tx);
+    }
+    for _ in 0..2 {
+        for tx in &mut writers {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(ORDERED_ROW))
+                .execute(&mut **tx)
+                .await
+                .unwrap();
+        }
+    }
+    let mut outcomes = Vec::new();
+    for tx in writers {
+        outcomes.push(tx.commit().await.map_err(|e| e.to_string()));
+    }
+    outcomes
+}
+
+/// Writers of several rows each do not conflict either, in a new database
+/// and in one the migration reached.
+#[tokio::test]
+async fn writers_of_several_acts_do_not_conflict() {
+    const SETTING: &str = "SELECT proconfig::text FROM pg_proc
+         WHERE oid = 'morpholog.audit_order_assign'::regproc";
+    let pool = test_pool().await;
+    let setting =
+        async || -> Option<String> { sqlx::query_scalar(SETTING).fetch_one(&pool).await.unwrap() };
+    let installed = setting().await;
+    assert_eq!(two_writers_turn_about(&pool).await, [Ok(()), Ok(())]);
+
+    // As 040 left it.
+    run_sql(
+        &pool,
+        "ALTER FUNCTION morpholog.audit_order_assign() RESET enable_seqscan;
+         DELETE FROM morpholog.schema_migrations WHERE version >= 41",
+    )
+    .await;
+    assert_ne!(setting().await, installed);
+    let report = apply_migrations(&pool).await.unwrap();
+    assert!(report.applied.iter().any(|m| m.version == 41), "{report:?}");
+    assert_eq!(setting().await, installed);
+    assert_eq!(two_writers_turn_about(&pool).await, [Ok(()), Ok(())]);
+}
+
+/// The function's setting is its own: the caller's is as it was, on or
+/// off, after a row is ordered.
+#[tokio::test]
+async fn ordering_a_row_leaves_the_callers_plan_settings_alone() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    for setting in ["on", "off"] {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET LOCAL enable_seqscan = {setting}; {ORDERED_ROW}; {ORDERED_ROW}"
+        )))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let after: String = sqlx::query_scalar("SHOW enable_seqscan")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        assert_eq!(after, setting);
+    }
+}
+
+/// Commit rows until the trigger has removed every row at or below
+/// `order` from its table. It prunes at every 64th order, and only below
+/// the oldest transaction open anywhere on the cluster.
+async fn commit_until_pruned(pool: &PgPool, order: i64) {
+    for _ in 0..40 * 64 {
+        run_sql(pool, ORDERED_ROW).await;
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM morpholog.audit_order_txn WHERE audit_order <= $1",
+        )
+        .bind(order)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if left == 0 {
+            return;
+        }
+    }
+    panic!("the rows up to order {order} were never removed");
+}
+
+/// The trigger's table keeps the row of an open transaction, however many
+/// rows are ordered meanwhile, and loses it once the transaction has
+/// finished.
+#[tokio::test]
+async fn pruning_keeps_an_open_transactions_order_and_removes_finished_ones() {
+    const LATEST: &str = "SELECT audit_order, act_ordinal FROM morpholog.audit
+         ORDER BY audit_order DESC, act_ordinal DESC LIMIT 1";
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    run_sql(&pool, ORDERED_ROW).await;
+    let (finished, _): (i64, i32) = sqlx::query_as(LATEST).fetch_one(&pool).await.unwrap();
+
+    let mut open = pool.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(ORDERED_ROW))
+        .execute(&mut *open)
+        .await
+        .unwrap();
+    let (order, _): (i64, i32) = sqlx::query_as(LATEST).fetch_one(&mut *open).await.unwrap();
+    commit_until_pruned(&pool, finished).await;
+
+    // Its row is still there, so its next act takes the next place in the
+    // order it drew.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(ORDERED_ROW))
+        .execute(&mut *open)
+        .await
+        .unwrap();
+    open.commit().await.unwrap();
+    let acts: Vec<i32> = sqlx::query_scalar(
+        "SELECT act_ordinal FROM morpholog.audit WHERE audit_order = $1 ORDER BY 1",
+    )
+    .bind(order)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(acts, [0, 1]);
+    commit_until_pruned(&pool, order).await;
+}
 
 /// The trigger remembers its transaction's row in a setting the session
 /// can also write. Attacker capability: a writer setting it by hand, to
