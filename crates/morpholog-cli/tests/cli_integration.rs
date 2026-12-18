@@ -4571,13 +4571,24 @@ async fn batch_gives_an_unauthorised_row_a_coded_receipt_and_keeps_going() {
 // ============================================================
 
 /// An ordinary failure prints as `Result`'s own `Termination` would:
-/// `Error: ` then the context chain.
+/// `Error: ` then the context chain. A backtrace, when one is asked for,
+/// comes before it.
 #[tokio::test(flavor = "current_thread")]
 async fn an_ordinary_error_keeps_the_termination_rendering() {
-    let (status, stdout, stderr) =
-        run_cli_no_db(&["check", "/nonexistent/definitely-not-here.morph"]);
-    assert_eq!(status.code(), Some(1), "{stderr}");
-    assert!(stdout.is_empty(), "stdout stays script-silent: {stdout}");
+    let run = |backtrace: &str| {
+        let out = Command::new(common::bin())
+            .args(["check", "/nonexistent/definitely-not-here.morph"])
+            .env("RUST_BACKTRACE", backtrace)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty(), "stdout stays script-silent: {out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let stderr = run("0");
+    let traced = run("1");
+    assert!(traced.starts_with("Stack backtrace:\n"), "{traced}");
+    assert!(traced.ends_with(&stderr), "{traced}");
     assert!(
         stderr.starts_with("Error: "),
         "the prefix std printed: {stderr}"

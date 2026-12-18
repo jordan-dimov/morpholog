@@ -1885,3 +1885,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** Gate Closure's status page (#584), which wanted a checkpoint's attested time and got it only from `audit verify`, a replay of the whole log on every tick; and a second embedder counting audit rows with `psql` to see how far the log ran past its checkpoints.
 
 **Landed:** `inspect checkpoints`: the checkpoints as stored, their witnesses judged by the verifier's own judgement, and a head counted, not hashed: the stable prefix and the rows committed past it. It proves nothing, and says so: a verified witness dates its checkpoint, and only `audit verify` shows the log still agrees. CLI and client only; no session operation, so no remote caller names a file on the server.
+
+### A runtime that will not serve a programme it does not fit
+
+**Forced by:** our own ledger (#576). Its periods changed from a Subject to a Date, and a month closed before the change read as open after it. The claim was still stored and the rule still in the programme, but the rule looked for a Date. A billing embedder had met the same failure and caught it from outside.
+
+**Landed:** `session` and `serve` make the check of `check --database-url` once at start and refuse before the ready line or the socket. The rule is one function, which `check` places in the source and a start prints plainly. A start that cannot read the claims is refused too, and says so. No flag skips it, and no proposal pays for it. The client now reads a child's stderr to the end before it reports that the child ended; it could report an empty reason before.

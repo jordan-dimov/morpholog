@@ -134,9 +134,11 @@ enum Command {
     /// with their pinned arrays, and a per-request failure with an
     /// error receipt carrying a stable `code`. The first line out is
     /// `status: "ready"` with the programme's canonical hash - the
-    /// programme is pinned for the session's lifetime. EOF on stdin
-    /// ends the session cleanly; operational failure aborts it with a
-    /// non-zero exit. Protocol reference in
+    /// programme is pinned for the session's lifetime. A programme that
+    /// does not fit the stored claims is refused before that line, as
+    /// `check --database-url` would report it. EOF on stdin ends the
+    /// session cleanly; operational failure aborts it with a non-zero
+    /// exit. Protocol reference in
     /// docs/embedder-integration.md.
     Session(SessionArgs),
 
@@ -149,7 +151,9 @@ enum Command {
     /// whose uid is not a presenter is closed unanswered. A presenter
     /// may propose, transact and ping; reads and explanations need a
     /// `--grant`. The programme must hash to `--expect-hash`, and only
-    /// a restart changes it. Deployment guide in docs/operating.md.
+    /// a restart changes it. It must also fit the stored claims, as
+    /// `check --database-url` judges them, or the service does not
+    /// start. Deployment guide in docs/operating.md.
     Serve(ServeArgs),
 
     /// Propose several changes as one decision: every act or none.
@@ -1998,8 +2002,16 @@ async fn main() -> std::process::ExitCode {
         // The command has already printed its diagnostics.
         Err(err) if err.is::<commands::AlreadyReported>() => std::process::ExitCode::FAILURE,
         Err(err) => {
-            // Same text `Result`'s own `Termination` prints.
-            eprintln!("Error: {err:?}");
+            // The text `Result`'s own `Termination` prints, with any
+            // backtrace moved ahead of it: a client that keeps the last
+            // lines of stderr must keep the reason.
+            let text = format!("{err:?}");
+            match text.split_once("\n\nStack backtrace:\n") {
+                Some((reason, backtrace)) => {
+                    eprintln!("Stack backtrace:\n{backtrace}\n\nError: {reason}");
+                }
+                None => eprintln!("Error: {text}"),
+            }
             std::process::ExitCode::from(exit_code_for(&err))
         }
     }

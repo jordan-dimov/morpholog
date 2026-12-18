@@ -17,7 +17,7 @@
 )]
 
 mod common;
-use common::{database_url, reset_db};
+use common::{OwnDatabase, database_url, reset_db};
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -141,13 +141,20 @@ fn command(fixture: &Path, hash: &str, socket: &Path, extra: &[String], url: &st
 /// the socket to others, and listens for SIGTERM, a moment later: a test of
 /// either waits for an answer first, with [`Served::open`].
 fn serve(extra: &[String]) -> Served {
+    serve_on(extra, &raw_url(), None)
+}
+
+/// [`serve`] on another database, with the password its logins share.
+fn serve_on(extra: &[String], url: &str, password: Option<&str>) -> Served {
     let fixture = common::write_fixture("serve_fixture", FIXTURE);
     let hash = model_hash(&fixture);
     let dir = socket_dir();
     let socket = dir.path().join("serve.sock");
-    let mut child = command(&fixture, &hash, &socket, extra, &raw_url())
-        .spawn()
-        .unwrap();
+    let mut command = command(&fixture, &hash, &socket, extra, url);
+    if let Some(password) = password {
+        command.env("PGPASSWORD", password);
+    }
+    let mut child = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while !socket.exists() {
         if let Some(status) = child.try_wait().unwrap() {
@@ -639,4 +646,142 @@ async fn an_argument_refusal_names_its_parameter_and_not_the_services_file() {
         );
         assert!(!text.contains("morpholog schema"), "{text}");
     }
+}
+
+/// The fixture with `opened_on` a Subject, so it does not fit an account
+/// the fixture opened.
+const MISFITTING: &str = "\
+program serve_fixture
+
+predicate Account(account: Subject, opened_on: Subject)
+
+transformation open_account(account, opened_on):
+    admit Account(account, opened_on)
+";
+
+/// A service refuses a programme that does not fit the stored claims, and
+/// one it cannot hold to them because the claims cannot be read. Neither
+/// leaves a socket, and only the first blames the programme.
+#[tokio::test]
+async fn a_service_starts_only_on_claims_its_programme_fits() {
+    let login = login().await;
+    let db = OwnDatabase::new("serve_fit").await;
+    let fits = common::write_fixture("serve_fixture", FIXTURE);
+    let misfits = common::write_fixture("misfitting", MISFITTING);
+    let opened = Command::new(common::bin())
+        .arg("propose")
+        .arg(&fits.path)
+        .args(["open_account", "--actor", "teller", "--args-named"])
+        .arg(r#"{"account":"acct_1","opened_on":"2026-01-15"}"#)
+        .args(["--database-url", &db.url])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+
+    let dir = socket_dir();
+    let socket = dir.path().join("serve.sock");
+    let who = presenter(own_uid(), &login);
+    let stderr = refused_start(&misfits, &model_hash(&misfits), &socket, &who, &db.url);
+    assert!(
+        stderr.contains("field `opened_on` of predicate `Account` is declared Subject"),
+        "{stderr}"
+    );
+    assert!(!socket.exists(), "nothing listened");
+
+    let (_holder, locked) = db.with_claims_locked().await;
+    let stderr = refused_start(&fits, &model_hash(&fits), &socket, &who, &locked);
+    assert!(
+        stderr.contains("could not read the stored claims"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("does not fit"), "{stderr}");
+    assert!(!socket.exists(), "nothing listened");
+    db.drop_it().await;
+}
+
+async fn claims_scans(pool: &morpholog_postgres::PgPool) -> i64 {
+    let (scans,): (i64,) = sqlx::query_as(
+        "SELECT seq_scan + coalesce(idx_scan, 0) FROM pg_stat_user_tables \
+         WHERE relid = 'morpholog.claims'::regclass",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    scans
+}
+
+/// The check at start scans the claims table, so a service makes it once
+/// and not for every presenter. PostgreSQL counts the scans.
+#[tokio::test]
+async fn a_service_checks_the_claims_once_for_all_its_presenters() {
+    const PASSWORD: &str = "postgres";
+    let db = OwnDatabase::new("serve_scans").await;
+    let pool = morpholog_postgres::PgPool::connect(&db.url).await.unwrap();
+    let mut presenters = Vec::new();
+    let mut logins = Vec::new();
+    for i in 0..3 {
+        let name = format!("{}_p{i}", db.name);
+        db.run(&format!(
+            "DROP ROLE IF EXISTS {name}; CREATE ROLE {name} LOGIN PASSWORD '{PASSWORD}'"
+        ))
+        .await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "GRANT USAGE ON SCHEMA morpholog TO {name}; \
+             GRANT SELECT ON ALL TABLES IN SCHEMA morpholog TO {name}"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        presenters.extend(presenter(own_uid() + i, &name));
+        logins.push(name);
+    }
+
+    // Each presenter brings its own login, so the URL names none, and it
+    // reaches the cluster over TCP: a socket would want an OS user each.
+    let raw = raw_url();
+    let host = match raw.split_once('@') {
+        Some((_, rest)) => rest.split('/').next().unwrap().to_string(),
+        None => {
+            let (port,): (String,) = sqlx::query_as("SHOW port").fetch_one(&pool).await.unwrap();
+            format!("localhost:{port}")
+        }
+    };
+    let url = format!("postgres://{host}/{}", db.name);
+    let before = claims_scans(&pool).await;
+    let served = serve_on(&presenters, &url, Some(PASSWORD));
+    let (connection, _) = served.connect();
+    drop(connection);
+    served.stop();
+
+    // A backend adds its counts as it ends, so wait for all three to go.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (open,): (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND usename = ANY($2)",
+        )
+        .bind(&db.name)
+        .bind(&logins)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if open == 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the service left connections");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let scans = claims_scans(&pool).await - before;
+    pool.close().await;
+    let name = db.name.clone();
+    let admin = morpholog_postgres::PgPool::connect(&database_url())
+        .await
+        .unwrap();
+    db.drop_it().await;
+    for i in 0..3 {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP ROLE {name}_p{i}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    assert_eq!(scans, 1, "one scan for three presenters");
 }

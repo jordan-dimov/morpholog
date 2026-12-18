@@ -3,6 +3,7 @@
 use std::io::Write;
 
 use crate::CheckArgs;
+use crate::commands::fit::{fields, misfits, plural};
 use crate::commands::{AlreadyReported, colour, print_json};
 use morpholog_cli::envelopes::{
     CheckCode, CheckDiagnostic, CheckRefusal, CheckReport, CheckSubject, CheckedCases,
@@ -10,8 +11,7 @@ use morpholog_cli::envelopes::{
 };
 use morpholog_core::Bounding;
 use morpholog_core::{
-    PredicateArgKind, PredicateDecl, PredicateName, PreparedProgram, Program, ReadPlan,
-    predicates_written_by,
+    PredicateDecl, PredicateName, PreparedProgram, Program, ReadPlan, predicates_written_by,
 };
 use morpholog_postgres::{CompileReason, InvariantPlan, PgProgram, StoredShape};
 use morpholog_surface::{DeclKind, Diagnostic, Place, SourceMap, SourceText, Span};
@@ -280,9 +280,13 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
             morpholog_postgres::DeploymentIdentity::Closed { .. } => "closed",
         });
         let shapes = morpholog_postgres::stored_claim_shapes(&pool).await?;
-        for finding in misfits(prepared.program(), &shapes, &map) {
+        for misfit in misfits(prepared.program(), &shapes) {
             out.failed = true;
-            out.findings.push(finding);
+            out.findings.push(Finding::error(
+                misfit.code.code(),
+                misfit.message,
+                map.place(DeclKind::Predicate, misfit.predicate.as_str()),
+            ));
         }
         for (predicate, claims) in undeclared(prepared.program(), &others, &shapes) {
             out.failed |= args.strict;
@@ -336,76 +340,6 @@ fn declaration_conflicts(
         .collect()
 }
 
-/// One error per way the stored claims of a declared predicate fail to
-/// fit its declaration: a different number of fields, or a field holding
-/// another kind. The kind rule is the one admission applies,
-/// [`PredicateArgKind::holds`].
-fn misfits(program: &Program, shapes: &[StoredShape], map: &SourceMap) -> Vec<Finding> {
-    #[derive(PartialEq, Eq, PartialOrd, Ord)]
-    enum Misfit {
-        Arity(usize),
-        Kind(usize, PredicateArgKind),
-    }
-    // Keyed by the declaration's position, so findings follow the source.
-    let mut counted: BTreeMap<(usize, Misfit), i64> = BTreeMap::new();
-    for shape in shapes {
-        let Some(d) = program
-            .predicates
-            .iter()
-            .position(|d| d.name == shape.predicate)
-        else {
-            continue;
-        };
-        let decl = &program.predicates[d];
-        if decl.args.len() != shape.kinds.len() {
-            *counted
-                .entry((d, Misfit::Arity(shape.kinds.len())))
-                .or_default() += shape.claims;
-            continue;
-        }
-        for (i, (arg, stored)) in decl.args.iter().zip(&shape.kinds).enumerate() {
-            if !arg.kind.holds(stored) {
-                *counted
-                    .entry((d, Misfit::Kind(i, stored.clone())))
-                    .or_default() += shape.claims;
-            }
-        }
-    }
-    counted
-        .into_iter()
-        .map(|((d, misfit), claims)| {
-            let decl = &program.predicates[d];
-            let name = &decl.name;
-            let (code, message) = match misfit {
-                Misfit::Arity(stored) => (
-                    CheckCode::StoredFieldCount,
-                    format!(
-                        "predicate `{name}` declares {} ({}), but {} {stored}; no pattern in \
-                         this programme can match them",
-                        plural(decl.args.len(), "field", "fields"),
-                        fields(decl),
-                        plural(claims, "stored claim has", "stored claims have"),
-                    ),
-                ),
-                Misfit::Kind(i, stored) => (
-                    CheckCode::StoredFieldKind,
-                    format!(
-                        "field `{}` of predicate `{name}` is declared {}, but {} {stored} there",
-                        decl.args[i].name,
-                        decl.args[i].kind,
-                        plural(claims, "stored claim holds", "stored claims hold"),
-                    ),
-                ),
-            };
-            Finding::error(
-                code.code(),
-                message,
-                map.place(DeclKind::Predicate, name.as_str()),
-            )
-        })
-        .collect()
-}
-
 /// Stored predicates no supplied programme declares, with their counts.
 fn undeclared<'a>(
     program: &Program,
@@ -422,23 +356,6 @@ fn undeclared<'a>(
         *counted.entry(&shape.predicate).or_default() += shape.claims;
     }
     counted
-}
-
-fn fields(decl: &PredicateDecl) -> String {
-    decl.args
-        .iter()
-        .map(|a| format!("{}: {}", a.name, a.kind))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn plural(n: impl std::fmt::Display, one: &str, many: &str) -> String {
-    let n = n.to_string();
-    if n == "1" {
-        format!("1 {one}")
-    } else {
-        format!("{n} {many}")
-    }
 }
 
 /// Refuse `--against` the file being checked: every write would collide

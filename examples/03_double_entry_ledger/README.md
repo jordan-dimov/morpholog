@@ -93,7 +93,7 @@ The runtime replays the audit log up to the named transition and evaluates the d
 
 ### A database from an earlier version
 
-Up to v0.0.23 a posting named its own period, and the posting date, the period and a closed period were subjects, not dates. Claims stored that way do not fit this programme. Worse, an old closed period such as `p_2026_04` is not a date, so no posting gate ever finds it: April reads as open. Start the example on a fresh database. Generate clients and views again. To reuse a database anyway, run `morpholog check examples/03_double_entry_ledger/ledger.morph --database-url "$DATABASE_URL"` first: it names each stored claim of the old shape.
+Up to v0.0.23 a posting named its own period, and the posting date, the period and a closed period were subjects, not dates. Claims stored that way do not fit this programme. Worse, an old closed period such as `p_2026_04` is not a date, so no posting gate ever finds it: April reads as open. Start the example on a fresh database. Generate clients and views again. To reuse a database anyway, run `morpholog check examples/03_double_entry_ledger/ledger.morph --database-url "$DATABASE_URL"` first: it names each stored claim of the old shape. `morpholog session` and `serve` make the same check, and refuse to start.
 
 ---
 

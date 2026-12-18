@@ -22,6 +22,7 @@ pub(crate) mod evaluate;
 pub(crate) mod evidence;
 pub(crate) mod explain;
 pub(crate) mod filter;
+pub(crate) mod fit;
 pub(crate) mod generate;
 pub(crate) mod generate_days;
 pub(crate) mod generate_views;

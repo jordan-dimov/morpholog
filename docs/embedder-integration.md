@@ -310,7 +310,7 @@ Two programmes deployed against one database share rows for any same-named predi
 
 It judges the claims, not the indexes. The read plan `check -v` prints is the programme's, and with a database it says that provisioning was not checked: `provision indexes --check` is the gate for that. The provisioning check takes the reconciliation lock and needs a permission the writer role does not have. Keeping it separate keeps `check` fast, and runnable by either role.
 
-It is a deployment preflight, not a guard on running processes. It judges the claims current when it runs: a claim retracted earlier is not judged, a writer can change the claims afterwards, and a process already running is not stopped. The URL is never read from `DATABASE_URL`, so a plain `check` stays offline. The cost is one scan of the claims table, grouped in the database, with one row back per distinct shape. Findings are ordinary `check --json` diagnostics, and the generated client's `check(with_database=True)` passes the client's own URL.
+It is a deployment preflight, and `session` and `serve` make the same check once when they start ([below](#the-resident-session-morpholog-session)). It judges the claims current when it runs: a claim retracted earlier is not judged, a writer can change the claims afterwards, and a process already running is not stopped. A one-shot `propose` or `transact` does not check. Nor does an outbox worker, which delivers what was already admitted; but a compensation is a new decision, so run the check with the compensating programme before you start a worker that has one. The URL is never read from `DATABASE_URL`, so a plain `check` stays offline. The cost is one scan of the claims table, grouped in the database, with one row back per distinct shape. Findings are ordinary `check --json` diagnostics, and the generated client's `check(with_database=True)` passes the client's own URL.
 
 When the check cannot reach the database, or this binary cannot serve it, `check --json` prints a `preflight_error` on stdout instead of its report, and exits 1. `provision indexes --json` and `migrate` do the same. Its `code` says why:
 
@@ -1475,6 +1475,30 @@ whoever starts the process, so an edited file cannot make a
 runtime started under one hash serve other rules. A caller that
 spawns the session itself still chooses the file; the flag holds a
 process a deployment starts, it does not hold the caller.
+
+**A runtime that does not fit does not start.** `session` and `serve`
+read the shapes of the stored claims once, before the ready line and
+before the socket exists, and refuse a programme that declares a
+stored predicate with other fields or other kinds. Its rules would
+miss those claims and say nothing: a period closed under the old
+declaration would read as open. Stderr names each field, the kind
+declared and the kind stored, and the exit is non-zero. A predicate
+the programme does not declare is left alone, since another programme
+may own it. If the claims cannot be read, the runtime does not start
+either, and says that instead. There is no flag to skip the check.
+
+The check is one scan of the claims table, about 0.8 s at 150,000
+claims. A client's `timeout` also covers the wait for the ready line,
+so leave room for it on a large record. `serve` scans once, whatever
+number of presenters it has. The check holds for the moment of the
+start: another programme can still write claims this one does not fit.
+
+When a start is refused, there are three ways on:
+
+- keep running the programme that fits;
+- change the record through a transformation designed for it, if the
+  programme has one that permits it;
+- start a fresh database, where the existing record need not be kept.
 
 **Requests.** One JSON object per line, an `op` field naming the
 operation, remaining fields exactly the generated client's
