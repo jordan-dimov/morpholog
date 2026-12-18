@@ -1398,6 +1398,48 @@ fn refused_session(file: &std::path::Path, url: &str, request: &str) -> String {
     String::from_utf8(out.stderr).unwrap()
 }
 
+/// What the generated client's `open_session` says when the session does
+/// not start. Backtraces are on, because one is longer than the stderr the
+/// client keeps, and the reason must survive it.
+fn client_refusal(file: &std::path::Path, url: &str) -> String {
+    let package = tempfile::tempdir().unwrap();
+    let generated = Command::new(common::bin())
+        .args(["generate", "python-client"])
+        .arg(file)
+        .arg("--out")
+        .arg(package.path())
+        .output()
+        .unwrap();
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    let probe = "
+import sys
+sys.path.insert(0, sys.argv[1])
+import morpholog_client as mc
+try:
+    mc.open_session(sys.argv[2], sys.argv[3], binary=sys.argv[4], timeout=30)
+except mc.MorphologError as e:
+    print(type(e).__name__, e)
+";
+    let client = Command::new("python3")
+        .args(["-I", "-c", probe])
+        .arg(package.path())
+        .arg(file)
+        .arg(url)
+        .arg(common::bin())
+        .env("RUST_BACKTRACE", "1")
+        .output()
+        .unwrap();
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&client.stdout),
+        String::from_utf8_lossy(&client.stderr)
+    )
+}
+
 /// The messages of the errors `check --json` reports against `url`.
 fn check_errors(file: &std::path::Path, url: &str) -> Vec<String> {
     let out = Command::new(common::bin())
@@ -1449,41 +1491,7 @@ async fn a_session_refuses_a_ledger_that_would_miss_a_closed_period() {
     let stderr = refused_session(&new, &db.url, post);
     let errors = check_errors(&new, &db.url);
 
-    let package = tempfile::tempdir().unwrap();
-    let generated = Command::new(common::bin())
-        .args(["generate", "python-client"])
-        .arg(&new)
-        .arg("--out")
-        .arg(package.path())
-        .output()
-        .unwrap();
-    assert!(
-        generated.status.success(),
-        "{}",
-        String::from_utf8_lossy(&generated.stderr)
-    );
-    let probe = "
-import sys
-sys.path.insert(0, sys.argv[1])
-import morpholog_client as mc
-try:
-    mc.open_session(sys.argv[2], sys.argv[3], binary=sys.argv[4], timeout=30)
-except mc.MorphologError as e:
-    print(type(e).__name__, e)
-";
-    let client = Command::new("python3")
-        .args(["-I", "-c", probe])
-        .arg(package.path())
-        .arg(&new)
-        .arg(&db.url)
-        .arg(common::bin())
-        .output()
-        .unwrap();
-    let client = format!(
-        "{}{}",
-        String::from_utf8_lossy(&client.stdout),
-        String::from_utf8_lossy(&client.stderr)
-    );
+    let client = client_refusal(&new, &db.url);
     let after = audit_rows(&db.url).await;
     db.drop_it().await;
 
@@ -1500,6 +1508,7 @@ except mc.MorphologError as e:
     }
     assert!(stderr.contains("nothing was started"), "{stderr}");
     assert!(client.starts_with("MorphologError "), "{client}");
+    assert!(!client.contains("backtrace"), "{client}");
     assert_eq!(after, before, "nothing was decided");
 }
 
@@ -1611,11 +1620,11 @@ async fn a_session_that_cannot_read_the_claims_does_not_start() {
     let fixture = common::write_fixture("session_fixture", FIXTURE);
     let (_holder, url) = db.with_claims_locked().await;
     let stderr = refused_session(&fixture, &url, r#"{"op":"ping"}"#);
+    let client = client_refusal(&fixture, &url);
     db.drop_it().await;
-    assert!(
-        stderr.contains("could not read the stored claims"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("lock timeout"), "{stderr}");
-    assert!(!stderr.contains("does not fit"), "{stderr}");
+    for said in [&stderr, &client] {
+        assert!(said.contains("could not read the stored claims"), "{said}");
+        assert!(said.contains("lock timeout"), "{said}");
+        assert!(!said.contains("does not fit"), "{said}");
+    }
 }

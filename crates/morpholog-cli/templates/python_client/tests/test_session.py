@@ -778,6 +778,7 @@ class Startup(SessionHarness):
         once the transport is being shut down: a message built before
         that would be empty."""
         shutting_down = threading.Event()
+        shutdowns = []
         drain, shutdown = _Child._drain_stderr, _Child.shutdown
 
         def late_drain(child):
@@ -786,6 +787,7 @@ class Startup(SessionHarness):
 
         def signalled_shutdown(child):
             shutting_down.set()
+            shutdowns.append(child)
             shutdown(child)
 
         self.env("no_ready")
@@ -797,6 +799,7 @@ class Startup(SessionHarness):
             Session("rules.morph", "postgres://user:secret@db/prod", binary=self.binary)
         self.assertIn("cannot connect: <redacted>", str(err.exception))
         self.assertNotIsInstance(err.exception, MorphologOutcomeUnknown)
+        self.assertEqual(len(shutdowns), 1, "the transport is ended once")
 
     def test_startup_timeout_is_operational(self):
         self.env("never_ready")

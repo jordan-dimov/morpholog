@@ -2002,8 +2002,16 @@ async fn main() -> std::process::ExitCode {
         // The command has already printed its diagnostics.
         Err(err) if err.is::<commands::AlreadyReported>() => std::process::ExitCode::FAILURE,
         Err(err) => {
-            // Same text `Result`'s own `Termination` prints.
-            eprintln!("Error: {err:?}");
+            // The text `Result`'s own `Termination` prints, with any
+            // backtrace moved ahead of it: a client that keeps the last
+            // lines of stderr must keep the reason.
+            let text = format!("{err:?}");
+            match text.split_once("\n\nStack backtrace:\n") {
+                Some((reason, backtrace)) => {
+                    eprintln!("Stack backtrace:\n{backtrace}\n\nError: {reason}");
+                }
+                None => eprintln!("Error: {text}"),
+            }
             std::process::ExitCode::from(exit_code_for(&err))
         }
     }

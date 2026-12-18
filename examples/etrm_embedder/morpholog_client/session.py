@@ -505,6 +505,7 @@ class Session:
         self.timeout = timeout
         self._lock = threading.Lock()
         self._poisoned: str | None = None
+        self._transport_ended = False
         self._row = 0
         self._transport = transport
         try:
@@ -566,7 +567,7 @@ class Session:
         with self._lock:
             if self._poisoned is None:
                 self._poisoned = "the session is closed"
-            self._transport.shutdown()
+            self._end_transport()
 
     def _poison(self, reason: str) -> None:
         """Mark the session unusable and end its transport. A poisoned
@@ -574,7 +575,14 @@ class Session:
         never be read as the answer to a newer request."""
         if self._poisoned is None:
             self._poisoned = reason
-        self._transport.shutdown()
+        self._end_transport()
+
+    def _end_transport(self) -> None:
+        """Shut the transport down, once: a failure, the poisoning that
+        follows it and a later close all ask for it."""
+        if not self._transport_ended:
+            self._transport.shutdown()
+            self._transport_ended = True
 
     def _next_line(self, timeout: float | None) -> str:
         """One line from the other side, or an operational failure: EOF
@@ -588,7 +596,7 @@ class Session:
             # The other side is finished, and stdout can close before the
             # last of stderr has been read. Ending the transport reaps the
             # child and joins the stderr reader, so the message is whole.
-            self._transport.shutdown()
+            self._end_transport()
             raise MorphologError(self._transport.ended())
         return line.rstrip("\n")
 

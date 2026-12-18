@@ -9,6 +9,8 @@ use morpholog_cli::envelopes::CheckCode;
 use morpholog_core::{PredicateArgKind, PredicateDecl, PredicateName, Program};
 use morpholog_postgres::{PgPool, StoredShape};
 
+use crate::commands::AlreadyReported;
+
 /// The most misfits a refusal to start lists. The generated client keeps
 /// only the last lines of a session's stderr, and the first must be among
 /// them.
@@ -95,7 +97,8 @@ pub(crate) fn misfits(program: &Program, shapes: &[StoredShape]) -> Vec<Misfit> 
 /// Refuse to serve a programme that does not fit the stored claims: its
 /// rules would miss them and say nothing. One scan of the claims table.
 /// A scan that fails is its own error, because then nobody knows whether
-/// the programme fits.
+/// the programme fits. A misfit is an answer, so it is printed here and
+/// carries no backtrace.
 pub(crate) async fn require_fit(program: &Program, pool: &PgPool) -> anyhow::Result<()> {
     let shapes = morpholog_postgres::stored_claim_shapes(pool)
         .await
@@ -115,13 +118,14 @@ pub(crate) async fn require_fit(program: &Program, pool: &PgPool) -> anyhow::Res
     if found.len() > LISTED {
         lines.push(format!("  and {} more", found.len() - LISTED));
     }
-    anyhow::bail!(
-        "programme `{}` does not fit the claims this database holds, so its rules would miss \
-         them; nothing was started\n{}\n`morpholog check --database-url` reports each one \
-         against the source",
+    eprintln!(
+        "Error: programme `{}` does not fit the claims this database holds, so its rules \
+         would miss them; nothing was started\n{}\n`morpholog check --database-url` reports \
+         each one against the source",
         program.name,
         lines.join("\n")
-    )
+    );
+    Err(AlreadyReported.into())
 }
 
 /// A predicate's fields as its declaration spells them.
