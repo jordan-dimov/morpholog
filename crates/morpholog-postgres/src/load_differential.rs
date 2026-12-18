@@ -29,6 +29,7 @@ use crate::compiled_differential::test_pool;
 use crate::error::PgError;
 use crate::propose::{LoadScope, Reads, compute_load_scope, load_state, write_claim_delta};
 use crate::scope_differential::{chain_state, corpus_with_hostiles, hostile_program};
+use crate::txn::{TxIsolation, begin_isolated_tx};
 
 async fn reset_db(pool: &PgPool) {
     crate::testing::reset_database(pool)
@@ -823,6 +824,62 @@ async fn a_load_the_budget_cannot_fit_is_refused_explicitly() {
         matches!(&refused, Err(PgError::InvalidState(m)) if m.contains("more than PostgreSQL accepts")),
         "{refused:?}"
     );
+}
+
+/// A scope of more patterns than one statement takes loads what the plan's
+/// own test admits: each claim once, though two statements find it, and
+/// each predicate's claims in the order one statement gives. The two names
+/// sort one way by bytes and the other by a language's collation, so only
+/// the order within each is promised.
+#[tokio::test]
+async fn a_load_of_many_statements_is_the_load_of_one() {
+    use crate::propose::LoadFilter;
+    use morpholog_core::Key;
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let predicates = ["SeatRow", "Seat_row"];
+    let full: Vec<ClaimInstance> = predicates
+        .iter()
+        .flat_map(|predicate| {
+            (0..900).map(move |i| {
+                let (hall, place) = (format!("h{}", i % 300), format!("p{i}"));
+                claim_instance(predicate, &[subj(&hall), subj(&place)])
+            })
+        })
+        .collect();
+    seed(&pool, &full).await;
+    let by = |position: usize, name: String| vec![(position, Key::Value(subj(&name)))];
+    // Halls first, then one place in each: a later statement finds rows
+    // an earlier one has found.
+    let halls = || (0..300).filter(|i| *i != 7);
+    let patterns: Vec<_> = halls()
+        .map(|i| by(0, format!("h{i}")))
+        .chain(halls().map(|i| by(1, format!("p{i}"))))
+        .collect();
+    let (mut scope, mut everything) = (LoadScope::default(), LoadScope::default());
+    for predicate in predicates {
+        let keyed = LoadFilter::Keyed(patterns.clone());
+        scope.filters.insert(predicate.into(), keyed);
+        everything
+            .filters
+            .insert(predicate.into(), LoadFilter::Whole);
+    }
+    let whole = morpholog_core::State::from_claims(full.clone());
+    let mut tx = begin_isolated_tx(&pool, TxIsolation::RepeatableRead)
+        .await
+        .unwrap();
+    let split = load_state(&mut tx, &scope).await.unwrap();
+    let one = load_state(&mut tx, &everything).await.unwrap();
+    tx.rollback().await.unwrap();
+    for predicate in predicates {
+        let loaded: Vec<&ClaimInstance> = split.claims_for(predicate).collect();
+        let expected: Vec<&ClaimInstance> = one
+            .claims_for(predicate)
+            .filter(|c| scope.admits(c, &whole))
+            .collect();
+        assert_eq!(expected.len(), 897);
+        assert_eq!(loaded, expected, "{predicate}");
+    }
 }
 
 /// Over a small forest with a loop in it: the loader follows the walk up

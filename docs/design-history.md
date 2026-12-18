@@ -1891,3 +1891,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** our own ledger (#576). Its periods changed from a Subject to a Date, and a month closed before the change read as open after it. The claim was still stored and the rule still in the programme, but the rule looked for a Date. A billing embedder had met the same failure and caught it from outside.
 
 **Landed:** `session` and `serve` make the check of `check --database-url` once at start and refuse before the ready line or the socket. The rule is one function, which `check` places in the source and a start prints plainly. A start that cannot read the claims is refused too, and says so. No flag skips it, and no proposal pays for it. The client now reads a child's stderr to the end before it reports that the child ended; it could report an empty reason before.
+
+### A batch of any size the protocol can carry
+
+**Forced by:** the audit benchmark (#682), which tried a batch of 10,000 real acts and met `stack depth limit exceeded` (#1042). The load had one `SELECT` for each key, joined flat, and PostgreSQL recurses once for each.
+
+**Landed:** the same selects, at most 250 to a statement, as many statements as the batch needs. They run in the act's own transaction, so they read one snapshot, and every key keeps its own index seek and its own lock. Nesting one statement's selects in halves came first and cured the stack, but not PostgreSQL 19.0, which plans a union over tables in time that grows with the cube of its selects: 18 planned 4,000 in 0.3 seconds, and 19.0 took 27. Merging the keys into one `ANY` cannot serve a key of several values, and that is an ordinary key.
