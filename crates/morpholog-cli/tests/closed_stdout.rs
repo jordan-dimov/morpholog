@@ -134,6 +134,7 @@ fn a_full_disk_is_still_an_error() {
         .expect("/dev/full");
     let output = Command::new(bin())
         .args(["schema", &ledger(), "post_simple_entry"])
+        .env("RUST_BACKTRACE", "0")
         .stdout(full)
         .output()
         .expect("cli runs");
