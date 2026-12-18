@@ -265,9 +265,7 @@ async fn a_checkpoint_made_during_a_read_is_never_past_its_head() {
         .await
         .unwrap();
 
-    let (head, chain) = morpholog_postgres::read_checkpoints(&reader)
-        .await
-        .unwrap();
+    let (head, chain) = morpholog_postgres::read_checkpoints(&reader).await.unwrap();
     assert!(
         pauses.load(Ordering::SeqCst) >= 2,
         "the read must be interrupted between its steps"

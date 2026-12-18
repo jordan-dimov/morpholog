@@ -5,7 +5,8 @@
 //! refusal that leaks a row, an effect recorded twice, a drift that
 //! changes a later decision. After every act the two sides decide alike,
 //! the tables hold exactly the model's claims, and the audit, outbox and
-//! rejection rows move only as the decision says.
+//! rejection rows move only as the decision says and record what it
+//! decided.
 //!
 //! Witness values are observational where several bindings break a rule,
 //! so a refusal is compared by its reason, its kind and its witness's
@@ -21,14 +22,15 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use morpholog_core::{
-    ClaimInstance, EvalValue, Outcome, ParamKind, Program, RejectionReason, State, Transition,
-    transformation_param_kinds,
+    ClaimInstance, EvalError, EvalValue, Outcome, ParamKind, Program, RejectionReason, State,
+    Transition, transformation_param_kinds,
 };
 use morpholog_postgres::{
-    PgError, PgPool, PgProgram, PgProposalOutcome, RefusedBy, propose_against_pg, read_claims,
+    PgError, PgPool, PgProgram, PgProposalOutcome, RefusedBy, list_audit_rows, list_outbox_rows,
+    propose_against_pg, read_claims,
 };
 use morpholog_test_support::differential::{sample_args, sample_value};
-use morpholog_test_support::{fresh, propose, subj, test_actor};
+use morpholog_test_support::{dec, fresh, propose, subj, test_actor};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 
@@ -100,14 +102,23 @@ enum Decided {
     },
     Rejected {
         reason: String,
+        rule: Option<String>,
         by_invariant: bool,
         witness: BTreeSet<String>,
     },
-    Error(String),
+    Error(EvalError),
 }
 
 fn sorted<T: std::fmt::Debug>(items: &[T]) -> Vec<String> {
     let mut out: Vec<String> = items.iter().map(|i| format!("{i:?}")).collect();
+    out.sort();
+    out
+}
+
+fn intents<'a>(items: impl Iterator<Item = (&'a str, &'a [EvalValue])>) -> Vec<String> {
+    let mut out: Vec<String> = items
+        .map(|(name, args)| format!("{name}{args:?}"))
+        .collect();
     out.sort();
     out
 }
@@ -117,6 +128,40 @@ fn variables(witness: &[morpholog_core::WitnessBinding]) -> BTreeSet<String> {
         .iter()
         .map(|b| format!("{:?}{:?}", b.var, b.index))
         .collect()
+}
+
+/// The rule a refusal names, if it names one.
+fn named_rule(reason: &RejectionReason) -> Option<String> {
+    match reason {
+        RejectionReason::Invariant { name, .. } => Some(name.to_string()),
+        RejectionReason::Require { name, .. } | RejectionReason::BindNone { name, .. } => {
+            name.as_ref().map(ToString::to_string)
+        }
+        RejectionReason::RepeatedIntent { .. } => None,
+    }
+}
+
+/// A refusal's identity as a rejection row stores it: its kind, its rule
+/// (an unnamed gate stores its rendered expression), and an invariant's
+/// version.
+fn stored_identity(reason: &RejectionReason) -> (String, String, Option<i64>) {
+    let (kind, rule, version) = match reason {
+        RejectionReason::Invariant { name, version, .. } => {
+            ("invariant", name.to_string(), Some(i64::from(*version)))
+        }
+        RejectionReason::Require { name, rendered, .. } => (
+            "require",
+            name.as_ref().map_or(rendered.clone(), ToString::to_string),
+            None,
+        ),
+        RejectionReason::BindNone { name, rendered, .. } => (
+            "bind",
+            name.as_ref().map_or(rendered.clone(), ToString::to_string),
+            None,
+        ),
+        RejectionReason::RepeatedIntent { rendered, .. } => ("emit", rendered.clone(), None),
+    };
+    (kind.to_owned(), rule, version)
 }
 
 /// The durable rows an act can add: audit, outbox, rejections.
@@ -135,7 +180,9 @@ async fn rows(pool: &PgPool) -> (i64, i64, i64) {
 struct Seen {
     accepted: usize,
     retracting: usize,
+    emitting: usize,
     rejected: usize,
+    errors: usize,
 }
 
 /// Run the acts on an empty record on both sides, checking every prefix.
@@ -168,88 +215,197 @@ async fn agree(
             decided_at: None,
         };
         let at = format!("step {step}, {} {:?}", transformation.name, transition.args);
-        let kernel = match propose(program, &transition, &model, &mut fresh()) {
-            Ok(Outcome::Accepted {
-                asserted_claims,
-                retracted_claims,
-                emitted_intents,
-                candidate_state,
-            }) => {
-                model = candidate_state;
-                Decided::Accepted {
-                    asserted: sorted(&asserted_claims),
-                    retracted: sorted(&retracted_claims),
-                    emitted: sorted(&emitted_intents),
-                }
-            }
-            Ok(Outcome::Rejected { reason }) => Decided::Rejected {
-                reason: reason.to_string(),
-                by_invariant: matches!(reason, RejectionReason::Invariant { .. }),
-                witness: variables(reason.witness()),
-            },
-            Err(e) => Decided::Error(format!("{e:?}")),
-        };
+        decide_alike(pool, program, pg, &mut model, &transition, &at, seen).await?;
+    }
+    Ok(())
+}
 
-        let before = rows(pool).await;
-        let durable = match propose_against_pg(pool, pg, &common::attested(&transition)).await {
-            Ok(PgProposalOutcome::Committed {
-                asserted_claims,
-                retracted_claims,
-                emitted_intents,
-                ..
-            }) => Decided::Accepted {
+/// Decide one act on both sides, then read back what PostgreSQL stored:
+/// the audit row and outbox rows of a commit, the rejection row of a
+/// refusal, and the claims.
+async fn decide_alike(
+    pool: &PgPool,
+    program: &Program,
+    pg: &PgProgram,
+    model: &mut State,
+    transition: &Transition,
+    at: &str,
+    seen: &RefCell<Seen>,
+) -> Result<(), TestCaseError> {
+    let kernel_outcome = propose(program, transition, model, &mut fresh());
+    let kernel = match &kernel_outcome {
+        Ok(Outcome::Accepted {
+            asserted_claims,
+            retracted_claims,
+            emitted_intents,
+            ..
+        }) => Decided::Accepted {
+            asserted: sorted(asserted_claims),
+            retracted: sorted(retracted_claims),
+            emitted: sorted(emitted_intents),
+        },
+        Ok(Outcome::Rejected { reason }) => Decided::Rejected {
+            reason: reason.to_string(),
+            rule: named_rule(reason),
+            by_invariant: matches!(reason, RejectionReason::Invariant { .. }),
+            witness: variables(reason.witness()),
+        },
+        Err(e) => Decided::Error(e.clone()),
+    };
+
+    let before = rows(pool).await;
+    let mut committed = None;
+    let durable = match propose_against_pg(pool, pg, &common::attested(transition)).await {
+        Ok(PgProposalOutcome::Committed {
+            transition_id,
+            asserted_claims,
+            retracted_claims,
+            emitted_intents,
+            ..
+        }) => {
+            committed = Some(transition_id);
+            Decided::Accepted {
                 asserted: sorted(&asserted_claims),
                 retracted: sorted(&retracted_claims),
                 emitted: sorted(&emitted_intents),
-            },
-            Ok(PgProposalOutcome::Rejected {
-                reason,
-                witness,
-                refused_by,
-                ..
-            }) => Decided::Rejected {
-                reason,
-                by_invariant: refused_by == RefusedBy::Invariant,
-                witness: variables(&witness),
-            },
-            Err(PgError::Kernel(e)) => Decided::Error(format!("{e:?}")),
-            Err(e) => panic!("{at}: failed operationally: {e:?}"),
-        };
-        prop_assert_eq!(&durable, &kernel, "{}", at);
+            }
+        }
+        Ok(PgProposalOutcome::Rejected {
+            reason,
+            rule,
+            witness,
+            refused_by,
+            ..
+        }) => Decided::Rejected {
+            reason,
+            rule,
+            by_invariant: refused_by == RefusedBy::Invariant,
+            witness: variables(&witness),
+        },
+        Err(PgError::Kernel(e)) => Decided::Error(e),
+        Err(e) => panic!("{at}: failed operationally: {e:?}"),
+    };
+    prop_assert_eq!(&durable, &kernel, "{}", at);
 
-        let (audit, outbox, rejections) = rows(pool).await;
-        let added = (audit - before.0, outbox - before.1, rejections - before.2);
-        let expected = match &kernel {
-            Decided::Accepted {
-                emitted, retracted, ..
-            } => {
+    let (audit, outbox, rejections) = rows(pool).await;
+    let added = (audit - before.0, outbox - before.1, rejections - before.2);
+    let expected = match kernel_outcome {
+        Ok(Outcome::Accepted {
+            asserted_claims,
+            retracted_claims,
+            emitted_intents,
+            candidate_state,
+        }) => {
+            {
                 let mut seen = seen.borrow_mut();
                 seen.accepted += 1;
-                seen.retracting += usize::from(!retracted.is_empty());
-                (1, i64::try_from(emitted.len()).unwrap(), 0)
+                seen.retracting += usize::from(!retracted_claims.is_empty());
+                seen.emitting += usize::from(!emitted_intents.is_empty());
             }
-            Decided::Rejected { .. } => {
-                seen.borrow_mut().rejected += 1;
-                (0, 0, 1)
-            }
-            Decided::Error(_) => (0, 0, 0),
-        };
-        prop_assert_eq!(
-            added,
-            expected,
-            "{}: audit, outbox and rejection rows added",
-            at
-        );
-
-        let stored: Vec<ClaimInstance> = read_claims(pool)
+            let id = committed.expect("a commit");
+            let row = list_audit_rows(pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|row| row.transition_id == id);
+            prop_assert!(row.is_some(), "{}: no audit row for the commit", at);
+            let row = row.unwrap();
+            prop_assert_eq!(
+                (&row.transformation_name, &row.arguments, &row.actor),
+                (
+                    &transition.transformation_name,
+                    &transition.args,
+                    &transition.actor
+                ),
+                "{}: the audit row's act",
+                at
+            );
+            prop_assert_eq!(
+                (
+                    sorted(&row.asserted_claims),
+                    sorted(&row.retracted_claims),
+                    sorted(&row.emitted_intents)
+                ),
+                (
+                    sorted(&asserted_claims),
+                    sorted(&retracted_claims),
+                    sorted(&emitted_intents)
+                ),
+                "{}: the audit row's changes",
+                at
+            );
+            let queued = list_outbox_rows(pool, None, None).await.unwrap();
+            prop_assert_eq!(
+                intents(
+                    queued
+                        .iter()
+                        .filter(|row| row.transition_id == id)
+                        .map(|row| (row.intent_type.as_str(), row.arguments.as_slice()))
+                ),
+                intents(
+                    emitted_intents
+                        .iter()
+                        .map(|i| (i.name.as_str(), i.args.as_slice()))
+                ),
+                "{}: the outbox rows",
+                at
+            );
+            let expected = (1, i64::try_from(emitted_intents.len()).unwrap(), 0);
+            *model = candidate_state;
+            expected
+        }
+        Ok(Outcome::Rejected { reason }) => {
+            seen.borrow_mut().rejected += 1;
+            let (name, arguments, kind, rule, version): (
+                String,
+                serde_json::Value,
+                String,
+                String,
+                Option<i64>,
+            ) = sqlx::query_as(
+                "SELECT transformation_name, arguments, kind, rule, invariant_version
+                 FROM morpholog.rejections ORDER BY rejected_at DESC, rejection_id DESC LIMIT 1",
+            )
+            .fetch_one(pool)
             .await
-            .unwrap()
-            .into_iter()
-            .map(|read| read.claim)
-            .collect();
-        let modelled: Vec<ClaimInstance> = model.claims().iter().cloned().collect();
-        prop_assert_eq!(sorted(&stored), sorted(&modelled), "{}: the claims", at);
-    }
+            .unwrap();
+            prop_assert_eq!(
+                (name, arguments),
+                (
+                    transition.transformation_name.to_string(),
+                    serde_json::to_value(&transition.args).unwrap()
+                ),
+                "{}: the rejection row's act",
+                at
+            );
+            prop_assert_eq!(
+                (kind, rule, version),
+                stored_identity(&reason),
+                "{}: the rejection row's rule",
+                at
+            );
+            (0, 0, 1)
+        }
+        Err(_) => {
+            seen.borrow_mut().errors += 1;
+            (0, 0, 0)
+        }
+    };
+    prop_assert_eq!(
+        added,
+        expected,
+        "{}: audit, outbox and rejection rows added",
+        at
+    );
+
+    let stored: Vec<ClaimInstance> = read_claims(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|read| read.claim)
+        .collect();
+    let modelled: Vec<ClaimInstance> = model.claims().iter().cloned().collect();
+    prop_assert_eq!(sorted(&stored), sorted(&modelled), "{}: the claims", at);
     Ok(())
 }
 
@@ -294,8 +450,8 @@ fn sequences_agree(program: &Program) -> Seen {
         .unwrap_or_else(|e| panic!("{}: {e}", program.name));
     let seen = seen.into_inner();
     eprintln!(
-        "{}: {} acceptances, {} retracting, {} refusals",
-        program.name, seen.accepted, seen.retracting, seen.rejected
+        "{}: {} acceptances, {} retracting, {} emitting, {} refusals, {} errors",
+        program.name, seen.accepted, seen.retracting, seen.emitting, seen.rejected, seen.errors
     );
     seen
 }
@@ -303,7 +459,10 @@ fn sequences_agree(program: &Program) -> Seen {
 #[test]
 fn a_ledgers_sequences_decide_and_persist_as_the_kernel_does() {
     let seen = sequences_agree(&morpholog_examples::double_entry_ledger::program());
-    assert!(seen.accepted > 0 && seen.rejected > 0, "anti-vacuity");
+    assert!(
+        seen.accepted > 0 && seen.emitting > 0 && seen.rejected > 0,
+        "anti-vacuity"
+    );
 }
 
 #[test]
@@ -312,5 +471,67 @@ fn verified_revenues_sequences_decide_and_persist_as_the_kernel_does() {
     assert!(
         seen.accepted > 0 && seen.retracting > 0 && seen.rejected > 0,
         "anti-vacuity"
+    );
+}
+
+/// Rates set one after another: a gate that divides, an invariant that
+/// caps, and a message queued for every rate set.
+const RATES: &str = "\
+program rates
+
+predicate Rate(market: Subject, divisor: Decimal)
+intent RateSet(market: Subject, divisor: Decimal)
+
+invariant rates_are_capped:
+    forall r in Rate(_, d): d <= 100
+
+transformation set_rate(market: Subject, divisor: Decimal):
+    require divides_ten: 10 / divisor > 0
+    admit Rate(market, divisor)
+    emit RateSet(market, divisor)
+";
+
+/// A pinned sequence that meets every outcome: a commit with a message,
+/// a division by zero, a gate's refusal, an invariant's refusal, and a
+/// commit after them all.
+#[test]
+fn a_pinned_sequence_meets_an_error_and_both_kinds_of_refusal() {
+    let program = morpholog_surface::parse_program(RATES).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let pool = runtime.block_on(common::test_pool());
+    runtime.block_on(common::reset_db(&pool));
+    let pg = common::pg_program(program.clone());
+    let seen = RefCell::new(Seen::default());
+    let mut model = State::default();
+    for (step, (market, divisor)) in [("a", 2), ("b", 0), ("c", -1), ("d", 200), ("a", 5)]
+        .into_iter()
+        .enumerate()
+    {
+        let transition = Transition {
+            transformation_name: program.transformations[0].name.clone(),
+            args: vec![subj(market), dec(divisor)],
+            actor: test_actor(),
+            decided_at: None,
+        };
+        let at = format!("step {step}, set_rate({market}, {divisor})");
+        runtime
+            .block_on(decide_alike(
+                &pool,
+                &program,
+                &pg,
+                &mut model,
+                &transition,
+                &at,
+                &seen,
+            ))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let seen = seen.into_inner();
+    assert_eq!(
+        (seen.accepted, seen.emitting, seen.rejected, seen.errors),
+        (2, 2, 2, 1)
     );
 }
