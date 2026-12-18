@@ -28,7 +28,7 @@ verify() { # FILE COMMIT
 # Refused, and for this reason: a login or a network that failed is not it.
 refused() { # WHAT REASON FILE COMMIT
     ! verify "$3" "$4" || die "$1 was accepted"
-    grep -qF "$2" "$tmp/err" || die "$1 was refused for another reason: $(cat "$tmp/err")"
+    grep -qE "$2" "$tmp/err" || die "$1 was refused for another reason: $(cat "$tmp/err")"
     echo "refused, as it must be: $1"
 }
 
@@ -40,6 +40,10 @@ done
 
 cp "${files[0]}" "$tmp/substituted"
 echo >> "$tmp/substituted"
-refused "a substituted file" "no attestations found" "$tmp/substituted" "$commit"
+# For a file nobody signed, GitHub gives some repositories an empty list and
+# others a 404. The genuine files have just passed, so it is not the login.
+digest="$(sha256sum "$tmp/substituted" | cut -d' ' -f1)"
+refused "a substituted file" "no attestations found|HTTP 404.*/attestations/sha256:$digest" \
+    "$tmp/substituted" "$commit"
 refused "a genuine file, with another commit expected" "expected SourceRepositoryDigest" \
     "${files[0]}" 0000000000000000000000000000000000000000

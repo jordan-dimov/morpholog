@@ -69,7 +69,7 @@ gh attestation verify morpholog-*-"$TARGET".tar.gz --repo jordan-dimov/morpholog
 
 It passes only for a file that this repository's release workflow built from
 that tag. Keep the last flag: without it an older release passes too. Releases
-after v0.0.23 carry this; for an earlier one the command finds no attestation.
+after v0.0.23 carry this; for an earlier one the command fails with `HTTP 404`.
 It says where the file was built, not that the code is right.
 
 Then unpack and install it:
