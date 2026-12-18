@@ -51,10 +51,30 @@ sudo -u postgres createuser --createdb "$USER"
 ## 2. The binary
 
 From the [releases page](https://github.com/jordan-dimov/morpholog/releases),
-download the tarball and its checksum, then:
+download the tarball and its checksum. Check both before you unpack or run
+anything. The checksum shows that the download is intact:
 
 ```bash
 sha256sum -c morpholog-*-"$TARGET".tar.gz.sha256   # macOS: shasum -a 256 -c
+```
+
+The signed provenance shows where the file came from. It needs the
+[GitHub CLI](https://cli.github.com), logged in:
+
+```bash
+gh attestation verify morpholog-*-"$TARGET".tar.gz --repo jordan-dimov/morpholog \
+  --signer-workflow jordan-dimov/morpholog/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z      # the release you meant to install
+```
+
+It passes only for a file that this repository's release workflow built from
+that tag. Keep the last flag: without it an older release passes too. Releases
+after v0.0.23 carry this; for an earlier one the command finds no attestation.
+It says where the file was built, not that the code is right.
+
+Then unpack and install it:
+
+```bash
 tar xzf morpholog-*-"$TARGET".tar.gz
 mkdir -p ~/.local/bin                              # install -D is GNU-only
 install morpholog-*-"$TARGET"/morpholog ~/.local/bin/morpholog
