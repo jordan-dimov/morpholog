@@ -10,6 +10,11 @@
           "proof": "MIIBMIIBMIIBMIIB",
           "scheme": "rfc3161",
           "submitted_to": "http://timestamp.example/tsr"
+        },
+        {
+          "proof": "MIICMIICMIICMIIC",
+          "scheme": "rfc3161",
+          "submitted_to": "http://other.example/tsr"
         }
       ]
     }

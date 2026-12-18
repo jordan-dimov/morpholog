@@ -2906,29 +2906,36 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
     assert_golden("checkpoint_witnessed.json", &to_value(&witnessed));
 
     // What each stored witness proves, on the live report and on the pack
-    // report.
+    // report: one verdict per witness the checkpoint stores.
+    let mut twice_witnessed = witnessed.clone();
+    twice_witnessed.witnesses.push(morpholog_postgres::Witness {
+        scheme: morpholog_postgres::WitnessScheme::Rfc3161,
+        proof: "MIIC".repeat(4),
+        submitted_to: "http://other.example/tsr".into(),
+    });
     let attested = "2026-09-16T10:20:05Z".parse::<jiff::Timestamp>().unwrap();
+    let standings = [
+        (WitnessStanding::Verified, None),
+        (
+            WitnessStanding::Untrusted,
+            Some("signer `CN=Other TSA` chains to none of the supplied anchors".to_owned()),
+        ),
+    ];
     let witnesses_report = WitnessesReport {
         checkpoints: vec![CheckpointWitnesses {
-            tree_size: 2,
-            witnesses: vec![
-                WitnessVerdict {
-                    scheme: WitnessScheme::Rfc3161,
-                    submitted_to: "http://timestamp.example/tsr".into(),
-                    status: WitnessStanding::Verified,
+            tree_size: twice_witnessed.tree_size,
+            witnesses: twice_witnessed
+                .witnesses
+                .iter()
+                .zip(standings)
+                .map(|(stored, (status, detail))| WitnessVerdict {
+                    scheme: stored.scheme,
+                    submitted_to: stored.submitted_to.clone(),
+                    status,
                     attested_at: Some(attested),
-                    detail: None,
-                },
-                WitnessVerdict {
-                    scheme: WitnessScheme::Rfc3161,
-                    submitted_to: "http://other.example/tsr".into(),
-                    status: WitnessStanding::Untrusted,
-                    attested_at: Some(attested),
-                    detail: Some(
-                        "signer `CN=Other TSA` chains to none of the supplied anchors".into(),
-                    ),
-                },
-            ],
+                    detail,
+                })
+                .collect(),
         }],
         earliest_attested_at: Some(attested),
     };
@@ -2958,7 +2965,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
                 tree_size: 3,
                 beyond_prefix: 1,
             },
-            checkpoints: vec![witnessed.clone()],
+            checkpoints: vec![twice_witnessed],
             witnesses: Some(witnesses_report.clone()),
         }),
     );
