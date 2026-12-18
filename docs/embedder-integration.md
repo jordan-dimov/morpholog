@@ -480,6 +480,35 @@ transformation sign_up(email):
 
 So a registrar never classifies an existing actor, such as a service, into a kind its login may assert. The runtime checks what the act would write, before writing it, whatever the transformation is called and in every act of a `transact`. A refusal is `actor_assertion_unauthorised`, and nothing is recorded. An open deployment leaves policy writes to your programme's gates, as before.
 
+## What to move under Morpholog, and what to leave
+
+When you put Morpholog beside an existing application, ask this of each value the application stores:
+
+> **If this value were wrong or stale, could it change whether an act is allowed, what gets recorded, or what someone is owed?**
+>
+> What else must change atomically with it?
+
+Ask all of the first question, not only whether a bad act could get through. A stale price or a wrong account may break no rule: the act is accepted, and the books are wrong. A stale limit can just as well refuse an act that should pass.
+
+If the answer is yes, the value belongs in the record, and so does whatever must change atomically with it. Morpholog commits in a transaction of its own, so it cannot change a claim together with a row in the application's tables.
+
+If the answer is no, leave it where it is. Four kinds of value usually need no place in the shared change:
+
+- **History.** Do not write a second log. The audit log already holds every change made through Morpholog, who made it and when.
+- **Effects after the commit.** An email, a webhook, a message to another system. `emit` an intent and let a worker deliver it. A delivery may be repeated, so the receiver should ignore an idempotency key it has seen.
+- **Figures worked out from the record.** Compute them in the rule that needs them, or declare a derived claim and read it from a view. A page may show a stored copy.
+- **The application's own fields.** A note, a label, a preference: anything no rule reads and no amount or obligation rests on.
+
+Two things look safe to leave outside and are not.
+
+**A stored copy that decides something.** The application keeps a total, a flag or a tree index, and refreshes it elsewhere. Showing it on a page is harmless. Using it to decide whether an act is allowed is not: the copy can be out of date, and then two authorities disagree. Let the act work the value out from claims, inside its own decision.
+
+**A hook that can say no.** Many applications let a plugin or a validation hook refuse a change. Such a hook is a business rule, wherever it lives. Calling it just before the proposal does not settle the matter, because its answer can go stale before the commit. Write it as a rule, or admit what it depends on as a claim that the act checks. If you do neither, the rule is gone and nothing says so.
+
+The cost of moving a value is the company it keeps. A rule that reads one value usually reads others, and those belong in the record too. To govern the quantity of an item in stock, you also govern the parts of purchasing, building and returns that change it. Follow the rules from the first value before you decide how much to move.
+
+All this protects the record only from code that cannot write around Morpholog. Give the application the least-privilege roles from `morpholog init --least-privilege`, and use [`serve`](#serving-callers-you-do-not-trust-morpholog-serve) for callers you do not trust.
+
 ## Personal data outside the record
 
 The record keeps every admitted claim, and an audit row cannot change without breaking verification. So keep personal data out of it.
