@@ -15,7 +15,7 @@ use morpholog_postgres::{
     propose_all_against_pg,
 };
 use morpholog_surface::parse_program;
-use morpholog_test_support::{dec, dec_str, subj};
+use morpholog_test_support::{date, dec, dec_str, subj};
 use uuid::Uuid;
 
 mod common;
@@ -513,4 +513,77 @@ async fn the_compiled_checks_meet_the_kernels_first_error() {
             assert_eq!(got, expected, "{} act(s), q1 = {q1:?}", proposals.len());
         }
     }
+}
+
+/// More keys than a flat union of their selects can carry: PostgreSQL's
+/// default stack gives out at about 7,500.
+const MANY_ACTS: usize = 10_000;
+
+/// Each act reads by two values at once, so no two reads can share a
+/// key. The batch loads, and every act commits.
+#[tokio::test]
+async fn a_batch_of_ten_thousand_acts_commits() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let seats = "program seats
+predicate Seat(hall: Subject, place: Subject)
+transformation take(hall, place):
+    require seat_is_free: not Seat(hall, place)
+    admit Seat(hall, place)
+";
+    let program = common::pg_program(parse_program(seats).unwrap());
+    let acts: Vec<Proposal> = (0..MANY_ACTS)
+        .map(|i| {
+            let (hall, place) = (format!("h{}", i / 100), format!("p{i}"));
+            act("take", "you", vec![subj(&hall), subj(&place)])
+        })
+        .collect();
+    let outcome = propose_all_against_pg(&pool, &program, &acts)
+        .await
+        .unwrap();
+    let PgAtomicOutcome::Committed { acts } = outcome else {
+        panic!("every seat is free: {outcome:?}");
+    };
+    assert_eq!(acts.len(), MANY_ACTS);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM morpholog.claims").await,
+        i64::try_from(MANY_ACTS).unwrap()
+    );
+}
+
+/// The first act is refused, so the load is the only work there is: the
+/// answer is the closed month's, not the size of the batch.
+#[tokio::test]
+async fn a_batch_of_ten_thousand_acts_is_refused_by_its_first() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let program = common::pg_program(morpholog_examples::double_entry_ledger::program());
+    let close = act("close_period", "you", vec![date("2026-04-01")]);
+    let closed = propose_all_against_pg(&pool, &program, &[close])
+        .await
+        .unwrap();
+    assert!(
+        matches!(closed, PgAtomicOutcome::Committed { .. }),
+        "{closed:?}"
+    );
+    let acts: Vec<Proposal> = (0..MANY_ACTS)
+        .map(|i| {
+            let entry = subj(&format!("e{i}"));
+            let (cash, revenue) = (subj("cash"), subj("revenue"));
+            let args = vec![entry, date("2026-04-15"), cash, revenue, dec(100)];
+            act("post_simple_entry", "you", args)
+        })
+        .collect();
+    let outcome = propose_all_against_pg(&pool, &program, &acts)
+        .await
+        .unwrap();
+    let PgAtomicOutcome::Rejected { act, rule, .. } = outcome else {
+        panic!("April is closed: {outcome:?}");
+    };
+    assert_eq!((act, rule.as_deref()), (1, Some("period_is_open")));
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM morpholog.audit").await,
+        1,
+        "only the close"
+    );
 }

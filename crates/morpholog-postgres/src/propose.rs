@@ -1151,7 +1151,25 @@ fn load_union(scope: &LoadScope, also: &str) -> Result<(String, Vec<serde_json::
             ));
         }
     }
-    Ok((selects.join("\nUNION ALL\n"), binds))
+    let mut union = String::new();
+    write_union(&selects, &mut union);
+    Ok((union, binds))
+}
+
+/// The selects joined by `UNION ALL`, nested in halves. PostgreSQL
+/// recurses as deep as a union nests, and a flat one nests once for each
+/// select: a batch of some thousands of keys would overflow its stack.
+fn write_union(selects: &[String], out: &mut String) {
+    if selects.len() < 2 {
+        out.extend(selects.iter().map(String::as_str));
+        return;
+    }
+    let (left, right) = selects.split_at(selects.len() / 2);
+    out.push('(');
+    write_union(left, out);
+    out.push_str(")\nUNION ALL\n(");
+    write_union(right, out);
+    out.push(')');
 }
 
 /// The conjunction that seeks one pattern's coordinates on the rows
