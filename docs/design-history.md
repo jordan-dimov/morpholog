@@ -1897,3 +1897,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** the audit benchmark (#682), which tried a batch of 10,000 real acts and met `stack depth limit exceeded` (#1042). The load had one `SELECT` for each key, joined flat, and PostgreSQL recurses once for each.
 
 **Landed:** the same selects, at most 250 to a statement, as many statements as the batch needs. They run in the act's own transaction, so they read one snapshot, and every key keeps its own index seek and its own lock. Nesting one statement's selects in halves came first and cured the stack, but not PostgreSQL 19.0, which plans a union over tables in time that grows with the cube of its selects: 18 planned 4,000 in 0.3 seconds, and 19.0 took 27. Merging the keys into one `ANY` cannot serve a key of several values, and that is an ordinary key.
+
+### Writers that do not conflict stay that way
+
+**Forced by:** the audit benchmark (#682). The audit trigger finds its transaction's row by the row's address, so that it reads no other writer's. Once autoanalyze had seen the bookkeeping table while it was tiny, PostgreSQL scanned it instead, and under serializable isolation the scan conflicted with every other writer's insert. Eight independent writers of five acts each retried about once for every two commits, under PostgreSQL's default settings. The test for this had one act for each writer, and a single act never runs the query.
+
+**Landed:** migration 041 sets `enable_seqscan = off` on the trigger function alone. The body, the orders and the caller's settings are as they were. PostgreSQL treats the setting as a strong preference, not a ban, so the acceptance test is two interleaved writers, and it shows the conflict without the setting. Pruning has its first test.

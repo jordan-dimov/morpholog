@@ -1534,7 +1534,7 @@ async fn migration_040_counts_leases_from_zero_on_a_row_with_attempts() {
     sqlx::raw_sql(
         "UPDATE morpholog.outbox SET attempt_count = 3;
          ALTER TABLE morpholog.outbox DROP COLUMN lease_count;
-         DELETE FROM morpholog.schema_migrations WHERE version = 40;",
+         DELETE FROM morpholog.schema_migrations WHERE version >= 40;",
     )
     .execute(&pool)
     .await
