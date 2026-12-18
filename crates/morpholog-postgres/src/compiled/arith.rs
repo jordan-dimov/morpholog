@@ -633,8 +633,8 @@ fn rat_arith(op: ArithOp, l: &Dd, r: &Dd) -> Result<Dd, CompileReason> {
 }
 
 /// A builtin over an exact argument, as `call` over decimals: `abs`
-/// keeps the unit, `min` and `max` need one unit, `round` gives the
-/// exact multiple.
+/// keeps the unit, `min` and `max` need one unit, `round` needs one too
+/// and gives the exact multiple.
 fn rat_call(builtin: Builtin, args: &[Dd]) -> Result<Dd, CompileReason> {
     match (builtin, args) {
         (Builtin::Abs, [x]) => Ok(Dd {
@@ -666,19 +666,19 @@ fn rat_call(builtin: Builtin, args: &[Dd]) -> Result<Dd, CompileReason> {
             })
         }
         (Builtin::Round, [v, q]) => {
-            if v.flavour != Flavour::Bare || q.flavour != Flavour::Bare {
+            if v.flavour != q.flavour {
                 return Err(across_flavours("round"));
             }
             Ok(Dd {
                 amount: format!(
-                    "(CASE WHEN ({}) IS NULL AND ({}) IS NULL THEN morpholog.rat_round_v1({}, {}) END)",
+                    "(CASE WHEN ({}) IS NOT DISTINCT FROM ({}) THEN morpholog.rat_round_v1({}, {}) END)",
                     v.unit,
                     q.unit,
                     as_rat(v),
                     as_rat(q)
                 ),
-                unit: NO_UNIT.to_string(),
-                flavour: Flavour::Bare,
+                unit: v.unit.clone(),
+                flavour: v.flavour,
                 rat: true,
             })
         }
@@ -690,7 +690,7 @@ fn rat_call(builtin: Builtin, args: &[Dd]) -> Result<Dd, CompileReason> {
 
 /// The builtins the kernel defines over decimals and quantities: `abs`
 /// keeps the unit, `min` and `max` need one unit and never skip a failed
-/// argument, `round` takes bare decimals only.
+/// argument, `round` needs one unit and keeps it.
 fn call(builtin: Builtin, args: &[Dd]) -> Result<Dd, CompileReason> {
     match (builtin, args) {
         (Builtin::Abs, [x]) => Ok(Dd {
@@ -719,16 +719,16 @@ fn call(builtin: Builtin, args: &[Dd]) -> Result<Dd, CompileReason> {
             })
         }
         (Builtin::Round, [v, q]) => {
-            if v.flavour != Flavour::Bare || q.flavour != Flavour::Bare {
+            if v.flavour != q.flavour {
                 return Err(across_flavours("round"));
             }
             Ok(Dd {
                 amount: format!(
-                    "(CASE WHEN ({}) IS NULL AND ({}) IS NULL THEN morpholog.decimal_round_v2({}, {}) END)",
+                    "(CASE WHEN ({}) IS NOT DISTINCT FROM ({}) THEN morpholog.decimal_round_v2({}, {}) END)",
                     v.unit, q.unit, v.amount, q.amount
                 ),
-                unit: NO_UNIT.to_string(),
-                flavour: Flavour::Bare,
+                unit: v.unit.clone(),
+                flavour: v.flavour,
                 rat: false,
             })
         }

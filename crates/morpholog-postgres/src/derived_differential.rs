@@ -2833,6 +2833,53 @@ async fn a_live_round_is_the_kernels_exact_multiple() {
     }
 }
 
+/// A live view rounds a quantity by its own unit and keeps the unit, at
+/// the halves either side of zero, by a quantum no decimal holds, and
+/// fails the row where the quantum is not positive.
+#[tokio::test]
+async fn a_live_round_keeps_a_quantitys_unit() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(
+        "program rounded_units
+predicate Lot(lot: Subject, q: Decimal[MWh], step: Decimal[MWh])
+predicate Plain(lot: Subject, q: Decimal[MWh], step: Decimal[MWh], r: Decimal[MWh])
+predicate Thirds(lot: Subject, q: Decimal[MWh], step: Decimal[MWh], r: Decimal[MWh])
+derived Plain(lot, q, step):
+    over Lot(lot, q, step)
+    value r = round(q, step)
+derived Thirds(lot, q, step):
+    over Lot(lot, q, step)
+    value r = round(q / 3, step / 3) * 3
+",
+    )
+    .unwrap();
+    let validated = program.validated().unwrap();
+    let mwh = |n: &str| morpholog_test_support::qty(n, "MWh");
+    for (q, step, rounded) in [
+        ("6.9", "2", Some("6")),
+        ("5", "2", Some("6")),
+        ("-5", "2", Some("-6")),
+        ("0.125", "0.01", Some("0.13")),
+        ("7", "0", None),
+        ("7", "-2", None),
+    ] {
+        let label = format!("{q} by {step}");
+        let lot = claim_instance("Lot", &[subj("l"), mwh(q), mwh(step)]);
+        let state = State::from_claims(vec![lot]);
+        assert_eq!(agree(&pool, &validated, &state, &label).await, 2, "{label}");
+        for predicate in ["Plain", "Thirds"] {
+            let kernel = validated.enumerate_derived(predicate, &state);
+            match rounded {
+                Some(want) => {
+                    let rows = kernel.unwrap().unwrap();
+                    assert_eq!(rows[0].args[3], mwh(want), "{label} {predicate}");
+                }
+                None => assert!(kernel.is_err(), "{label} {predicate}: {kernel:?}"),
+            }
+        }
+    }
+}
+
 /// `x` multiplied by itself `n` times, as a balanced product so its depth
 /// stays small.
 fn power(x: &str, n: u32) -> String {
