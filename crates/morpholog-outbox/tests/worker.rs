@@ -166,8 +166,8 @@ async fn worker_refuses_a_database_ahead_of_the_binary_before_its_first_drain() 
 async fn worker_drains_pending_rows_and_then_observes_shutdown() {
     let pool = test_pool().await;
     reset_db(&pool).await;
-    commit_simple_entry(&pool, "entry_001", "p_worker").await;
-    commit_simple_entry(&pool, "entry_002", "p_worker").await;
+    commit_simple_entry(&pool, "entry_001").await;
+    commit_simple_entry(&pool, "entry_002").await;
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let shutdown_tx = Arc::new(shutdown_tx);
@@ -221,7 +221,7 @@ async fn worker_drains_pending_rows_and_then_observes_shutdown() {
 async fn worker_claims_rows_for_the_lease_it_is_given() {
     let pool = test_pool().await;
     reset_db(&pool).await;
-    commit_simple_entry(&pool, "entry_001", "p_worker").await;
+    commit_simple_entry(&pool, "entry_001").await;
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let lease_secs = Arc::new(std::sync::Mutex::new(None));
@@ -292,7 +292,7 @@ async fn two_workers_concurrent_do_not_double_claim_a_row() {
     let pool = test_pool().await;
     reset_db(&pool).await;
     for i in 0..6 {
-        commit_simple_entry(&pool, &format!("entry_{i:03}"), "p_worker").await;
+        commit_simple_entry(&pool, &format!("entry_{i:03}")).await;
     }
 
     let (shutdown_tx, shutdown_rx_a) = watch::channel(false);
@@ -357,7 +357,7 @@ async fn worker_smart_sleeps_until_soonest_next_attempt_at_when_no_work_is_due()
     reset_db(&pool).await;
     // One row, retry due in 30s: the sleep should be ~30s, not the 5-minute base interval.
     // The offsets are wide enough that a slow machine cannot race past the retry.
-    commit_simple_entry(&pool, "entry_001", "p_worker").await;
+    commit_simple_entry(&pool, "entry_001").await;
     let future_retry = Timestamp::now() + SignedDuration::from_secs(30);
     sqlx::query("UPDATE morpholog.outbox SET next_attempt_at=$1 WHERE intent_type=$2")
         .bind(future_retry.to_sqlx())

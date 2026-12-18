@@ -155,7 +155,7 @@ fn line(
 fn entry(entry: &str) -> ClaimInstance {
     ClaimInstance {
         predicate: "JournalEntry".into(),
-        args: vec![subj(entry), subj("d_2026_05_17"), subj("p_2026_05")],
+        args: vec![subj(entry), date("2026-05-17"), date("2026-05-01")],
     }
 }
 
@@ -171,8 +171,7 @@ async fn both_routes(
         transformation_name: "post_simple_entry".into(),
         args: vec![
             subj(entry_id),
-            subj("d_2026_05_17"),
-            subj("p_2026_05"),
+            date("2026-05-17"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(amount),
@@ -363,8 +362,7 @@ fn posting(entry: &str, amount: i64) -> Proposal {
         transformation_name: "post_simple_entry".into(),
         args: vec![
             subj(entry),
-            subj("d_2026_05_17"),
-            subj("p_2026_05"),
+            date("2026-05-17"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(amount),
@@ -381,8 +379,7 @@ fn restatement(new_entry: &str, prior_entry: &str) -> Proposal {
         args: vec![
             subj(new_entry),
             subj(prior_entry),
-            subj("d_2026_05_18"),
-            subj("p_2026_05"),
+            date("2026-05-18"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(100),
@@ -397,8 +394,7 @@ fn split_posting(entry: &str, debit: i64, credit_a: i64, credit_b: i64) -> Propo
         transformation_name: "post_split_entry".into(),
         args: vec![
             subj(entry),
-            subj("d_2026_05_17"),
-            subj("p_2026_05"),
+            date("2026-05-17"),
             subj("account_cash"),
             dec(debit),
             subj("account_revenue"),

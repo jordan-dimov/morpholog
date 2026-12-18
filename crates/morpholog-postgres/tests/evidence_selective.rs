@@ -53,7 +53,7 @@ async fn a_tampered_disclosed_row_is_row_not_included() {
 
     let pack = export_selective(&pool, None, &[shown]).await.unwrap();
     let tampered = common::edit_json(&pack, |v| {
-        v["rows"][0]["arguments"][5] = serde_json::json!({"type": "decimal", "value": "999"});
+        v["rows"][0]["arguments"][4] = serde_json::json!({"type": "decimal", "value": "999"});
     });
     assert!(matches!(
         verify_selective(&tampered, None),

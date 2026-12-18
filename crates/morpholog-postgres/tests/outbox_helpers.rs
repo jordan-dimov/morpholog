@@ -19,7 +19,7 @@ use morpholog_postgres::{
 use uuid::Uuid;
 
 mod common;
-use common::{dec, subj};
+use common::{date, dec, subj};
 use common::{reset_db, test_pool};
 
 // ============================================================
@@ -36,8 +36,7 @@ async fn enqueue_one_pending(pool: &PgPool) -> Uuid {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_001"),
-            subj("d_2026_05_17"),
-            subj("p_helpers"),
+            date("2026-05-17"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(100),
@@ -234,8 +233,7 @@ async fn record_compensation_links_compensation_to_failed_row() {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_001_reversal"),
-            subj("d_2026_05_17"),
-            subj("p_helpers"),
+            date("2026-05-17"),
             subj("account_revenue"),
             subj("account_cash"),
             dec(100),
@@ -294,8 +292,7 @@ async fn record_compensation_errors_on_double_record() {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_001_reversal"),
-            subj("d_2026_05_17"),
-            subj("p_helpers"),
+            date("2026-05-17"),
             subj("account_revenue"),
             subj("account_cash"),
             dec(100),
@@ -323,8 +320,7 @@ async fn record_compensation_errors_on_double_record() {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_001_reversal_b"),
-            subj("d_2026_05_17"),
-            subj("p_helpers"),
+            date("2026-05-17"),
             subj("account_revenue"),
             subj("account_cash"),
             dec(50),

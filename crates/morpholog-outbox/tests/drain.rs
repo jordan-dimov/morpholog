@@ -43,9 +43,9 @@ async fn drain_returns_empty_vec_when_no_rows_available() {
 async fn drain_processes_all_available_rows_in_one_pass() {
     let pool = test_pool().await;
     reset_db(&pool).await;
-    let _ = commit_simple_entry(&pool, "entry_001", "p_drain").await;
-    let _ = commit_simple_entry(&pool, "entry_002", "p_drain").await;
-    let _ = commit_simple_entry(&pool, "entry_003", "p_drain").await;
+    let _ = commit_simple_entry(&pool, "entry_001").await;
+    let _ = commit_simple_entry(&pool, "entry_002").await;
+    let _ = commit_simple_entry(&pool, "entry_003").await;
 
     let outcomes =
         process_available_outbox_rows(&pool, "worker_a", INTENT_TYPE, LEASE, &AlwaysDelivers)
@@ -72,8 +72,8 @@ async fn drain_processes_all_available_rows_in_one_pass() {
 async fn drain_does_not_redeliver_transient_row_in_same_pass() {
     let pool = test_pool().await;
     reset_db(&pool).await;
-    let _ = commit_simple_entry(&pool, "entry_001", "p_drain").await;
-    let _ = commit_simple_entry(&pool, "entry_002", "p_drain").await;
+    let _ = commit_simple_entry(&pool, "entry_001").await;
+    let _ = commit_simple_entry(&pool, "entry_002").await;
     // Each retry is scheduled an hour out, so the drain must stop after one attempt per row.
     let later = Timestamp::now() + SignedDuration::from_hours(1);
 
@@ -107,8 +107,8 @@ async fn drain_pass_boundary_blocks_subsecond_retries_until_next_pass() {
     // cutoff stops the drain from re-claiming the same rows forever.
     let pool = test_pool().await;
     reset_db(&pool).await;
-    let _ = commit_simple_entry(&pool, "entry_001", "p_drain").await;
-    let _ = commit_simple_entry(&pool, "entry_002", "p_drain").await;
+    let _ = commit_simple_entry(&pool, "entry_001").await;
+    let _ = commit_simple_entry(&pool, "entry_002").await;
 
     struct SubsecondTransient;
     impl Deliverer for SubsecondTransient {
@@ -141,8 +141,8 @@ async fn drain_pass_boundary_blocks_subsecond_retries_until_next_pass() {
 async fn drain_continues_through_lease_lost_outcomes() {
     let pool = test_pool().await;
     reset_db(&pool).await;
-    let _ = commit_simple_entry(&pool, "entry_lost", "p_drain").await;
-    let _ = commit_simple_entry(&pool, "entry_ok", "p_drain").await;
+    let _ = commit_simple_entry(&pool, "entry_lost").await;
+    let _ = commit_simple_entry(&pool, "entry_ok").await;
     let pool_for_deliverer = pool.clone();
 
     /// The first call expires its own lease before returning Delivered; later calls deliver

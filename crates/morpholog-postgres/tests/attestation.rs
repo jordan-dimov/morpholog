@@ -17,13 +17,12 @@ use morpholog_postgres::{
     AuditAttestation, PACK_FORMAT, TreeVerification, list_audit_rows, verify_audit_tree,
     verify_pack,
 };
-use morpholog_test_support::{dec, subj};
+use morpholog_test_support::{date, dec, subj};
 
 fn ledger_args(entry: &str) -> Vec<EvalValue> {
     vec![
         subj(entry),
-        subj("d_2026_07_22"),
-        subj("p_2026_07"),
+        date("2026-07-22"),
         subj("account_cash"),
         subj("account_revenue"),
         dec(40),

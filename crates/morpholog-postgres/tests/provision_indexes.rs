@@ -19,11 +19,13 @@ use morpholog_postgres::{
 };
 use sqlx::Row as _;
 
-/// The ledger's requirement: its compiled checks' seeks, the key of each
-/// uniqueness rule (its lineage's and its entry ids'), the two positions
-/// its transformations' gates key on, and the derived trial-balance row's
-/// join on the journal line's account, which a live view seeks on.
-const LEDGER_INDEXES: usize = 6;
+/// The ledger's requirement: its compiled checks' seeks on an entry's
+/// lines, the key of each uniqueness rule (its entry ids', which the
+/// restatement's lookup of the prior entry shares, and its lineage's,
+/// which the trial balance's test of an entry in force shares), the
+/// closed-period gate's key, and the trial-balance row's join on the
+/// journal line's account, which a live view seeks on.
+const LEDGER_INDEXES: usize = 5;
 
 fn ledger() -> PgProgram {
     pg_program(double_entry_ledger::program())

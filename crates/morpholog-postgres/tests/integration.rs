@@ -28,7 +28,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 mod common;
-use common::{claim_instance, dec, intent_instance, subj};
+use common::{claim_instance, date, dec, intent_instance, subj};
 use common::{reset_db, seed_claims, test_pool};
 
 // ============================================================
@@ -997,7 +997,7 @@ async fn verified_revenue_full_chain_through_pg() {
 // ============================================================
 
 fn ledger_period() -> EvalValue {
-    subj("p_2026_04")
+    date("2026-04-01")
 }
 
 #[tokio::test]
@@ -1012,8 +1012,7 @@ async fn double_entry_full_chain_through_pg() {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_001"),
-            subj("d_2026_04_15"),
-            ledger_period(),
+            date("2026-04-15"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(100),
@@ -1057,7 +1056,8 @@ async fn double_entry_full_chain_through_pg() {
     assert_eq!(emitted_intents[0].name, "PeriodClosed");
 
     // 3. Restate the entry with a corrected amount (101). Restatement
-    //    does not check PeriodClosed - it is the closed-period path.
+    //    does not check PeriodClosed - it is the closed-period path - and
+    //    the correction keeps April, the period of the entry it corrects.
     let outcome = common::propose_pg_with_test_actor(
         &pool,
         &common::pg_program(double_entry_ledger::program()),
@@ -1065,8 +1065,7 @@ async fn double_entry_full_chain_through_pg() {
         vec![
             subj("entry_002"),
             subj("entry_001"),
-            subj("d_2026_05_10"),
-            ledger_period(),
+            date("2026-05-10"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(101),
@@ -1109,7 +1108,7 @@ async fn double_entry_full_chain_through_pg() {
         claim_exists(
             &pool,
             "JournalEntry",
-            &[subj("entry_001"), subj("d_2026_04_15"), ledger_period(),],
+            &[subj("entry_001"), date("2026-04-15"), ledger_period()],
         )
         .await,
         "original entry must remain in admitted state after restatement"
@@ -1150,7 +1149,7 @@ async fn double_entry_full_chain_through_pg() {
         claim_exists(
             &pool,
             "JournalEntry",
-            &[subj("entry_002"), subj("d_2026_05_10"), ledger_period(),],
+            &[subj("entry_002"), date("2026-05-10"), ledger_period()],
         )
         .await
     );
@@ -1209,8 +1208,7 @@ async fn ledger_closed_period_rejects_new_entry_and_writes_nothing() {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_001"),
-            subj("d_2026_04_15"),
-            ledger_period(),
+            date("2026-04-15"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(100),
@@ -1248,8 +1246,7 @@ async fn list_claims_returns_admitted_claims_in_stable_order() {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_001"),
-            subj("d_2026_04_15"),
-            ledger_period(),
+            date("2026-04-15"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(100),
@@ -1275,7 +1272,7 @@ async fn list_claims_returns_admitted_claims_in_stable_order() {
     // JournalEntry's args round-trip through the codec.
     assert_eq!(
         claims[0].args,
-        vec![subj("entry_001"), subj("d_2026_04_15"), ledger_period()]
+        vec![subj("entry_001"), date("2026-04-15"), ledger_period()]
     );
 }
 
@@ -1291,8 +1288,7 @@ async fn list_audit_rows_returns_committed_transformations_in_order() {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_001"),
-            subj("d_2026_04_15"),
-            ledger_period(),
+            date("2026-04-15"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(100),
@@ -1323,8 +1319,8 @@ async fn list_audit_rows_returns_committed_transformations_in_order() {
     let first = &audit[0];
     assert_eq!(
         first.arguments.len(),
-        6,
-        "post_simple_entry takes 6 parameters"
+        5,
+        "post_simple_entry takes 5 parameters"
     );
     assert_eq!(first.arguments[0], subj("entry_001"));
     assert_eq!(
@@ -1367,8 +1363,7 @@ async fn list_pending_outbox_returns_intents_in_enqueue_order() {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_001"),
-            subj("d_2026_04_15"),
-            ledger_period(),
+            date("2026-04-15"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(100),
@@ -1422,8 +1417,7 @@ async fn list_derived_trial_balance_over_pg_ledger_state() {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_001"),
-            subj("d_2026_04_15"),
-            ledger_period(),
+            date("2026-04-15"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(100),
@@ -1440,8 +1434,7 @@ async fn list_derived_trial_balance_over_pg_ledger_state() {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_002"),
-            subj("d_2026_04_16"),
-            ledger_period(),
+            date("2026-04-16"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(50),
@@ -1512,7 +1505,7 @@ async fn list_derived_on_empty_state_returns_no_rows() {
 #[tokio::test]
 async fn list_derived_ignores_claims_outside_its_predicate_footprint() {
     // Predicate-scoped loading, black box. `trial_balance_row` reads only
-    // `JournalLine`, so unrelated `IndependentlyVerifiedRevenue` noise
+    // `JournalLine` and `Supersedes`, so unrelated `IndependentlyVerifiedRevenue` noise
     // must not change `list_derived`'s rows. If the scope missed a
     // predicate the kernel reads, this would fail.
     let pool = test_pool().await;
@@ -1525,8 +1518,7 @@ async fn list_derived_ignores_claims_outside_its_predicate_footprint() {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_001"),
-            subj("d_2026_04_15"),
-            ledger_period(),
+            date("2026-04-15"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(100),
@@ -1599,8 +1591,7 @@ async fn rejected_transformation_leaves_audit_and_outbox_empty() {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj("entry_001"),
-            subj("d_2026_04_15"),
-            ledger_period(),
+            date("2026-04-15"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(100),
@@ -1643,8 +1634,7 @@ async fn audit_row_records_actor() {
         transformation_name: transformation.name.clone(),
         args: vec![
             subj("entry_actor_test"),
-            subj("d_2026_05_20"),
-            subj("p_actor_test"),
+            date("2026-05-20"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(100),

@@ -246,8 +246,7 @@ mod tests {
             transformation_name: post.name.clone(),
             args: vec![
                 morpholog_test_support::subj("e1"),
-                morpholog_test_support::subj("d1"),
-                morpholog_test_support::subj("p1"),
+                morpholog_test_support::date("2026-05-17"),
                 morpholog_test_support::subj("cash"),
                 morpholog_test_support::subj("rev"),
                 morpholog_test_support::dec(1),

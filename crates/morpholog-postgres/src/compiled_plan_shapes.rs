@@ -499,8 +499,7 @@ async fn the_loader_seeks_through_the_provisioned_indexes() {
         transformation_name: post.name.clone(),
         args: vec![
             subj("e_probe"),
-            subj("d_2026_05_17"),
-            subj("p_2026_05"),
+            date("2026-05-17"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(1),

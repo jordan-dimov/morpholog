@@ -119,12 +119,11 @@ fn ledger_morph() -> String {
 
 /// The tagged-args JSON for one balanced ledger posting - the payload
 /// every propose-shaped test builds.
-fn ledger_args_json(entry_id: &str, date: &str, period: &str, amount: &str) -> String {
+fn ledger_args_json(entry_id: &str, date: &str, amount: &str) -> String {
     format!(
         r#"[
             {{"type":"subject","value":"{entry_id}"}},
-            {{"type":"subject","value":"{date}"}},
-            {{"type":"subject","value":"{period}"}},
+            {{"type":"date","value":"{date}"}},
             {{"type":"subject","value":"account_cash"}},
             {{"type":"subject","value":"account_revenue"}},
             {{"type":"decimal","value":"{amount}"}}
@@ -135,7 +134,7 @@ fn ledger_args_json(entry_id: &str, date: &str, period: &str, amount: &str) -> S
 /// Post a balanced journal entry with `propose` against the ledger example.
 /// Returns the receipt's `transition_id`, for use as an as-of coordinate.
 fn post_balanced_entry(entry_id: &str, amount: i64) -> uuid::Uuid {
-    let args_json = ledger_args_json(entry_id, "2026-04-15", "q1_2026", &amount.to_string());
+    let args_json = ledger_args_json(entry_id, "2026-04-15", &amount.to_string());
     let (status, stdout, stderr) = run_cli(&[
         "propose",
         &ledger_morph(),
@@ -185,7 +184,7 @@ async fn run_malformed_args_json_errors_to_stderr() {
 #[tokio::test(flavor = "current_thread")]
 async fn run_business_rejection_exits_one_with_rejected_receipt_on_stdout() {
     reset_db().await;
-    // Close q1_2026, then attempt to post into the closed period - the
+    // Close April 2026, then attempt to post into it - the
     // require gate rejects.
     let (status, _stdout, _stderr) = run_cli(&[
         "propose",
@@ -194,7 +193,7 @@ async fn run_business_rejection_exits_one_with_rejected_receipt_on_stdout() {
         "--actor",
         "alex",
         "--args",
-        r#"[{"type":"subject","value":"q1_2026"}]"#,
+        r#"[{"type":"date","value":"2026-04-01"}]"#,
     ]);
     assert!(status.success(), "close_period should commit");
 
@@ -205,7 +204,7 @@ async fn run_business_rejection_exits_one_with_rejected_receipt_on_stdout() {
         "--actor",
         "alex",
         "--args",
-        &ledger_args_json("entry_001", "2026-04-15", "q1_2026", "100"),
+        &ledger_args_json("entry_001", "2026-04-15", "100"),
     ]);
     assert!(
         !status.success(),
@@ -525,7 +524,7 @@ async fn inspect_claims_unknown_predicate_returns_empty_array() {
 #[tokio::test(flavor = "current_thread")]
 async fn explain_without_json_renders_prose_for_both_verdicts() {
     reset_db().await;
-    let entry_args = &ledger_args_json("e1", "2026-04-15", "q1_2026", "100");
+    let entry_args = &ledger_args_json("e1", "2026-04-15", "100");
 
     // Open period: the same proposal is admissible.
     let (status, stdout, stderr) = run_cli(&[
@@ -552,7 +551,7 @@ async fn explain_without_json_renders_prose_for_both_verdicts() {
         "--actor",
         "alex",
         "--args",
-        r#"[{"type":"subject","value":"q1_2026"}]"#,
+        r#"[{"type":"date","value":"2026-04-01"}]"#,
     ]);
     assert!(status.success());
     let (status, stdout, _stderr) = run_cli(&[
@@ -2135,7 +2134,6 @@ async fn inspect_audit_streams_one_ndjson_line_per_committed_transition() {
             serde_json::json!([
                 "entry_id",
                 "posting_date",
-                "period",
                 "debit_account",
                 "credit_account",
                 "amount"
@@ -2308,7 +2306,7 @@ async fn inspect_rejections_lists_refusals_and_an_empty_log_is_empty() {
         "--actor",
         "alex",
         "--args",
-        r#"[{"type":"subject","value":"q1_2026"}]"#,
+        r#"[{"type":"date","value":"2026-04-01"}]"#,
     ]);
     assert!(status.success(), "close_period should commit");
     let (status, ..) = run_cli(&[
@@ -2318,7 +2316,7 @@ async fn inspect_rejections_lists_refusals_and_an_empty_log_is_empty() {
         "--actor",
         "alex",
         "--args",
-        &ledger_args_json("entry_001", "2026-04-15", "q1_2026", "100"),
+        &ledger_args_json("entry_001", "2026-04-15", "100"),
     ]);
     assert!(!status.success(), "posting into a closed period rejects");
 
@@ -2620,11 +2618,26 @@ transformation post_simple_entry(entry_id, posting_date, period, debit_account, 
     path
 }
 
+/// The tagged-args JSON for one posting to [`write_temp_ledger_morph`]'s
+/// programme, whose entries name their period.
+fn temp_ledger_args_json(entry_id: &str, amount: &str) -> String {
+    format!(
+        r#"[
+            {{"type":"subject","value":"{entry_id}"}},
+            {{"type":"subject","value":"2026-03-15"}},
+            {{"type":"subject","value":"q1_2026"}},
+            {{"type":"subject","value":"account_cash"}},
+            {{"type":"subject","value":"account_revenue"}},
+            {{"type":"decimal","value":"{amount}"}}
+        ]"#
+    )
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn run_commits_a_balanced_entry_from_user_supplied_morph_file() {
     reset_db().await;
     let path = write_temp_ledger_morph();
-    let args_json = &ledger_args_json("entry_001", "2026-04-15", "q1_2026", "100");
+    let args_json = &temp_ledger_args_json("entry_001", "100");
     let (status, stdout, stderr) = run_cli(&[
         "propose",
         path.to_str().unwrap(),
@@ -2854,12 +2867,7 @@ async fn run_args_decimal_past_what_the_kernel_holds_is_refused_unrounded() {
         &args_named,
         &["`amount` is Decimal but", "at most 28 fractional digits"],
     );
-    let tagged = ledger_args_json(
-        "018f0000-0000-7000-8000-000000000066",
-        "2026-04-15",
-        "q1_2026",
-        too_fine,
-    );
+    let tagged = temp_ledger_args_json("018f0000-0000-7000-8000-000000000066", too_fine);
     let (status, _stdout, stderr) = run_cli(&[
         "propose",
         path.to_str().unwrap(),
@@ -3041,7 +3049,7 @@ async fn run_rejects_parse_failure_in_user_morph() {
 async fn run_with_trace_emits_structured_trace_alongside_outcome() {
     reset_db().await;
     let path = write_temp_ledger_morph();
-    let args_json = &ledger_args_json("entry_002", "2026-04-15", "q1_2026", "50");
+    let args_json = &temp_ledger_args_json("entry_002", "50");
     let (status, stdout, _stderr) = run_cli(&[
         "propose",
         path.to_str().unwrap(),
@@ -3382,7 +3390,7 @@ async fn compute_loop_end_to_end_via_cli_binary_only() {
 
     // 1. The consumer writes its own `.morph` and runs `morpholog propose`.
     let path = write_temp_ledger_morph();
-    let args_json = &ledger_args_json("e2e_entry", "2026-05-01", "q2_2026", "500");
+    let args_json = &temp_ledger_args_json("e2e_entry", "500");
     let (status, stdout, stderr) = run_cli(&[
         "propose",
         path.to_str().unwrap(),
@@ -3597,7 +3605,7 @@ async fn run_explain_on_reject_attaches_the_same_snapshot_explanation() {
         "--actor",
         "alex",
         "--args",
-        r#"[{"type":"subject","value":"q1_2026"}]"#,
+        r#"[{"type":"date","value":"2026-04-01"}]"#,
     ]);
     assert!(status.success());
 
@@ -3609,7 +3617,7 @@ async fn run_explain_on_reject_attaches_the_same_snapshot_explanation() {
         "alex",
         "--explain-on-reject",
         "--args",
-        &ledger_args_json("entry_001", "2026-04-15", "q1_2026", "100"),
+        &ledger_args_json("entry_001", "2026-04-15", "100"),
     ]);
     assert!(!status.success(), "rejection still exits one");
     let v: Value = serde_json::from_str(&stdout).expect("envelope is JSON");
@@ -3633,7 +3641,7 @@ async fn run_explain_on_reject_leaves_committed_envelopes_unchanged() {
         "alex",
         "--explain-on-reject",
         "--args",
-        r#"[{"type":"subject","value":"q1_2026"}]"#,
+        r#"[{"type":"date","value":"2026-04-01"}]"#,
     ]);
     assert!(status.success(), "commit path unaffected; {stderr}");
     let v: Value = serde_json::from_str(&stdout).unwrap();
@@ -3768,15 +3776,15 @@ async fn inspect_claims_named_hard_errors_on_programme_database_skew() {
 }
 
 /// A programme that declares a stored field another kind. The ledger
-/// stores `posting_date` as a Subject (`"2026-04-15"`); a programme that
-/// declares it a Date would read a value the kernel never governed as a
-/// date. Every named read refuses it before the kind is dropped, and a
-/// field declared `Any` still takes it.
+/// stores `posting_date` as a Date (`2026-04-15`); a programme that
+/// declares it a Subject would read a value the kernel governed as a date
+/// as an identifier. Every named read refuses it before the kind is
+/// dropped, and a field declared `Any` still takes it.
 fn ledger_with_posting_date(kind: &str) -> tempfile::NamedTempFile {
     let mut file = tempfile::NamedTempFile::new().unwrap();
     let source = format!(
         "program other\n\
-         predicate JournalEntry(entry_id: Subject, posting_date: {kind}, period: Subject)\n\
+         predicate JournalEntry(entry_id: Subject, posting_date: {kind}, period: Date)\n\
          predicate EntryPosted(entry_id: Subject, posting_date: {kind})\n\
          derived EntryPosted(entry_id, posting_date):\n    \
          over JournalEntry(entry_id: entry_id, posting_date: posting_date, ..)\n"
@@ -3789,8 +3797,8 @@ fn ledger_with_posting_date(kind: &str) -> tempfile::NamedTempFile {
 async fn a_named_read_refuses_a_stored_field_of_another_kind_on_every_surface() {
     reset_db().await;
     let tid = post_balanced_entry("entry_001", 100).to_string();
-    let date = ledger_with_posting_date("Date");
-    let date = date.path().to_str().unwrap();
+    let subject = ledger_with_posting_date("Subject");
+    let subject = subject.path().to_str().unwrap();
     let reads: [&[&str]; 4] = [
         &[
             "inspect",
@@ -3798,7 +3806,7 @@ async fn a_named_read_refuses_a_stored_field_of_another_kind_on_every_surface() 
             "--predicate",
             "JournalEntry",
             "--named",
-            date,
+            subject,
         ],
         &[
             "inspect",
@@ -3808,18 +3816,18 @@ async fn a_named_read_refuses_a_stored_field_of_another_kind_on_every_surface() 
             "--as-of",
             &tid,
             "--named",
-            date,
+            subject,
         ],
-        &["inspect", "audit", "--named", date],
-        &["inspect", "derived", date, "EntryPosted", "--named"],
+        &["inspect", "audit", "--named", subject],
+        &["inspect", "derived", subject, "EntryPosted", "--named"],
     ];
     for read in reads {
         let (status, stdout, stderr) = run_cli(read);
         assert!(!status.success(), "{read:?} must refuse; stdout: {stdout}");
         assert!(
             stderr.contains("field `posting_date` of claim")
-                && stderr.contains("holds Subject")
-                && stderr.contains("declares it Date")
+                && stderr.contains("holds Date")
+                && stderr.contains("declares it Subject")
                 && stderr.contains("skew"),
             "{read:?} names the field and both kinds: {stderr}"
         );
@@ -4000,19 +4008,23 @@ async fn batch_rows_are_independent_and_every_row_gets_a_receipt() {
             "post_simple_entry",
             "jordan",
             serde_json::json!({
-                "entry_id": "b1", "posting_date": "d1", "period": "p1",
+                "entry_id": "b1", "posting_date": "2026-04-01",
                 "debit_account": "cash", "credit_account": "rev", "amount": "100"
             }),
         ),
         String::new(),
-        ledger_row("close_period", "maria", serde_json::json!({"period": "p1"})),
+        ledger_row(
+            "close_period",
+            "maria",
+            serde_json::json!({"period": "2026-04-01"}),
+        ),
         "this is not json".to_string(),
         // Posting into the closed period: a rejection.
         ledger_row(
             "post_simple_entry",
             "jordan",
             serde_json::json!({
-                "entry_id": "b2", "posting_date": "d2", "period": "p1",
+                "entry_id": "b2", "posting_date": "2026-04-02",
                 "debit_account": "cash", "credit_account": "rev", "amount": "50"
             }),
         ),
@@ -4021,7 +4033,7 @@ async fn batch_rows_are_independent_and_every_row_gets_a_receipt() {
             "post_simple_entry",
             "nina",
             serde_json::json!({
-                "entry_id": "b3", "posting_date": "d3", "period": "p2",
+                "entry_id": "b3", "posting_date": "2026-05-03",
                 "debit_account": "cash", "credit_account": "rev", "amount": "75"
             }),
         ),
@@ -4090,20 +4102,24 @@ async fn a_batch_row_with_an_unknown_field_is_refused_before_it_is_proposed() {
         "post_simple_entry",
         "jordan",
         serde_json::json!({
-            "entry_id": "b1", "posting_date": "d1", "period": "p1",
+            "entry_id": "b1", "posting_date": "2026-04-01",
             "debit_account": "cash", "credit_account": "rev", "amount": "50"
         }),
     ))
     .unwrap();
     into_closed["explain_on_reject"] = Value::Bool(true);
     let rows = [
-        ledger_row("close_period", "maria", serde_json::json!({"period": "p1"})),
+        ledger_row(
+            "close_period",
+            "maria",
+            serde_json::json!({"period": "2026-04-01"}),
+        ),
         into_closed.to_string(),
         ledger_row(
             "post_simple_entry",
             "nina",
             serde_json::json!({
-                "entry_id": "b2", "posting_date": "d2", "period": "p2",
+                "entry_id": "b2", "posting_date": "2026-05-02",
                 "debit_account": "cash", "credit_account": "rev", "amount": "75"
             }),
         ),
@@ -4139,12 +4155,16 @@ async fn a_batch_row_with_an_unknown_field_is_refused_before_it_is_proposed() {
 async fn batch_rejected_rows_carry_explanations_when_asked() {
     reset_db().await;
     let rows = [
-        ledger_row("close_period", "maria", serde_json::json!({"period": "p9"})),
+        ledger_row(
+            "close_period",
+            "maria",
+            serde_json::json!({"period": "2026-09-01"}),
+        ),
         ledger_row(
             "post_simple_entry",
             "jordan",
             serde_json::json!({
-                "entry_id": "x1", "posting_date": "d1", "period": "p9",
+                "entry_id": "x1", "posting_date": "2026-09-01",
                 "debit_account": "cash", "credit_account": "rev", "amount": "10"
             }),
         ),
@@ -4266,7 +4286,7 @@ async fn a_one_shot_failure_before_the_proposal_is_a_coded_error_object() {
             "--actor",
             "alex",
             "--args",
-            &ledger_args_json("e1", "2026-04-15", "q1_2026", "100"),
+            &ledger_args_json("e1", "2026-04-15", "100"),
             "--database-url",
             "postgres:///morpholog_no_such_database",
         ])
@@ -4954,7 +4974,7 @@ fn posting_row(op: Option<&str>, entry_id: &str) -> String {
     let mut row = serde_json::json!({
         "transformation": "post_simple_entry",
         "actor": "alex",
-        "args": serde_json::from_str::<Value>(&ledger_args_json(entry_id, "2026-04-15", "q1_2026", "100")).unwrap(),
+        "args": serde_json::from_str::<Value>(&ledger_args_json(entry_id, "2026-04-15", "100")).unwrap(),
     });
     if let Some(op) = op {
         row["op"] = Value::String(op.to_string());
@@ -4988,7 +5008,7 @@ async fn a_refused_delta_write_is_a_known_non_commit_on_every_surface() {
         "--actor",
         "alex",
         "--args",
-        &ledger_args_json("poison_1", "2026-04-15", "q1_2026", "100"),
+        &ledger_args_json("poison_1", "2026-04-15", "100"),
     ]);
     let batch_input = format!(
         "{}\n{}\n",
@@ -5689,7 +5709,7 @@ async fn every_command_refuses_a_schema_behind_or_ahead_of_the_binary() {
     let pool = PgPool::connect(&database_url()).await.unwrap();
     let ledger = example("03_double_entry_ledger/ledger.morph");
     let head = morpholog_postgres::head_version();
-    let args_named = r#"{"entry_id":"e1","posting_date":"2026-04-15","period":"q1_2026","debit_account":"a","credit_account":"b","amount":"100"}"#;
+    let args_named = r#"{"entry_id":"e1","posting_date":"2026-04-15","debit_account":"a","credit_account":"b","amount":"100"}"#;
 
     // Below the baseline: the record as an older release left it.
     let removed: Vec<(i32, String)> = sqlx::query_as(
@@ -5840,7 +5860,15 @@ async fn check_verbose_does_not_vouch_for_a_database_s_indexes() {
         "  index and statistics provisioning: not checked (run provision indexes --check)\n";
     let (status, stdout, stderr) = run_cli(&["check", "-v", &ledger]);
     assert!(status.success(), "{stderr}");
-    assert!(stdout.contains("  body read plan: all keyed\n"), "{stdout}");
+    // A period computed from the date is a key a `let` produces, which the
+    // read plan does not know yet, so the posting gates read the closed
+    // periods whole.
+    assert!(
+        stdout.contains(
+            "    post_simple_entry reads PeriodClosed whole: statement 3 `period_is_open`\n"
+        ),
+        "{stdout}"
+    );
     assert!(stdout.ends_with(provisioning), "{stdout}");
     let (status, _, stderr) = run_cli(&["provision", "indexes", "--check", &ledger]);
     assert!(
@@ -6129,8 +6157,7 @@ fn audit_tail() -> Vec<Value> {
 fn ledger_named(entry: &str) -> Value {
     serde_json::json!({
         "entry_id": entry,
-        "posting_date": "d_2026_05_17",
-        "period": "p_2026",
+        "posting_date": "2026-05-17",
         "debit_account": "account_cash",
         "credit_account": "account_revenue",
         "amount": "10",
@@ -6146,7 +6173,7 @@ async fn every_commit_entry_point_names_the_programme_that_admitted_it() {
     let ledger = ledger_morph();
     let expected = programme_hash(&ledger);
     for (entry, trace) in [("entry_plain", false), ("entry_traced", true)] {
-        let args = ledger_args_json(entry, "d_2026_05_17", "p_2026", "10");
+        let args = ledger_args_json(entry, "2026-05-17", "10");
         let mut call = vec![
             "propose",
             ledger.as_str(),
@@ -6204,7 +6231,7 @@ async fn the_stamp_covers_the_whole_programme() {
     let mut stamped = Vec::new();
     for file in [&ledger, &widened] {
         reset_db().await;
-        let args = ledger_args_json("entry_same", "d_2026_05_17", "p_2026", "10");
+        let args = ledger_args_json("entry_same", "2026-05-17", "10");
         let (status, _, stderr) = run_cli(&[
             "propose",
             file,
@@ -6243,7 +6270,7 @@ async fn inspect_audit_and_rejections_keep_only_the_rows_mentioning_a_subject() 
             "--actor",
             "alex",
             "--args",
-            &ledger_args_json(entry, date, "q1_2026", "100"),
+            &ledger_args_json(entry, date, "100"),
         ]);
         assert!(status.success(), "{entry} posts");
     }
@@ -6254,7 +6281,7 @@ async fn inspect_audit_and_rejections_keep_only_the_rows_mentioning_a_subject() 
         "--actor",
         "alex",
         "--args",
-        r#"[{"type":"subject","value":"q1_2026"}]"#,
+        r#"[{"type":"date","value":"2026-04-01"}]"#,
     ]);
     assert!(status.success());
     let (status, ..) = run_cli(&[
@@ -6264,7 +6291,7 @@ async fn inspect_audit_and_rejections_keep_only_the_rows_mentioning_a_subject() 
         "--actor",
         "alex",
         "--args",
-        &ledger_args_json("entry_003", "2026-04-17", "q1_2026", "100"),
+        &ledger_args_json("entry_003", "2026-04-17", "100"),
     ]);
     assert!(!status.success(), "the closed period refuses entry_003");
 
@@ -6276,12 +6303,12 @@ async fn inspect_audit_and_rejections_keep_only_the_rows_mentioning_a_subject() 
         .collect();
     assert_eq!(lines.len(), 1, "one transition names entry_002: {stdout}");
     assert_eq!(lines[0]["arguments"][0]["value"], "entry_002");
-    let (status, stdout, _) = run_cli(&["inspect", "audit", "--mentions", "q1_2026"]);
+    let (status, stdout, _) = run_cli(&["inspect", "audit", "--mentions", "account_cash"]);
     assert!(status.success());
     assert_eq!(
         stdout.lines().count(),
-        3,
-        "two postings and the close name the period: {stdout}"
+        2,
+        "both postings name the cash account: {stdout}"
     );
     let (status, stdout, _) = run_cli(&["inspect", "audit", "--mentions", "entry_003"]);
     assert!(status.success());

@@ -21,7 +21,7 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 mod common;
-use common::{dec, subj};
+use common::{date, dec, subj};
 use common::{expect_committed, reset_db, test_pool};
 
 // ============================================================
@@ -31,8 +31,6 @@ use common::{expect_committed, reset_db, test_pool};
 /// Post entry_001 at 100, post entry_002 at 200, restate entry_001 to
 /// 150. Returns the three transition ids in order.
 async fn three_step_ledger(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
-    let period = subj("p_as_of");
-
     let tid1 = expect_committed(
         common::propose_pg_with_test_actor(
             pool,
@@ -40,8 +38,7 @@ async fn three_step_ledger(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
             &double_entry_ledger::post_simple_entry(),
             vec![
                 subj("entry_001"),
-                subj("d_2026_05_01"),
-                period.clone(),
+                date("2026-05-01"),
                 subj("account_cash"),
                 subj("account_revenue"),
                 dec(100),
@@ -58,8 +55,7 @@ async fn three_step_ledger(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
             &double_entry_ledger::post_simple_entry(),
             vec![
                 subj("entry_002"),
-                subj("d_2026_05_02"),
-                period.clone(),
+                date("2026-05-02"),
                 subj("account_cash"),
                 subj("account_revenue"),
                 dec(200),
@@ -77,8 +73,7 @@ async fn three_step_ledger(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
             vec![
                 subj("entry_001_v2"),
                 subj("entry_001"),
-                subj("d_2026_05_10"),
-                period.clone(),
+                date("2026-05-10"),
                 subj("account_cash"),
                 subj("account_revenue"),
                 dec(150),
@@ -210,12 +205,13 @@ async fn list_claims_at_differs_from_current_after_state_change() {
     assert_eq!(current.len(), 10);
 }
 
-/// list_derived_at recovers the historical trial balance.
+/// list_derived_at recovers the historical trial balance: before the
+/// restatement it counts the entry it corrects, after it the correction.
 #[tokio::test]
 async fn list_derived_at_recovers_historical_trial_balance() {
     let pool = test_pool().await;
     reset_db(&pool).await;
-    let (tid1, tid2, _tid3) = three_step_ledger(&pool).await;
+    let (tid1, tid2, tid3) = three_step_ledger(&pool).await;
 
     let trial_balance = double_entry_ledger::trial_balance_row();
 
@@ -246,6 +242,21 @@ async fn list_derived_at_recovers_historical_trial_balance() {
     .expect("the programme derives it");
     assert_balance(&at_tid2, "account_cash", 300);
     assert_balance(&at_tid2, "account_revenue", -300);
+
+    // At tid3: entry_001 is restated as 150, which counts in its place.
+    // Cash 200 + 150 = 350.
+    let at_tid3 = list_derived_at(
+        &pool,
+        &morpholog_test_support::validated(&double_entry_ledger::program()),
+        trial_balance.predicate.as_str(),
+        tid3,
+        &[],
+    )
+    .await
+    .unwrap()
+    .expect("the programme derives it");
+    assert_balance(&at_tid3, "account_cash", 350);
+    assert_balance(&at_tid3, "account_revenue", -350);
 }
 
 /// list_derived_at at the latest transition equals list_derived.
@@ -356,8 +367,9 @@ async fn list_derived_at_returns_correct_output_under_mixed_predicate_history() 
     assert!(predicates.contains("JournalLine"));
     assert!(predicates.contains("Supersedes"));
 
-    // The trial balance replays only JournalLine. Skipping it would
-    // make the balance wrong.
+    // The trial balance replays JournalLine and Supersedes. Skipping
+    // either would make the balance wrong: without Supersedes, entry_001
+    // would count beside its correction, 450 on cash.
     let trial_balance = double_entry_ledger::trial_balance_row();
     let rows = list_derived_at(
         &pool,
@@ -369,9 +381,9 @@ async fn list_derived_at_returns_correct_output_under_mixed_predicate_history() 
     .await
     .unwrap()
     .expect("the programme derives it");
-    // Current state: entry_001 (100) + entry_002 (200) + entry_001_v2 (150) = 450 on cash.
-    assert_balance(&rows, "account_cash", 450);
-    assert_balance(&rows, "account_revenue", -450);
+    // In force: entry_002 (200) + entry_001_v2 (150) = 350 on cash.
+    assert_balance(&rows, "account_cash", 350);
+    assert_balance(&rows, "account_revenue", -350);
 }
 
 /// Replay applies a retraction made in a later transition.
@@ -554,8 +566,7 @@ async fn identical_lines_stay_two_lines_through_replay() {
             &double_entry_ledger::post_split_entry(),
             vec![
                 subj("entry_split"),
-                subj("d_2026_05_01"),
-                subj("p_as_of"),
+                date("2026-05-01"),
                 subj("account_cash"),
                 dec(100),
                 subj("account_revenue"),

@@ -37,7 +37,7 @@ use morpholog_postgres::{
 use uuid::Uuid;
 
 mod common;
-use common::{dec, subj};
+use common::{date, dec, subj};
 use common::{reset_db, test_pool};
 
 // ============================================================
@@ -51,8 +51,7 @@ async fn commit_post_simple_entry(pool: &PgPool, entry_id: &str) -> Uuid {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj(entry_id),
-            subj("d_2026_05_17"),
-            subj("p_processor"),
+            date("2026-05-17"),
             subj("account_cash"),
             subj("account_revenue"),
             dec(100),
@@ -112,8 +111,7 @@ fn balanced_reversal_spec(suffix: &str) -> CompensationSpec {
         Box::new(move |_row: &OutboxRow| {
             vec![
                 subj(&format!("reversal_{suffix}")),
-                subj("d_2026_05_17"),
-                subj("p_processor"),
+                date("2026-05-17"),
                 // The original debited cash and credited revenue.
                 subj("account_revenue"),
                 subj("account_cash"),
@@ -136,8 +134,7 @@ fn unbalanced_compensation_spec(suffix: &str) -> CompensationSpec {
             // balanced_posted_entry will reject.
             vec![
                 subj(&format!("broken_reversal_{suffix}")),
-                subj("d_2026_05_17"),
-                subj("p_processor"),
+                date("2026-05-17"),
                 subj("account_revenue"),
                 dec(100),
                 subj("account_cash"),

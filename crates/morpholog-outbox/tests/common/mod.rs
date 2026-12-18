@@ -12,7 +12,7 @@
 use morpholog_core::{PreparedProgram, Subject, Transition};
 use morpholog_examples::double_entry_ledger;
 use morpholog_postgres::{PgPool, PgProgram, PgProposalOutcome, Proposal, propose_against_pg};
-use morpholog_test_support::{dec, subj};
+use morpholog_test_support::{date, dec, subj};
 use uuid::Uuid;
 
 /// Connect to the integration-test database named by `DATABASE_URL`.
@@ -46,14 +46,13 @@ pub(crate) fn expect_committed(outcome: PgProposalOutcome) -> Uuid {
 
 /// Commit one balanced ledger entry, whose `emit` puts one row in the outbox.
 /// Returns the committed transition id.
-pub(crate) async fn commit_simple_entry(pool: &PgPool, entry_id: &str, period: &str) -> Uuid {
+pub(crate) async fn commit_simple_entry(pool: &PgPool, entry_id: &str) -> Uuid {
     let transformation = double_entry_ledger::post_simple_entry();
     let transition = Transition {
         transformation_name: transformation.name.clone(),
         args: vec![
             subj(entry_id),
-            subj("d_2026_05_17"),
-            subj(period),
+            date("2026-05-17"),
             subj(&format!("cash_{entry_id}")),
             subj(&format!("revenue_{entry_id}")),
             dec(100),

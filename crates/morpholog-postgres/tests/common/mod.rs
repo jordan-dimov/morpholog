@@ -253,8 +253,7 @@ pub(crate) async fn commit_entry(pool: &PgPool, id: &str) -> Uuid {
 pub(crate) fn ledger_args(id: &str) -> Vec<EvalValue> {
     vec![
         morpholog_test_support::subj(id),
-        morpholog_test_support::subj("d_2026_05_17"),
-        morpholog_test_support::subj("p1"),
+        morpholog_test_support::date("2026-05-17"),
         morpholog_test_support::subj(&format!("cash_{id}")),
         morpholog_test_support::subj(&format!("rev_{id}")),
         morpholog_test_support::dec(100),

@@ -56,7 +56,7 @@ check_ms=$(awk "BEGIN { printf \"%.2f\", ($end - $start) / 1000000 / $N }")
 start=$(date +%s%N)
 for i in $(seq 1 "$N"); do
     "$BIN" propose "$FILE" post_simple_entry \
-        --args-named "{\"entry_id\":\"e$i\",\"posting_date\":\"d1\",\"period\":\"p1\",\"debit_account\":\"cash\",\"credit_account\":\"rev\",\"amount\":\"42\"}" \
+        --args-named "{\"entry_id\":\"e$i\",\"posting_date\":\"2026-05-17\",\"debit_account\":\"cash\",\"credit_account\":\"rev\",\"amount\":\"42\"}" \
         --actor bench >/dev/null
 done
 end=$(date +%s%N)
@@ -67,7 +67,7 @@ run_ms=$(awk "BEGIN { printf \"%.2f\", ($end - $start) / 1000000 / $N }")
 start=$(date +%s%N)
 for i in $(seq 1 "$N"); do
     "$BIN" explain "$FILE" post_simple_entry \
-        --args-named "{\"entry_id\":\"x$i\",\"posting_date\":\"d1\",\"period\":\"p1\",\"debit_account\":\"cash\",\"credit_account\":\"rev\",\"amount\":\"42\"}" \
+        --args-named "{\"entry_id\":\"x$i\",\"posting_date\":\"2026-05-17\",\"debit_account\":\"cash\",\"credit_account\":\"rev\",\"amount\":\"42\"}" \
         --actor bench --json >/dev/null
 done
 end=$(date +%s%N)
@@ -97,7 +97,7 @@ ready_ms=$(awk "BEGIN { printf \"%.2f\", ($ready_us - $session_start) / 1000 }")
 
 declare -a request_ms=()
 for i in $(seq 1 "$N"); do
-    req="{\"actor\":\"bench\",\"args_named\":{\"entry_id\":\"s$i\",\"posting_date\":\"d1\",\"period\":\"p1\",\"debit_account\":\"cash\",\"credit_account\":\"rev\",\"amount\":\"42\"},\"op\":\"propose\",\"transformation\":\"post_simple_entry\"}"
+    req="{\"actor\":\"bench\",\"args_named\":{\"entry_id\":\"s$i\",\"posting_date\":\"2026-05-17\",\"debit_account\":\"cash\",\"credit_account\":\"rev\",\"amount\":\"42\"},\"op\":\"propose\",\"transformation\":\"post_simple_entry\"}"
     t0=$(now_us)
     printf '%s\n' "$req" >&"${SESSION[1]}"
     IFS= read -r -u "${SESSION[0]}" _response
@@ -106,7 +106,7 @@ for i in $(seq 1 "$N"); do
 done
 declare -a explain_request_ms=()
 for i in $(seq 1 "$N"); do
-    req="{\"actor\":\"bench\",\"args_named\":{\"entry_id\":\"y$i\",\"posting_date\":\"d1\",\"period\":\"p1\",\"debit_account\":\"cash\",\"credit_account\":\"rev\",\"amount\":\"42\"},\"op\":\"explain\",\"transformation\":\"post_simple_entry\"}"
+    req="{\"actor\":\"bench\",\"args_named\":{\"entry_id\":\"y$i\",\"posting_date\":\"2026-05-17\",\"debit_account\":\"cash\",\"credit_account\":\"rev\",\"amount\":\"42\"},\"op\":\"explain\",\"transformation\":\"post_simple_entry\"}"
     t0=$(now_us)
     printf '%s\n' "$req" >&"${SESSION[1]}"
     IFS= read -r -u "${SESSION[0]}" _response
