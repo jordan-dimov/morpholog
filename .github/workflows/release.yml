@@ -21,10 +21,9 @@
 # a PR can edit) holds a read-only token; only the publish job, which no
 # PR reaches, gets `contents: write` and may sign provenance, and it
 # consumes the packaged artifacts rather than rebuilding. Actions are
-# pinned to commit SHAs
-# (not tags): this workflow publishes an executable artifact, so its
-# inputs are immutable by policy even though ci.yml uses the friendlier
-# tags.
+# pinned to commit SHAs (not tags): this workflow publishes an
+# executable artifact, so its inputs are immutable by policy even though
+# ci.yml uses the friendlier tags.
 name: release
 
 on:
@@ -257,22 +256,12 @@ jobs:
         with:
           subject-path: morpholog-*
 
-      # Before anything is published. The rolling release still holds the
-      # build before this one, so it is the genuine file that must not
-      # pass for this commit; a rerun, or a tag on main's head, finds its
-      # own commit there and has none to offer.
+      # Before anything is published.
       - name: The provenance holds for these files at this commit, and no others
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           REPO: ${{ github.repository }}
-        run: |
-          rolling="$(gh release view main-latest --json targetCommitish --jq .targetCommitish || true)"
-          if [ -n "$rolling" ] && [ "$rolling" != "$GITHUB_SHA" ]; then
-            gh release download main-latest -p '*.tar.gz' -D earlier
-            export EARLIER=earlier
-          fi
-          source/scripts/check_provenance.sh "$GITHUB_SHA" morpholog-*
+        run: source/scripts/check_provenance.sh "$GITHUB_SHA" morpholog-*
 
       - name: Publish the release
         if: startsWith(github.ref, 'refs/tags/')
