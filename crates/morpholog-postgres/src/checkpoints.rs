@@ -773,8 +773,9 @@ async fn with_horizon_diagnosis(
 pub struct AuditHead {
     /// The rows in the stable prefix: what a checkpoint now would cover.
     pub tree_size: i64,
-    /// Rows committed past the prefix, which no checkpoint can cover until
-    /// the writers before them finish.
+    /// Committed rows beyond the watermark this read observed. They may be
+    /// waiting for an earlier writer to finish, or may have committed since
+    /// the watermark was read.
     pub beyond_prefix: i64,
 }
 

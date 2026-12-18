@@ -3740,8 +3740,9 @@ class WitnessesReport:
 class AuditHead:
     """The committed log as a checkpoint taken now would see it:
     ``tree_size`` is the stable prefix it would cover, and
-    ``beyond_prefix`` the rows committed past it that an older writer
-    still holds back."""
+    ``beyond_prefix`` the committed rows beyond the watermark observed
+    during this read. They may be waiting for an earlier writer to finish,
+    or may have committed since the watermark was read."""
 
     tree_size: int
     beyond_prefix: int

@@ -1990,7 +1990,7 @@
       }
     },
     "audit_head": {
-      "description": "The committed log as a checkpoint taken now would see it. tree_size is the stable prefix that checkpoint would cover; beyond_prefix counts the rows committed past it, which an older writer still in flight holds back. Counted, not hashed.",
+      "description": "The committed log as a checkpoint taken now would see it. tree_size is the stable prefix that checkpoint would cover; beyond_prefix counts committed rows beyond the watermark observed during this read: they may be waiting for an earlier writer to finish, or may have committed since the watermark was read. Counted, not hashed.",
       "type": "object",
       "additionalProperties": false,
       "required": ["tree_size", "beyond_prefix"],
