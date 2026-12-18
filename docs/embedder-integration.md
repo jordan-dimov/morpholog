@@ -482,18 +482,22 @@ So a registrar never classifies an existing actor, such as a service, into a kin
 
 ## What to move under Morpholog, and what to leave
 
-When you put Morpholog beside an existing application, ask one question of each value the application stores:
+When you put Morpholog beside an existing application, ask this of each value the application stores:
 
-> If this value is wrong or stale, could Morpholog admit something it should refuse?
+> **If this value were wrong or stale, could it change whether an act is allowed, what gets recorded, or what someone is owed?**
+>
+> What else must change atomically with it?
 
-If the answer is yes, the value belongs in the record. A rule reads it, or it has to change together with something a rule reads. Morpholog commits in a transaction of its own, so it cannot change such a value together with a row in the application's tables.
+Ask all of the first question, not only whether a bad act could get through. A stale price or a wrong account may break no rule: the act is accepted, and the books are wrong. A stale limit can just as well refuse an act that should pass.
+
+If the answer is yes, the value belongs in the record, and so does whatever must change atomically with it. Morpholog commits in a transaction of its own, so it cannot change a claim together with a row in the application's tables.
 
 If the answer is no, leave it where it is. Four kinds of value usually need no place in the shared change:
 
 - **History.** Do not write a second log. The audit log already holds every change made through Morpholog, who made it and when.
 - **Effects after the commit.** An email, a webhook, a message to another system. `emit` an intent and let a worker deliver it. A delivery may be repeated, so the receiver should ignore an idempotency key it has seen.
 - **Figures worked out from the record.** Compute them in the rule that needs them, or declare a derived claim and read it from a view. A page may show a stored copy.
-- **The application's own fields.** A note, a label, a preference: anything no rule reads.
+- **The application's own fields.** A note, a label, a preference: anything no rule reads and no amount or obligation rests on.
 
 Two things look safe to leave outside and are not.
 
