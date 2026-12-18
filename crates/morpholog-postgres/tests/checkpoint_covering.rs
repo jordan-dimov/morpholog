@@ -13,6 +13,9 @@ use morpholog_postgres::{
     CheckpointOutcome, CheckpointSigner, PgError, PgPool, create_checkpoint, generate_signing_key,
     load_checkpoint, render_public_key,
 };
+use sqlx::postgres::PgPoolOptions;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use uuid::Uuid;
 
 mod common;
@@ -230,5 +233,48 @@ async fn the_head_counts_the_prefix_and_the_rows_past_it_and_records_nothing() {
     assert_eq!(
         chain.iter().map(|c| c.tree_size).collect::<Vec<_>>(),
         vec![3]
+    );
+}
+
+/// Another writer and another checkpointer run between every step of a
+/// read: the reader's pool pauses at each acquire while one more row is
+/// committed and checkpointed. However the steps interleave, no
+/// checkpoint read is past the head read with it.
+#[tokio::test]
+async fn a_checkpoint_made_during_a_read_is_never_past_its_head() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    commit_row(&pool).await;
+    created(create_checkpoint(&pool, None, None).await.unwrap());
+
+    let pauses = Arc::new(AtomicUsize::new(0));
+    let (other, seen) = (pool.clone(), Arc::clone(&pauses));
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let reader = PgPoolOptions::new()
+        .max_connections(1)
+        .before_acquire(move |_, _| {
+            let (other, seen) = (other.clone(), Arc::clone(&seen));
+            Box::pin(async move {
+                commit_row(&other).await;
+                created(create_checkpoint(&other, None, None).await.unwrap());
+                seen.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            })
+        })
+        .connect(&morpholog_postgres::with_connection_defaults(&url))
+        .await
+        .unwrap();
+
+    let (head, chain) = morpholog_postgres::read_checkpoints(&reader)
+        .await
+        .unwrap();
+    assert!(
+        pauses.load(Ordering::SeqCst) >= 2,
+        "the read must be interrupted between its steps"
+    );
+    let latest = chain.last().unwrap().tree_size;
+    assert!(
+        latest <= head.tree_size,
+        "a checkpoint of {latest} rows is past the head {head:?}"
     );
 }

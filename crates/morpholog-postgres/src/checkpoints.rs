@@ -778,23 +778,29 @@ pub struct AuditHead {
     pub beyond_prefix: i64,
 }
 
-/// The head and every stored checkpoint, from one snapshot. Rows are
-/// counted, not hashed, and nothing is replayed or proved: a stored
-/// checkpoint is reported as stored, whether or not the log still agrees.
+/// The head and every stored checkpoint. Rows are counted, not hashed, and
+/// nothing is replayed or proved: a stored checkpoint is reported as
+/// stored, whether or not the log still agrees.
+///
+/// The chain is read first, then the watermark, then the head. Each
+/// checkpoint read took its own watermark before it was stored, so the
+/// head covers it unless the stored chain disagrees with the log. A
+/// checkpoint stored after the chain was read is not reported.
 pub async fn read_checkpoints(pool: &PgPool) -> Result<(AuditHead, Vec<Checkpoint>), PgError> {
+    let chain = {
+        let mut conn = pool.acquire().await.map_err(classify)?;
+        load_checkpoint_chain(&mut conn).await?
+    };
     let horizon = crate::audit::audit_resume_watermark(pool).await?;
-    let mut tx = begin_isolated_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
     let counts = sqlx::query!(
         r#"SELECT count(*) FILTER (WHERE audit_order < $1) AS "prefix!",
                   count(*) FILTER (WHERE audit_order >= $1) AS "beyond!"
            FROM morpholog.audit"#,
         horizon.cast_signed(),
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(pool)
     .await
     .map_err(classify_checked_query)?;
-    let chain = load_checkpoint_chain(&mut tx).await?;
-    tx.commit().await.map_err(classify)?;
     let head = AuditHead {
         tree_size: counts.prefix,
         beyond_prefix: counts.beyond,
