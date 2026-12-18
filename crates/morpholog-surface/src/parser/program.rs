@@ -37,7 +37,7 @@ pub fn parse_program_with_sources(source: &str) -> Result<(Program, SourceMap), 
     let field_table = super::field_table::scan(&raw_tokens);
 
     if raw_tokens.is_empty() {
-        let end = source.len().min(1);
+        let end = source.chars().next().map_or(0, char::len_utf8);
         return Err(vec![Diagnostic::error(
             "expected `program` header, found empty file",
             0..end,

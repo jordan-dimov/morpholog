@@ -283,6 +283,15 @@ proptest! {
     }
 }
 
+/// A file of nothing but whitespace, where the first character is wider
+/// than a byte: the empty-file diagnostic must not split it.
+#[test]
+fn a_file_of_wide_whitespace_is_answered() {
+    for source in ["\u{00a0}", "\u{2003}\n", "\u{3000} "] {
+        holds_for(source).unwrap();
+    }
+}
+
 const BEFORE: &str = "program p\n\npredicate A(x: Subject)\n\n";
 const BROKEN: &str = "invariant broken:\n    A(x) implies (A(x) and";
 const AFTER: &str = "\n\npredicate C(y: Subject)\n";
