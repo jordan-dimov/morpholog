@@ -684,6 +684,14 @@ fn an_amendment_that_grows_a_position_past_the_limit_is_refused() {
     );
 }
 
+#[test]
+fn an_amendment_replaces_the_quantity_it_amends() {
+    // An amended trade counts once, at its current quantity: amending t1
+    // from 80 to 90 nets to +90 within a limit of 100, not 80 + 90 = 170.
+    let state = capture_into(power_limited_to(100), "t1", "power", "buy", "tv1", 80);
+    amend(state, "tv1", "tv2", 90, "2026-02-01");
+}
+
 /// A settlement records the terms version that governed it on its own date.
 /// After an amendment effective 2026-02-01, a slice settled on 2026-01-20
 /// still names the original version.
