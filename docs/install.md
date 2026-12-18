@@ -62,6 +62,20 @@ export PATH="$HOME/.local/bin:$PATH"   # add to ~/.bashrc or ~/.profile to keep 
 morpholog --version
 ```
 
+The checksum shows that the download is intact. To check where it came from as
+well, use the [GitHub CLI](https://cli.github.com), logged in, before you unpack it:
+
+```bash
+gh attestation verify morpholog-*-"$TARGET".tar.gz --repo jordan-dimov/morpholog \
+  --signer-workflow jordan-dimov/morpholog/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z      # the release you meant to install
+```
+
+It passes only for a file that this repository's release workflow built from
+that tag. Keep the last flag: without it an older release passes too. Releases
+after v0.0.23 carry this; for an earlier one the command finds no attestation.
+It says where the file was built, not that the code is right.
+
 ## 3. The examples
 
 The tarball carries only the binary; the worked examples live in the

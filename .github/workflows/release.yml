@@ -18,9 +18,10 @@
 #
 # Three jobs on purpose: the tag guard answers a question about the TAG
 # and runs once; the build matrix (which PRs can reach, and whose steps
-# a PR can edit) holds a read-only token; only the tag-gated publish
-# job gets `contents: write`, and it consumes the packaged artifacts
-# rather than rebuilding. Actions are pinned to commit SHAs
+# a PR can edit) holds a read-only token; only the publish job, which no
+# PR reaches, gets `contents: write` and may sign provenance, and it
+# consumes the packaged artifacts rather than rebuilding. Actions are
+# pinned to commit SHAs
 # (not tags): this workflow publishes an executable artifact, so its
 # inputs are immutable by policy even though ci.yml uses the friendlier
 # tags.
@@ -216,11 +217,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # The signing certificate names this run, and the signed provenance
+      # is kept with the repository.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        if: startsWith(github.ref, 'refs/tags/')
         with:
-          sparse-checkout: release-notes
+          sparse-checkout: |
+            release-notes
+            scripts
           path: source
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -245,6 +251,28 @@ jobs:
             done
           done
           sha256sum -c morpholog-"$LABEL"-*.tar.gz.sha256
+
+      - name: Sign where each file came from
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: morpholog-*
+
+      # Before anything is published. The rolling release still holds the
+      # build before this one, so it is the genuine file that must not
+      # pass for this commit; a rerun, or a tag on main's head, finds its
+      # own commit there and has none to offer.
+      - name: The provenance holds for these files at this commit, and no others
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPO: ${{ github.repository }}
+        run: |
+          rolling="$(gh release view main-latest --json targetCommitish --jq .targetCommitish || true)"
+          if [ -n "$rolling" ] && [ "$rolling" != "$GITHUB_SHA" ]; then
+            gh release download main-latest -p '*.tar.gz' -D earlier
+            export EARLIER=earlier
+          fi
+          source/scripts/check_provenance.sh "$GITHUB_SHA" morpholog-*
 
       - name: Publish the release
         if: startsWith(github.ref, 'refs/tags/')
