@@ -109,6 +109,11 @@ pub(crate) const MIGRATIONS: &[(i32, &str, &str)] = &[
         "date_ordinal_quick_path",
         include_str!("../sql/migrations/039_date_ordinal_quick_path.sql"),
     ),
+    (
+        40,
+        "outbox_lease_count",
+        include_str!("../sql/migrations/040_outbox_lease_count.sql"),
+    ),
 ];
 
 /// Whether `migrate` stops before the one transaction that pauses writers.

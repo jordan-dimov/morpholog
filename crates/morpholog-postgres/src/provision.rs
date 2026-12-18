@@ -936,11 +936,11 @@ pub(crate) fn provision_error(e: sqlx::Error) -> PgError {
     classify(e)
 }
 
-/// The outbox columns delivery moves: the lease, the attempt count and the
-/// outcome. Neither the writer nor the executor may change the rest, which
+/// The outbox columns delivery moves: the lease and its count, the attempt
+/// count and the outcome. Neither the writer nor the executor may change the rest, which
 /// is the admitted intent itself.
 const DELIVERY_STATE: &str = "status, attempt_count, last_attempt_at, delivered_at, \
-     failed_at, failure_reason, next_attempt_at, locked_by, lock_expires_at";
+     failed_at, failure_reason, next_attempt_at, locked_by, lock_expires_at, lease_count";
 
 /// The REVOKE/GRANT script, pure so a test pins the exact privilege floor.
 /// The grants are the runtime SQL's write set, table by table.

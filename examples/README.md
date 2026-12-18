@@ -1,6 +1,7 @@
 # The worked examples
 
-Every example runs end to end against PostgreSQL; nothing is mocked.
+Every example is tested: its rules run against PostgreSQL in the
+gallery-wide suites, and most examples also run a scenario of their own.
 Find one by the business problem you have, by domain, or by what you
 want to write in a `.morph` file.
 

@@ -107,7 +107,7 @@ async fn the_mixed_route_reaches_the_kernels_decision_over_the_gallery() {
 /// A programme with the interpreter's invariants and the database's
 /// interleaved as `order` says: `c` compiles, `i` does not (a
 /// conditional value whose condition always holds keeps it out).
-/// `c_viol` and `i_viol` refuse an amount over ten;
+/// `c_ok` and `i_ok` always hold; `c_viol` and `i_viol` refuse an amount over ten;
 /// `c_err` and `i_err` raise on a figure at the decimal ceiling, in the
 /// database (over a sum) and in the kernel (over the act's figure). One act admits both figures, so every invariant is touched.
 fn interleaved(order: &[&str]) -> Program {
@@ -118,6 +118,8 @@ fn interleaved(order: &[&str]) -> Program {
     );
     for name in order {
         let body = match *name {
+            "c_ok" => "forall a in Amount(id, v): v >= 0",
+            "i_ok" => "forall a in Amount(id, v): if(Amount(id, v), v, v) >= 0",
             "c_viol" => "forall a in Amount(id, v): v <= 10",
             "i_viol" => "forall a in Amount(id, v): if(Amount(id, v), v * 2, v * 2) <= 20",
             // The quantum is not positive once the figure reaches the
@@ -193,6 +195,113 @@ async fn the_first_violation_in_programme_order_is_named_whichever_evaluator_own
             ),
             other => panic!("{order:?}: {other:?}"),
         }
+    }
+}
+
+/// Two invariants in a row for one evaluator, and only the later one
+/// violated: the run carries both, so the later one is still checked.
+#[tokio::test]
+async fn a_run_of_one_evaluator_checks_every_invariant_in_it() {
+    let pool = test_pool().await;
+    for order in [["c_ok", "i_ok", "i_viol"], ["i_ok", "c_ok", "c_viol"]] {
+        let program = interleaved(&order);
+        let (spec, real) = both(&pool, &program, &[], vec![subj("a"), dec("11"), dec("1")]).await;
+        assert_eq!(real, spec, "{order:?}");
+        match &real {
+            RouteObservation::Decided(o) => assert!(
+                o.outcome.contains(&format!("rule Some(\"{}\")", order[2])),
+                "{order:?}: {}",
+                o.outcome
+            ),
+            other => panic!("{order:?}: {other:?}"),
+        }
+    }
+}
+
+/// Shapes the compiled checks refuse, each decided by the kernel as the
+/// interpreter decides it. A sum in the consequent of an implication
+/// whose antecedent binds no row would render SQL reading a sum its scope
+/// never joins; a sum whose body can raise, inside a computed value,
+/// would lose the body's error.
+#[tokio::test]
+async fn shapes_the_compiled_checks_refuse_are_decided_by_the_kernel() {
+    let pool = test_pool().await;
+    let cases = [
+        Refused {
+            source: "program flagged_books\n\
+             predicate Flag(x: Subject)\n\
+             predicate Line(x: Subject, v: Decimal)\n\
+             invariant lines_are_positive: forall l in Line(x, v): v > 0\n\
+             invariant flagged_books_stay_small: (exists x: Flag(x)) implies sum(v | Line(_, v)) <= 5\n\
+             transformation line(x, v):\n\
+             \x20   admit Line(x, v)\n",
+            seeded: vec![
+                claim("Flag", vec![subj("f")]),
+                claim("Line", vec![subj("a"), dec("3")]),
+            ],
+            acts: vec![
+                (vec![subj("b"), dec("2")], "committed"),
+                (
+                    vec![subj("b"), dec("3")],
+                    "rule Some(\"flagged_books_stay_small\")",
+                ),
+            ],
+        },
+        Refused {
+            source: "program divided_lines\n\
+             predicate Cap(c: Decimal)\n\
+             predicate Line(x: Subject, v: Decimal, d: Decimal)\n\
+             invariant lines_are_positive: forall l in Line(x, v, d): v > 0\n\
+             invariant capped: Cap(c) implies 1 + sum(v | Line(_, v, d) and 10 / d >= 0) <= c\n\
+             transformation line(x, v, d):\n\
+             \x20   admit Line(x, v, d)\n",
+            seeded: vec![claim("Cap", vec![dec("100")])],
+            acts: vec![
+                (vec![subj("b"), dec("1"), dec("2")], "committed"),
+                (vec![subj("b"), dec("1"), dec("0")], "kernel error"),
+            ],
+        },
+    ];
+    for Refused {
+        source,
+        seeded,
+        acts,
+    } in cases
+    {
+        let program = morpholog_surface::parse_program(source).unwrap_or_else(|e| panic!("{e:?}"));
+        let real = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+        let spec = PgProgram::interpreted(PreparedProgram::new(program.clone()).unwrap());
+        for (args, expect) in acts {
+            let transition = Transition {
+                transformation_name: "line".into(),
+                args,
+                actor: test_actor(),
+                decided_at: None,
+            };
+            let expected = observe(&pool, &spec, &seeded, &transition).await;
+            let observed = observe(&pool, &real, &seeded, &transition).await;
+            let at = format!("{} {:?}", program.name, transition.args);
+            assert_eq!(observed, expected, "{at}");
+            match (&observed, expect) {
+                (RouteObservation::Kernel(_), "kernel error") => {}
+                (RouteObservation::Decided(o), _) if o.outcome.contains(expect) => {}
+                other => panic!("{at}: expected {expect}, got {other:?}"),
+            }
+        }
+    }
+}
+
+struct Refused {
+    source: &'static str,
+    seeded: Vec<ClaimInstance>,
+    /// Each act's arguments, and what the interpreter makes of it.
+    acts: Vec<(Vec<EvalValue>, &'static str)>,
+}
+
+fn claim(predicate: &str, args: Vec<EvalValue>) -> ClaimInstance {
+    ClaimInstance {
+        predicate: predicate.into(),
+        args,
     }
 }
 

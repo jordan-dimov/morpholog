@@ -194,6 +194,19 @@ pub(crate) async fn run(what: Inspect) -> anyhow::Result<()> {
                     .context("list_outbox_rows failed")?;
             print_json(&rows)
         }
+        Inspect::Checkpoints(args) => {
+            let anchors = super::verify::witness_anchors(args.trusted_tsa_file.as_deref())?;
+            let pool = connect(&args.db.database_url).await?;
+            let (head, checkpoints) = morpholog_postgres::read_checkpoints(&pool)
+                .await
+                .context("reading the checkpoints failed")?;
+            let witnesses = morpholog_postgres::witnesses_report(&checkpoints, anchors.as_ref());
+            print_json(&morpholog_cli::envelopes::CheckpointsRead {
+                head,
+                checkpoints,
+                witnesses,
+            })
+        }
         Inspect::Derived(args) => inspect_derived(args).await,
         Inspect::Predicates(args) => inspect_predicates(args),
         Inspect::Guarantees(args) => inspect_guarantees(args),

@@ -1242,6 +1242,20 @@ class Morpholog:
             args.extend(["--trusted-tsa-file", str(trusted_tsa_file)])
         return envelopes.VerifyReport.from_json(self._json(*args))
 
+    def inspect_checkpoints(
+        self, *, trusted_tsa_file: str | None = None
+    ) -> envelopes.CheckpointsRead:
+        """The head, every checkpoint as stored, and their witnesses judged
+        against ``trusted_tsa_file`` as ``audit_verify`` judges them,
+        without replaying the log. The head is the stable prefix a
+        checkpoint taken now would cover, and the rows committed past it.
+        A verified witness says its checkpoint existed by then; only
+        ``audit_verify`` proves the log still agrees."""
+        args = ["inspect", "checkpoints", "--database-url", self.database_url]
+        if trusted_tsa_file is not None:
+            args.extend(["--trusted-tsa-file", str(trusted_tsa_file)])
+        return envelopes.CheckpointsRead.from_json(self._json(*args))
+
     def audit_checkpoint(
         self,
         signing_key: str | None = None,

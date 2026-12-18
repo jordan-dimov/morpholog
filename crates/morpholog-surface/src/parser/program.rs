@@ -37,7 +37,7 @@ pub fn parse_program_with_sources(source: &str) -> Result<(Program, SourceMap), 
     let field_table = super::field_table::scan(&raw_tokens);
 
     if raw_tokens.is_empty() {
-        let end = source.len().min(1);
+        let end = source.chars().next().map_or(0, char::len_utf8);
         return Err(vec![Diagnostic::error(
             "expected `program` header, found empty file",
             0..end,
@@ -747,18 +747,21 @@ where
         const_decl,
     ));
 
-    // On failure, skip to the next top-level keyword, keeping the declarations around it.
-    let top_level_recovering = top_level_decl.recover_with(skip_then_retry_until(
-        any().ignored(),
-        just(Token::KwPredicate)
-            .ignored()
-            .or(just(Token::KwIntent).ignored())
-            .or(just(Token::KwDefine).ignored())
-            .or(just(Token::KwInvariant).ignored())
-            .or(just(Token::KwTransformation).ignored())
-            .or(just(Token::KwDerived).ignored())
-            .or(just(Token::KwConst).ignored())
-            .or(end()),
+    // On failure, skip the broken declaration up to the next top-level keyword and go on,
+    // so one run reports every broken declaration and keeps the ones around it.
+    let keyword = choice((
+        just(Token::KwPredicate),
+        just(Token::KwIntent),
+        just(Token::KwDefine),
+        just(Token::KwInvariant),
+        just(Token::KwTransformation),
+        just(Token::KwDerived),
+        just(Token::KwConst),
+    ));
+    let top_level_recovering = top_level_decl.map(Some).recover_with(via_parser(
+        any()
+            .then(any().and_is(keyword.not()).repeated())
+            .map(|_| None),
     ));
 
     // program_header ::= "program" Ident
@@ -776,7 +779,7 @@ where
             let mut derived_claims = Vec::new();
             let mut consts = Vec::new();
             let mut body_let_names = Vec::new();
-            for d in decls {
+            for d in decls.into_iter().flatten() {
                 match d {
                     TopLevelDecl::Predicate(p, s, clauses) => predicates.push((p, s, clauses)),
                     TopLevelDecl::Intent(i, s) => intents.push((i, s)),

@@ -1507,6 +1507,7 @@ class OutboxRow:
     compensation_transition_id: str | None
     locked_by: str | None
     lock_expires_at: datetime | None
+    lease_count: int
 
     @classmethod
     def from_json(cls, payload: object) -> OutboxRow:
@@ -1530,6 +1531,7 @@ class OutboxRow:
                 "compensation_transition_id",
                 "locked_by",
                 "lock_expires_at",
+                "lease_count",
             },
         )
         return cls(
@@ -1549,6 +1551,7 @@ class OutboxRow:
             compensation_transition_id=data.nullable_text("compensation_transition_id"),
             locked_by=data.nullable_text("locked_by"),
             lock_expires_at=data.nullable_timestamp("lock_expires_at"),
+            lease_count=data.integer("lease_count", minimum=0),
         )
 
 
@@ -3730,6 +3733,50 @@ class WitnessesReport:
         return cls(
             checkpoints=data.array("checkpoints", CheckpointWitnesses.from_json),
             earliest_attested_at=data.optional_timestamp("earliest_attested_at"),
+        )
+
+
+@dataclass(frozen=True)
+class AuditHead:
+    """The committed log as a checkpoint taken now would see it:
+    ``tree_size`` is the stable prefix it would cover, and
+    ``beyond_prefix`` the committed rows beyond the watermark observed
+    during this read. They may be waiting for an earlier writer to finish,
+    or may have committed since the watermark was read."""
+
+    tree_size: int
+    beyond_prefix: int
+
+    @classmethod
+    def from_json(cls, payload: object) -> AuditHead:
+        data = _strict("audit head", payload, {"tree_size", "beyond_prefix"})
+        return cls(
+            tree_size=data.integer("tree_size", minimum=0),
+            beyond_prefix=data.integer("beyond_prefix", minimum=0),
+        )
+
+
+@dataclass(frozen=True)
+class CheckpointsRead:
+    """`inspect checkpoints`: the head, every checkpoint as stored, and
+    their witnesses judged as ``audit verify`` judges them (``None`` when
+    no checkpoint has one). A verified witness says the checkpoint existed
+    by its time, not that the log still agrees with it; nothing here is
+    proved, the tree and the signatures included."""
+
+    head: AuditHead
+    checkpoints: list[Checkpoint]
+    witnesses: WitnessesReport | None = None
+
+    @classmethod
+    def from_json(cls, payload: object) -> CheckpointsRead:
+        data = _strict(
+            "checkpoints read", payload, {"head", "checkpoints"}, optional={"witnesses"}
+        )
+        return cls(
+            head=data.nested("head", AuditHead.from_json),
+            checkpoints=data.array("checkpoints", Checkpoint.from_json),
+            witnesses=data.optional_nested("witnesses", WitnessesReport.from_json),
         )
 
 

@@ -105,6 +105,9 @@ pub struct OutboxRow {
     pub locked_by: Option<String>,
     #[serde(with = "crate::wire_time::option")]
     pub lock_expires_at: Option<Timestamp>,
+    /// Delivery leases taken on the row since migration 040. Not attempts:
+    /// a lease does not show the worker reached the receiver.
+    pub lease_count: i32,
 }
 /// Outcome of a state-mutating helper on a leased outbox row.
 ///
@@ -133,7 +136,7 @@ pub async fn list_pending_outbox(pool: &PgPool) -> Result<Vec<OutboxRow>, PgErro
         "SELECT intent_id, transition_id, intent_type, arguments,
                 idempotency_key, status, attempt_count, enqueued_at,
                 last_attempt_at, delivered_at, failed_at, failure_reason,
-                next_attempt_at, compensation_transition_id, locked_by, lock_expires_at
+                next_attempt_at, compensation_transition_id, locked_by, lock_expires_at, lease_count
          FROM morpholog.outbox
          WHERE status = 'pending'
          ORDER BY enqueued_at, intent_id",
@@ -159,7 +162,7 @@ pub async fn list_outbox_rows(
         r#"SELECT intent_id, transition_id, intent_type, arguments,
                 idempotency_key, status, attempt_count, enqueued_at,
                 last_attempt_at, delivered_at, failed_at, failure_reason,
-                next_attempt_at, compensation_transition_id, locked_by, lock_expires_at
+                next_attempt_at, compensation_transition_id, locked_by, lock_expires_at, lease_count
          FROM morpholog.outbox
          WHERE ($1::text IS NULL OR status = $1)
            AND ($2::text IS NULL OR intent_type = $2)
@@ -191,6 +194,7 @@ pub(crate) struct OutboxRowRaw {
     compensation_transition_id: Option<Uuid>,
     locked_by: Option<String>,
     lock_expires_at: Option<jiff_sqlx::Timestamp>,
+    lease_count: i32,
 }
 pub(crate) fn decode_outbox_row(row: OutboxRowRaw) -> Result<OutboxRow, PgError> {
     Ok(OutboxRow {
@@ -212,6 +216,7 @@ pub(crate) fn decode_outbox_row(row: OutboxRowRaw) -> Result<OutboxRow, PgError>
         compensation_transition_id: row.compensation_transition_id,
         locked_by: row.locked_by,
         lock_expires_at: row.lock_expires_at.map(Into::into),
+        lease_count: row.lease_count,
     })
 }
 // ===========================================================================
@@ -409,7 +414,8 @@ pub async fn claim_pending_outbox_row(
         "UPDATE morpholog.outbox
          SET status='in_progress',
              locked_by=$1,
-             lock_expires_at=now() + ($2::bigint * interval '1 second')
+             lock_expires_at=now() + ($2::bigint * interval '1 second'),
+             lease_count=lease_count+1
          WHERE intent_id = (
              SELECT intent_id
              FROM morpholog.outbox
@@ -428,7 +434,7 @@ pub async fn claim_pending_outbox_row(
                    idempotency_key, status, attempt_count, enqueued_at,
                    last_attempt_at, delivered_at, failed_at, failure_reason,
                    next_attempt_at, compensation_transition_id, locked_by,
-                   lock_expires_at",
+                   lock_expires_at, lease_count",
         worker_id,
         lease_secs,
         intent_type,
@@ -554,7 +560,7 @@ pub async fn begin_compensation(
                    idempotency_key, status, attempt_count, enqueued_at,
                    last_attempt_at, delivered_at, failed_at, failure_reason,
                    next_attempt_at, compensation_transition_id, locked_by,
-                   lock_expires_at",
+                   lock_expires_at, lease_count",
         worker_id,
         lease_secs,
         intent_id,

@@ -1416,6 +1416,14 @@ pub(crate) enum Inspect {
     /// for a slice. `--as-of` does not apply: outbox is delivery
     /// state, not claim state.
     Outbox(InspectOutboxArgs),
+    /// Read the checkpoints, their witnesses and the head, without replaying.
+    ///
+    /// The head is the stable prefix a checkpoint taken now would cover,
+    /// and the rows committed past it. Each witness is judged as `audit
+    /// verify` judges it: a verified one says that checkpoint existed by
+    /// its time. It does not say the log still agrees with the checkpoint;
+    /// only `audit verify` proves the tree, and this read proves nothing.
+    Checkpoints(InspectCheckpointsArgs),
 }
 
 /// Arguments for `inspect coverage`: a `.morph` source file, the
@@ -1605,6 +1613,19 @@ pub(crate) struct InspectOutboxArgs {
     /// intent type matching the status filter.
     #[arg(long)]
     pub(crate) intent_type: Option<String>,
+
+    #[command(flatten)]
+    pub(crate) db: DatabaseArgs,
+}
+
+/// Arguments for `inspect checkpoints`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct InspectCheckpointsArgs {
+    /// Trust anchors for the witnesses: one PEM bundle of timestamp
+    /// authorities' CA certificates, as `audit verify` takes it. Without
+    /// it every intact witness is `unverified`.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) trusted_tsa_file: Option<std::path::PathBuf>,
 
     #[command(flatten)]
     pub(crate) db: DatabaseArgs,

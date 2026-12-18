@@ -16,6 +16,7 @@
     "intent_id": "01900000-0000-7000-8000-000000000001",
     "intent_type": "AccountOpened",
     "last_attempt_at": null,
+    "lease_count": 1,
     "lock_expires_at": "2026-06-01T12:00:30Z",
     "locked_by": "worker-1",
     "next_attempt_at": null,

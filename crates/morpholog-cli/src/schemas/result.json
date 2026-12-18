@@ -1222,7 +1222,8 @@
         "next_attempt_at",
         "compensation_transition_id",
         "locked_by",
-        "lock_expires_at"
+        "lock_expires_at",
+        "lease_count"
       ],
       "properties": {
         "intent_id": { "type": "string", "format": "uuid" },
@@ -1240,7 +1241,12 @@
         "next_attempt_at": { "type": ["string", "null"], "format": "date-time" },
         "compensation_transition_id": { "type": ["string", "null"], "format": "uuid" },
         "locked_by": { "type": ["string", "null"] },
-        "lock_expires_at": { "type": ["string", "null"], "format": "date-time" }
+        "lock_expires_at": { "type": ["string", "null"], "format": "date-time" },
+        "lease_count": {
+          "description": "Delivery leases taken on the row since migration 040: a row enqueued before it counts from 0. Not attempts, since a lease does not show the worker reached the receiver; compensation leases are not counted.",
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "outbox_claim": {
@@ -1981,6 +1987,27 @@
         "checkpoint_hash": { "type": "string" },
         "signatures": { "type": "array", "items": { "$ref": "#/$defs/tree_head_signature" } },
         "witnesses": { "type": "array", "items": { "$ref": "#/$defs/witness" } }
+      }
+    },
+    "audit_head": {
+      "description": "The committed log as a checkpoint taken now would see it. tree_size is the stable prefix that checkpoint would cover; beyond_prefix counts committed rows beyond the watermark observed during this read: they may be waiting for an earlier writer to finish, or may have committed since the watermark was read. Counted, not hashed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tree_size", "beyond_prefix"],
+      "properties": {
+        "tree_size": { "type": "integer", "minimum": 0 },
+        "beyond_prefix": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "checkpoints_read": {
+      "description": "inspect checkpoints: the head, every checkpoint as stored, and its witnesses judged as audit verify judges them (absent when no checkpoint has one). A verified witness says the checkpoint existed by its time, not that the log still agrees with it: nothing here is proved, the tree and the signatures included.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["head", "checkpoints"],
+      "properties": {
+        "head": { "$ref": "#/$defs/audit_head" },
+        "checkpoints": { "type": "array", "items": { "$ref": "#/$defs/checkpoint" } },
+        "witnesses": { "$ref": "#/$defs/witnesses_report" }
       }
     },
     "witness": {

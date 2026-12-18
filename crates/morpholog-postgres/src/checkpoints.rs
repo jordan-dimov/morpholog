@@ -502,7 +502,7 @@ fn make_signature(signer: &CheckpointSigner, head: &signing::TreeHead<'_>) -> Tr
 
 /// Record a checkpoint over the watermark-stable prefix of the audit log.
 ///
-/// The root is computed under `SERIALIZABLE READ ONLY DEFERRABLE` (no SSI
+/// The root is computed under `REPEATABLE READ READ ONLY` (no SSI
 /// footprint). The append takes an advisory lock and re-reads the chain
 /// head, so concurrent runs cannot fork it. If the prefix has not grown,
 /// no new tree is recorded, but a signer's signature is still added to
@@ -524,7 +524,11 @@ pub async fn create_checkpoint(
     // in-flight writer still insert inside the prefix.
     let horizon = crate::audit::audit_resume_watermark(pool).await?;
 
-    let mut read_tx = begin_isolated_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
+    // Every row below the horizon committed before this snapshot, so a
+    // serializable snapshot would see the same rows. A deferrable one would
+    // also wait for every serializable writer on the cluster, in any
+    // database, to finish.
+    let mut read_tx = begin_isolated_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
     let (leaves, last) = collect_leaves(&mut read_tx, horizon).await?;
     let tree_size = leaves.len() as i64;
     if let Some(id) = covering {
@@ -762,6 +766,47 @@ async fn with_horizon_diagnosis(
     } else {
         refusal
     })
+}
+
+/// The committed log as a checkpoint taken now would see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct AuditHead {
+    /// The rows in the stable prefix: what a checkpoint now would cover.
+    pub tree_size: i64,
+    /// Committed rows beyond the watermark this read observed. They may be
+    /// waiting for an earlier writer to finish, or may have committed since
+    /// the watermark was read.
+    pub beyond_prefix: i64,
+}
+
+/// The head and every stored checkpoint. Rows are counted, not hashed, and
+/// nothing is replayed or proved: a stored checkpoint is reported as
+/// stored, whether or not the log still agrees.
+///
+/// The chain is read first, then the watermark, then the head. Each
+/// checkpoint read took its own watermark before it was stored, so the
+/// head covers it unless the stored chain disagrees with the log. A
+/// checkpoint stored after the chain was read is not reported.
+pub async fn read_checkpoints(pool: &PgPool) -> Result<(AuditHead, Vec<Checkpoint>), PgError> {
+    let chain = {
+        let mut conn = pool.acquire().await.map_err(classify)?;
+        load_checkpoint_chain(&mut conn).await?
+    };
+    let horizon = crate::audit::audit_resume_watermark(pool).await?;
+    let counts = sqlx::query!(
+        r#"SELECT count(*) FILTER (WHERE audit_order < $1) AS "prefix!",
+                  count(*) FILTER (WHERE audit_order >= $1) AS "beyond!"
+           FROM morpholog.audit"#,
+        horizon.cast_signed(),
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(classify_checked_query)?;
+    let head = AuditHead {
+        tree_size: counts.prefix,
+        beyond_prefix: counts.beyond,
+    };
+    Ok((head, chain))
 }
 
 /// Load the whole checkpoint chain, ascending by size.

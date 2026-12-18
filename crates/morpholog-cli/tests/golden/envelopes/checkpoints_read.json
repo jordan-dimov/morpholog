@@ -1,0 +1,49 @@
+{
+  "checkpoints": [
+    {
+      "checkpoint_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "prev_checkpoint_hash": null,
+      "root_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tree_size": 2,
+      "witnesses": [
+        {
+          "proof": "MIIBMIIBMIIBMIIB",
+          "scheme": "rfc3161",
+          "submitted_to": "http://timestamp.example/tsr"
+        },
+        {
+          "proof": "MIICMIICMIICMIIC",
+          "scheme": "rfc3161",
+          "submitted_to": "http://other.example/tsr"
+        }
+      ]
+    }
+  ],
+  "head": {
+    "beyond_prefix": 1,
+    "tree_size": 3
+  },
+  "witnesses": {
+    "checkpoints": [
+      {
+        "tree_size": 2,
+        "witnesses": [
+          {
+            "attested_at": "2026-09-16T10:20:05Z",
+            "scheme": "rfc3161",
+            "status": "verified",
+            "submitted_to": "http://timestamp.example/tsr"
+          },
+          {
+            "attested_at": "2026-09-16T10:20:05Z",
+            "detail": "signer `CN=Other TSA` chains to none of the supplied anchors",
+            "scheme": "rfc3161",
+            "status": "untrusted",
+            "submitted_to": "http://other.example/tsr"
+          }
+        ]
+      }
+    ],
+    "earliest_attested_at": "2026-09-16T10:20:05Z"
+  }
+}

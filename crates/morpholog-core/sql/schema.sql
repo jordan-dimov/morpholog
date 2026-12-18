@@ -1068,7 +1068,11 @@ CREATE TABLE outbox (
     next_attempt_at              timestamptz,
     compensation_transition_id   uuid         REFERENCES audit(transition_id),
     locked_by                    text,
-    lock_expires_at              timestamptz
+    lock_expires_at              timestamptz,
+    -- How many times a worker leased the row for delivery (migration 040
+    -- on). Not a count of attempts: a lease does not show the worker
+    -- reached the receiver. Compensation leases are not counted.
+    lease_count                  int          NOT NULL DEFAULT 0
 );
 
 -- Workers poll: oldest pending first. The `next_attempt_at`
@@ -1455,4 +1459,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (36, 'function_bodies'),
     (37, 'repeated_intent_refusals'),
     (38, 'claim_key'),
-    (39, 'date_ordinal_quick_path');
+    (39, 'date_ordinal_quick_path'),
+    (40, 'outbox_lease_count');

@@ -87,6 +87,16 @@ check_codes! {
     StoredPredicateUndeclared => "stored_predicate_undeclared",
 }
 
+/// `inspect checkpoints`: the head, the checkpoints as stored, and their
+/// witnesses judged; `witnesses` is absent when no checkpoint has one.
+#[derive(Serialize)]
+pub struct CheckpointsRead {
+    pub head: morpholog_postgres::AuditHead,
+    pub checkpoints: Vec<morpholog_postgres::Checkpoint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub witnesses: Option<morpholog_postgres::WitnessesReport>,
+}
+
 /// One finding in `check --json`. A finding about a declaration names it
 /// as `subject`. A finding with a source anchor carries the file it points
 /// into, and byte offsets and 1-based line/column within that file.

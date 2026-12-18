@@ -8,8 +8,10 @@
 //!    a composite built the way the command builds it. Any serde change
 //!    shows up here.
 //! 2. **Pin**: each golden validates against its `$defs` entry in
-//!    `result.json` (discriminants, required keys, no extra keys) via a
-//!    small walker. Formats and patterns are left to the reality layer.
+//!    `result.json` (discriminants, required keys, no extra keys, formats)
+//!    via a small walker. Each string under a `pattern` on the accepted
+//!    path is then held to it by PostgreSQL's regular expressions, which
+//!    read these patterns, a lookahead included, as JSON Schema does.
 //!
 //! The generated Python client's `test_envelopes.py` loads the same
 //! goldens, so binary, schema and client answer to one sample set.
@@ -1579,6 +1581,7 @@ fn outbox_row_serializes_as_pinned() {
         compensation_transition_id: None,
         locked_by: Some("worker-1".to_string()),
         lock_expires_at: Some("2026-06-01T12:00:30Z".parse::<jiff::Timestamp>().unwrap()),
+        lease_count: 1,
     };
     assert_golden("outbox_row.json", &to_value(&row));
     // The claim and update wrappers, built as commands/outbox.rs does.
@@ -2903,29 +2906,36 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
     assert_golden("checkpoint_witnessed.json", &to_value(&witnessed));
 
     // What each stored witness proves, on the live report and on the pack
-    // report.
+    // report: one verdict per witness the checkpoint stores.
+    let mut twice_witnessed = witnessed.clone();
+    twice_witnessed.witnesses.push(morpholog_postgres::Witness {
+        scheme: morpholog_postgres::WitnessScheme::Rfc3161,
+        proof: "MIIC".repeat(4),
+        submitted_to: "http://other.example/tsr".into(),
+    });
     let attested = "2026-09-16T10:20:05Z".parse::<jiff::Timestamp>().unwrap();
+    let standings = [
+        (WitnessStanding::Verified, None),
+        (
+            WitnessStanding::Untrusted,
+            Some("signer `CN=Other TSA` chains to none of the supplied anchors".to_owned()),
+        ),
+    ];
     let witnesses_report = WitnessesReport {
         checkpoints: vec![CheckpointWitnesses {
-            tree_size: 2,
-            witnesses: vec![
-                WitnessVerdict {
-                    scheme: WitnessScheme::Rfc3161,
-                    submitted_to: "http://timestamp.example/tsr".into(),
-                    status: WitnessStanding::Verified,
+            tree_size: twice_witnessed.tree_size,
+            witnesses: twice_witnessed
+                .witnesses
+                .iter()
+                .zip(standings)
+                .map(|(stored, (status, detail))| WitnessVerdict {
+                    scheme: stored.scheme,
+                    submitted_to: stored.submitted_to.clone(),
+                    status,
                     attested_at: Some(attested),
-                    detail: None,
-                },
-                WitnessVerdict {
-                    scheme: WitnessScheme::Rfc3161,
-                    submitted_to: "http://other.example/tsr".into(),
-                    status: WitnessStanding::Untrusted,
-                    attested_at: Some(attested),
-                    detail: Some(
-                        "signer `CN=Other TSA` chains to none of the supplied anchors".into(),
-                    ),
-                },
-            ],
+                    detail,
+                })
+                .collect(),
         }],
         earliest_attested_at: Some(attested),
     };
@@ -2945,6 +2955,30 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
             witnesses: Some(witnesses_report.clone()),
             role_rebindings: no_rebindings(),
         },
+    );
+    // `inspect checkpoints`: the head, the chain as stored, the judgement;
+    // and a log with no checkpoint, whose read carries no witness axis.
+    assert_golden(
+        "checkpoints_read.json",
+        &to_value(&morpholog_cli::envelopes::CheckpointsRead {
+            head: morpholog_postgres::AuditHead {
+                tree_size: 3,
+                beyond_prefix: 1,
+            },
+            checkpoints: vec![twice_witnessed],
+            witnesses: Some(witnesses_report.clone()),
+        }),
+    );
+    assert_golden(
+        "checkpoints_read_none.json",
+        &to_value(&morpholog_cli::envelopes::CheckpointsRead {
+            head: morpholog_postgres::AuditHead {
+                tree_size: 0,
+                beyond_prefix: 0,
+            },
+            checkpoints: Vec::new(),
+            witnesses: None,
+        }),
     );
     assert_golden_bytes(
         "pack_verification_report.json",
@@ -3467,15 +3501,33 @@ fn result_schema() -> serde_json::Value {
         .expect("the embedded result schema is valid JSON")
 }
 
-/// Shallow structural validation: discriminants (const/enum), required
-/// keys, keys a `not` forbids together, no extra keys, recursing through
-/// properties, items, $ref and oneOf. Format, pattern and minimum are
-/// left to the byte-exact layer.
+/// One string a pattern must match: where it is, the string, the pattern.
+type PatternCheck = (String, String, String);
+
+/// Structural validation: discriminants (const/enum), required keys,
+/// keys a `not` forbids together, no extra keys, minimum and maximum,
+/// the `uuid`, `date`, `date-time` and `duration` formats, recursing
+/// through properties, items, $ref and oneOf. Patterns are not read
+/// here; [`walk`] collects them for [`assert_patterns_hold`].
 fn validate(
     value: &serde_json::Value,
     schema: &serde_json::Value,
     defs: &serde_json::Value,
     path: &str,
+) -> Result<(), String> {
+    walk(value, schema, defs, path, &mut Vec::new())
+}
+
+/// [`validate`], collecting each string under a `pattern` on the path it
+/// accepts. A `oneOf` branch keeps its strings only if it is the branch
+/// that matched; the union branches are told apart by their constants,
+/// so a pattern never decides which branch matches.
+fn walk(
+    value: &serde_json::Value,
+    schema: &serde_json::Value,
+    defs: &serde_json::Value,
+    path: &str,
+    patterns: &mut Vec<PatternCheck>,
 ) -> Result<(), String> {
     if let Some(reference) = schema.get("$ref").and_then(|r| r.as_str()) {
         let name = reference
@@ -3484,21 +3536,25 @@ fn validate(
         let target = defs
             .get(name)
             .ok_or_else(|| format!("{path}: $ref to unknown def {name}"))?;
-        return validate(value, target, defs, path);
+        return walk(value, target, defs, path, patterns);
     }
     if let Some(branches) = schema.get("oneOf").and_then(|o| o.as_array()) {
         let mut failures = Vec::new();
         let mut matched = Vec::new();
         for (i, branch) in branches.iter().enumerate() {
-            match validate(value, branch, defs, &format!("{path}|{i}")) {
-                Ok(()) => matched.push(i),
+            let mut own = Vec::new();
+            match walk(value, branch, defs, &format!("{path}|{i}"), &mut own) {
+                Ok(()) => matched.push(own),
                 Err(e) => failures.push(e),
             }
         }
         return match matched.len() {
-            1 => Ok(()),
+            1 => {
+                patterns.extend(matched.remove(0));
+                Ok(())
+            }
             0 => Err(format!("{path}: no oneOf branch matched ({failures:?})")),
-            _ => Err(format!("{path}: oneOf branches {matched:?} all matched")),
+            n => Err(format!("{path}: {n} oneOf branches all matched")),
         };
     }
     if let Some(expected) = schema.get("const") {
@@ -3531,6 +3587,26 @@ fn validate(
     });
     if !matches_type {
         return Err(format!("{path}: {value} is not of type {types:?}"));
+    }
+    if let Some(text) = value.as_str() {
+        if let Some(pattern) = schema.get("pattern").and_then(|p| p.as_str()) {
+            patterns.push((path.to_string(), text.to_string(), pattern.to_string()));
+        }
+        let format = schema.get("format").and_then(|f| f.as_str());
+        let well_formed = match format {
+            None => true,
+            Some("uuid") => uuid::Uuid::parse_str(text).is_ok(),
+            Some("date") => text.parse::<jiff::civil::Date>().is_ok(),
+            Some("date-time") => text.parse::<jiff::Timestamp>().is_ok(),
+            Some("duration") => text.parse::<jiff::SignedDuration>().is_ok(),
+            Some(other) => return Err(format!("{path}: the walker reads no format `{other}`")),
+        };
+        if !well_formed {
+            return Err(format!(
+                "{path}: {text:?} is not a {}",
+                format.unwrap_or("")
+            ));
+        }
     }
     let as_int = |v: &serde_json::Value| {
         v.as_i64()
@@ -3601,13 +3677,13 @@ fn validate(
         for (key, item) in object {
             let property_schema = properties.and_then(|p| p.get(key));
             match property_schema {
-                Some(s) => validate(item, s, defs, &format!("{path}.{key}"))?,
+                Some(s) => walk(item, s, defs, &format!("{path}.{key}"), patterns)?,
                 None => match schema.get("additionalProperties") {
                     Some(serde_json::Value::Bool(false)) => {
                         return Err(format!("{path}: unexpected key `{key}`"));
                     }
                     Some(extra) if extra.is_object() => {
-                        validate(item, extra, defs, &format!("{path}.{key}"))?;
+                        walk(item, extra, defs, &format!("{path}.{key}"), patterns)?;
                     }
                     _ => {}
                 },
@@ -3618,10 +3694,42 @@ fn validate(
         && let Some(items) = schema.get("items")
     {
         for (i, item) in value.as_array().unwrap().iter().enumerate() {
-            validate(item, items, defs, &format!("{path}[{i}]"))?;
+            walk(item, items, defs, &format!("{path}[{i}]"), patterns)?;
         }
     }
     Ok(())
+}
+
+/// Every collected string matches its pattern, asked of PostgreSQL in one
+/// statement. Its regular expressions read the schema's patterns (anchors,
+/// classes, counted repeats, the duration's lookahead) as JSON Schema
+/// reads them.
+async fn assert_patterns_hold(checks: &[PatternCheck]) {
+    assert!(!checks.is_empty(), "anti-vacuity: no pattern was reached");
+    let pool = sqlx::PgPool::connect(&std::env::var("DATABASE_URL").expect("DATABASE_URL"))
+        .await
+        .unwrap();
+    let (texts, patterns): (Vec<&str>, Vec<&str>) = checks
+        .iter()
+        .map(|(_, text, pattern)| (text.as_str(), pattern.as_str()))
+        .unzip();
+    let failed: Vec<i64> = sqlx::query_scalar(
+        "SELECT i - 1 FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS t(s, p, i)
+         WHERE s !~ p ORDER BY i",
+    )
+    .bind(&texts)
+    .bind(&patterns)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let failed: Vec<&PatternCheck> = failed
+        .iter()
+        .map(|&i| &checks[usize::try_from(i).unwrap()])
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "strings their pattern refuses: {failed:?}"
+    );
 }
 
 /// Every arm of the trace union appears in some traced golden. The arms
@@ -3865,8 +3973,8 @@ fn no_golden_carries_an_empty_witness() {
     );
 }
 
-#[test]
-fn every_golden_validates_against_its_defs_entry() {
+#[tokio::test]
+async fn every_golden_validates_against_its_defs_entry() {
     let schema = result_schema();
     let defs = schema.get("$defs").expect("result.json has $defs");
     let cases = [
@@ -4008,6 +4116,8 @@ fn every_golden_validates_against_its_defs_entry() {
         ("preflight_error_not_initialised.json", "preflight_error"),
         ("checkpoint_created_witnessed.json", "checkpoint_outcome"),
         ("checkpoint_witnessed.json", "checkpoint"),
+        ("checkpoints_read.json", "checkpoints_read"),
+        ("checkpoints_read_none.json", "checkpoints_read"),
         ("verify_report_witnessed.json", "verify_report"),
         ("pack_verification_report.json", "pack_verification_report"),
         ("evaluation_receipt.json", "evaluation_receipt"),
@@ -4142,6 +4252,7 @@ fn every_golden_validates_against_its_defs_entry() {
         ),
         ("window_verification_malformed.json", "window_verification"),
     ];
+    let mut patterns = Vec::new();
     for (file, def) in cases {
         let golden: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(golden_dir().join(file))
@@ -4151,16 +4262,17 @@ fn every_golden_validates_against_its_defs_entry() {
         let entry = defs
             .get(def)
             .unwrap_or_else(|| panic!("result.json lacks $defs entry `{def}`"));
-        validate(&golden, entry, defs, file)
+        walk(&golden, entry, defs, file, &mut patterns)
             .unwrap_or_else(|e| panic!("{file} does not match $defs/{def}: {e}"));
     }
+    assert_patterns_hold(&patterns).await;
 }
 
 // The session answers with the pinned shapes: every response in its
 // transcript validates against the entry its request names, so a read the
 // session adds cannot drift from the schema unseen.
-#[test]
-fn every_session_transcript_answer_validates_against_its_defs_entry() {
+#[tokio::test]
+async fn every_session_transcript_answer_validates_against_its_defs_entry() {
     let schema = result_schema();
     let defs = schema.get("$defs").expect("result.json has $defs");
     let path =
@@ -4194,13 +4306,15 @@ fn every_session_transcript_answer_validates_against_its_defs_entry() {
         };
         answers.push((def, response));
     }
+    let mut patterns = Vec::new();
     for (def, answer) in answers {
         let entry = defs
             .get(def)
             .unwrap_or_else(|| panic!("result.json lacks $defs entry `{def}`"));
-        validate(answer, entry, defs, def)
+        walk(answer, entry, defs, def, &mut patterns)
             .unwrap_or_else(|e| panic!("{answer} does not match $defs/{def}: {e}"));
     }
+    assert_patterns_hold(&patterns).await;
 }
 
 // Every $ref in the schema resolves to a $defs entry.

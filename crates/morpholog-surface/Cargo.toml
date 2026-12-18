@@ -14,3 +14,7 @@ morpholog-core = { path = "../morpholog-core" }
 chumsky = { workspace = true }
 ariadne = { workspace = true }
 jiff = { workspace = true }
+
+[dev-dependencies]
+# Arbitrary and cut source, checked for every answer the parser gives.
+proptest = "1"

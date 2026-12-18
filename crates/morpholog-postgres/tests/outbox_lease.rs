@@ -14,8 +14,8 @@ use jiff::{SignedDuration, Timestamp};
 use jiff_sqlx::ToSqlx;
 use morpholog_examples::double_entry_ledger;
 use morpholog_postgres::{
-    OutboxUpdate, PgError, PgPool, PgProposalOutcome, claim_pending_outbox_row,
-    release_outbox_claim,
+    OutboxStatus, OutboxUpdate, PgError, PgPool, PgProposalOutcome, begin_compensation,
+    claim_pending_outbox_row, mark_outbox_delivered, mark_outbox_failed, release_outbox_claim,
 };
 use uuid::Uuid;
 
@@ -92,6 +92,27 @@ async fn force_expired_lease(pool: &PgPool, intent_id: Uuid, worker_id: &str) {
 
 async fn row_status_and_lease(pool: &PgPool, intent_id: Uuid) -> (String, Option<String>) {
     sqlx::query_as("SELECT status, locked_by FROM morpholog.outbox WHERE intent_id=$1")
+        .bind(intent_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Run a held lease out, as if its worker died before recording an outcome.
+async fn expire_lease(pool: &PgPool, intent_id: Uuid) {
+    sqlx::query(
+        "UPDATE morpholog.outbox SET lock_expires_at=now() - interval '1 second'
+         WHERE intent_id=$1",
+    )
+    .bind(intent_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The row's `(lease_count, attempt_count)`.
+async fn leases_and_attempts(pool: &PgPool, intent_id: Uuid) -> (i32, i32) {
+    sqlx::query_as("SELECT lease_count, attempt_count FROM morpholog.outbox WHERE intent_id=$1")
         .bind(intent_id)
         .fetch_one(pool)
         .await
@@ -359,4 +380,118 @@ async fn claim_before_excludes_rows_scheduled_after_the_boundary() {
         .unwrap()
         .expect("row scheduled at-or-before pass_start must be claimable");
     assert_eq!(claimed.intent_id, intent_id);
+}
+
+/// The window #736 found: a worker leases a row, its effect may reach the
+/// receiver, and it dies before recording an outcome. Another worker then
+/// delivers it. The row shows two leases for its one recorded attempt.
+#[tokio::test]
+async fn a_lease_that_ran_out_and_its_redelivery_count_two_leases_and_one_attempt() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let intent_id = enqueue_pending(&pool, "entry_001").await;
+    assert_eq!(leases_and_attempts(&pool, intent_id).await, (0, 0));
+
+    let first = claim_pending_outbox_row(&pool, "worker_a", INTENT_TYPE, LEASE, Timestamp::now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((first.lease_count, first.attempt_count), (1, 0));
+    assert_eq!(first.status, OutboxStatus::InProgress, "a lease still held");
+
+    expire_lease(&pool, intent_id).await;
+    let second = claim_pending_outbox_row(&pool, "worker_b", INTENT_TYPE, LEASE, Timestamp::now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.lease_count, 2);
+    assert_eq!(
+        mark_outbox_delivered(&pool, intent_id, "worker_b")
+            .await
+            .unwrap(),
+        OutboxUpdate::Applied
+    );
+    assert_eq!(leases_and_attempts(&pool, intent_id).await, (2, 1));
+}
+
+/// A lease given back at shutdown was still taken: it counts, and the
+/// claim after it counts again. Releasing records no attempt.
+#[tokio::test]
+async fn a_released_lease_counts_and_so_does_the_claim_after_it() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let intent_id = enqueue_pending(&pool, "entry_001").await;
+    claim_pending_outbox_row(&pool, "worker_a", INTENT_TYPE, LEASE, Timestamp::now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        release_outbox_claim(&pool, intent_id, "worker_a")
+            .await
+            .unwrap(),
+        OutboxUpdate::Applied
+    );
+    assert_eq!(leases_and_attempts(&pool, intent_id).await, (1, 0));
+
+    let again = claim_pending_outbox_row(&pool, "worker_b", INTENT_TYPE, LEASE, Timestamp::now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((again.lease_count, again.attempt_count), (2, 0));
+}
+
+/// Compensation is a later stage with its own lease; the count is of
+/// delivery leases only.
+#[tokio::test]
+async fn a_compensation_lease_is_not_counted() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let intent_id = enqueue_pending(&pool, "entry_001").await;
+    claim_pending_outbox_row(&pool, "worker_a", INTENT_TYPE, LEASE, Timestamp::now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mark_outbox_failed(&pool, intent_id, "worker_a", "refused")
+            .await
+            .unwrap(),
+        OutboxUpdate::Applied
+    );
+    let compensating = begin_compensation(&pool, intent_id, "compensator", LEASE)
+        .await
+        .unwrap()
+        .expect("a failed row can be compensated");
+    assert_eq!(compensating.status, OutboxStatus::CompensationInProgress);
+    assert_eq!(compensating.lease_count, 1);
+    assert_eq!(leases_and_attempts(&pool, intent_id).await, (1, 1));
+}
+
+/// Workers racing for one row: only the claim that takes it counts.
+#[tokio::test]
+async fn of_workers_racing_for_one_row_only_the_winner_counts() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let intent_id = enqueue_pending(&pool, "entry_001").await;
+    let racers: Vec<_> = (0..8)
+        .map(|i| {
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                claim_pending_outbox_row(
+                    &pool,
+                    &format!("worker_{i}"),
+                    INTENT_TYPE,
+                    LEASE,
+                    Timestamp::now(),
+                )
+                .await
+                .unwrap()
+            })
+        })
+        .collect();
+    let mut won = 0;
+    for racer in racers {
+        won += usize::from(racer.await.unwrap().is_some());
+    }
+    assert_eq!(won, 1);
+    assert_eq!(leases_and_attempts(&pool, intent_id).await, (1, 0));
 }

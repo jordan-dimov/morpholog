@@ -13,6 +13,9 @@ use morpholog_postgres::{
     CheckpointOutcome, CheckpointSigner, PgError, PgPool, create_checkpoint, generate_signing_key,
     load_checkpoint, render_public_key,
 };
+use sqlx::postgres::PgPoolOptions;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use uuid::Uuid;
 
 mod common;
@@ -159,4 +162,117 @@ async fn a_head_that_does_not_cover_the_transition_is_refused_with_nothing_new_t
             .unwrap(),
     );
     assert_eq!(tree_size, head + 2);
+}
+
+// Attacker capability: none. A serializable writer that touches no audit
+// row, here holding a lock on nothing the checkpoint reads, stays open
+// across the run. The checkpoint must not wait for it: under a
+// deferrable snapshot it waited for every serializable writer on the
+// cluster, in any database, and a busy cluster could hold it back
+// indefinitely.
+#[tokio::test]
+async fn an_unrelated_serializable_writer_does_not_hold_the_checkpoint_back() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let id = commit_row(&pool).await;
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TEMP TABLE unrelated (x int); INSERT INTO unrelated VALUES (1)")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let run = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        create_checkpoint(&pool, None, Some(id)),
+    )
+    .await
+    .expect("the checkpoint waited for a writer it does not read");
+    assert_eq!(created(run.unwrap()), 1);
+    writer.rollback().await.unwrap();
+}
+
+/// The head is counted, not built: the stable prefix a checkpoint taken
+/// now would cover, and the committed rows past it that an older writer
+/// still holds back. Reading it records nothing.
+#[tokio::test]
+async fn the_head_counts_the_prefix_and_the_rows_past_it_and_records_nothing() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    commit_row(&pool).await;
+    let mut older = pool.begin().await.unwrap();
+    common::insert_in_flight_audit_row(&mut older, Uuid::now_v7()).await;
+    commit_row(&pool).await;
+
+    let (head, chain) = morpholog_postgres::read_checkpoints(&pool).await.unwrap();
+    assert_eq!(
+        head,
+        morpholog_postgres::AuditHead {
+            tree_size: 1,
+            beyond_prefix: 1
+        }
+    );
+    assert!(chain.is_empty());
+    assert_eq!(
+        checkpoints_recorded(&pool).await,
+        0,
+        "a read records nothing"
+    );
+
+    older.commit().await.unwrap();
+    let (head, _) = morpholog_postgres::read_checkpoints(&pool).await.unwrap();
+    assert_eq!((head.tree_size, head.beyond_prefix), (3, 0));
+    let covered = created(create_checkpoint(&pool, None, None).await.unwrap());
+    assert_eq!(
+        covered, head.tree_size,
+        "the head is what the checkpoint covers"
+    );
+    let (_, chain) = morpholog_postgres::read_checkpoints(&pool).await.unwrap();
+    assert_eq!(
+        chain.iter().map(|c| c.tree_size).collect::<Vec<_>>(),
+        vec![3]
+    );
+}
+
+/// Another writer and another checkpointer run between every step of a
+/// read: the reader's pool pauses at each acquire while one more row is
+/// committed and checkpointed. However the steps interleave, no
+/// checkpoint read is past the head read with it.
+#[tokio::test]
+async fn a_checkpoint_made_during_a_read_is_never_past_its_head() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    commit_row(&pool).await;
+    created(create_checkpoint(&pool, None, None).await.unwrap());
+
+    let pauses = Arc::new(AtomicUsize::new(0));
+    let (other, seen) = (pool.clone(), Arc::clone(&pauses));
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let reader = PgPoolOptions::new()
+        .max_connections(1)
+        .before_acquire(move |_, _| {
+            let (other, seen) = (other.clone(), Arc::clone(&seen));
+            Box::pin(async move {
+                commit_row(&other).await;
+                created(create_checkpoint(&other, None, None).await.unwrap());
+                seen.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            })
+        })
+        .connect(&morpholog_postgres::with_connection_defaults(&url))
+        .await
+        .unwrap();
+
+    let (head, chain) = morpholog_postgres::read_checkpoints(&reader).await.unwrap();
+    assert!(
+        pauses.load(Ordering::SeqCst) >= 2,
+        "the read must be interrupted between its steps"
+    );
+    let latest = chain.last().unwrap().tree_size;
+    assert!(
+        latest <= head.tree_size,
+        "a checkpoint of {latest} rows is past the head {head:?}"
+    );
 }
