@@ -34,6 +34,9 @@ esac
 # cache with no database. Freshness against the live schema is checked
 # separately below when DATABASE_URL is set.
 
+# As CI sets it: the binary's stderr is part of what the tests read.
+export RUST_BACKTRACE=short
+
 step() {
     printf '\n=== %s ===\n' "$1"
 }
