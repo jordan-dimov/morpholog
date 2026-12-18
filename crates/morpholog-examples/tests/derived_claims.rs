@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use common::{Example, claim_instance, dec, subj};
 use morpholog_core::{EvalValue, State};
 use morpholog_examples::double_entry_ledger;
-use morpholog_test_support::enumerate_derived;
+use morpholog_test_support::{date, enumerate_derived};
 
 fn ex() -> &'static Example {
     static EX: OnceLock<Example> = OnceLock::new();
@@ -21,8 +21,7 @@ fn ex() -> &'static Example {
 fn post(
     state: State,
     entry_id: &str,
-    date: &str,
-    period: &str,
+    day: &str,
     debit_account: &str,
     credit_account: &str,
     amount: i64,
@@ -31,8 +30,7 @@ fn post(
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj(entry_id),
-            subj(date),
-            subj(period),
+            date(day),
             subj(debit_account),
             subj(credit_account),
             dec(amount),
@@ -51,14 +49,20 @@ fn small_ledger_state() -> State {
     let s = post(
         State::default(),
         "e1",
-        "d1",
-        "p1",
+        "2026-04-01",
         "account_cash",
         "account_revenue",
         100,
     );
-    let s = post(s, "e2", "d2", "p1", "account_cash", "account_revenue", 50);
-    post(s, "e3", "d3", "p1", "account_expenses", "account_cash", 30)
+    let s = post(s, "e2", "2026-04-02", "account_cash", "account_revenue", 50);
+    post(
+        s,
+        "e3",
+        "2026-04-03",
+        "account_expenses",
+        "account_cash",
+        30,
+    )
 }
 
 #[test]
@@ -152,22 +156,23 @@ fn enumerate_derived_on_empty_state_is_empty() {
     );
 }
 
-/// The trial balance reads only `JournalLine`, so the database adapter can
-/// skip loading the ledger's other predicates.
+/// The trial balance reads the lines and the supersession links, so the
+/// database adapter can skip loading the ledger's other predicates.
 #[test]
 fn predicates_referenced_by_trial_balance_derived_excludes_unused_predicates() {
     use morpholog_core::{PredicateName, predicates_referenced_by_derived};
     use std::collections::BTreeSet;
 
     let derived = double_entry_ledger::trial_balance_row();
-    let footprint = predicates_referenced_by_derived(&derived, &[]);
-    let expected: BTreeSet<PredicateName> = ["JournalLine"]
+    let footprint =
+        predicates_referenced_by_derived(&derived, &double_entry_ledger::program().definitions);
+    let expected: BTreeSet<PredicateName> = ["JournalLine", "Supersedes"]
         .iter()
         .map(|s| PredicateName::from(*s))
         .collect();
     assert_eq!(
         footprint, expected,
-        "trial_balance_row reads only JournalLine; the derived's own \
+        "trial_balance_row reads JournalLine and Supersedes; the derived's own \
          predicate (TrialBalanceRow) must not appear in the footprint, \
          and unrelated ledger predicates (JournalEntry, PeriodClosed, \
          etc.) must not appear either"

@@ -24,8 +24,7 @@ async fn try_entry(pool: &PgPool, id: &str) -> Result<PgProposalOutcome, PgError
         &t,
         vec![
             morpholog_test_support::subj(id),
-            morpholog_test_support::subj("d_2026_05_17"),
-            morpholog_test_support::subj("p1"),
+            morpholog_test_support::date("2026-05-17"),
             morpholog_test_support::subj(&format!("cash_{id}")),
             morpholog_test_support::subj(&format!("rev_{id}")),
             morpholog_test_support::dec(100),

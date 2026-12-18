@@ -1058,7 +1058,7 @@ async fn measure_write(
         fixture.push(reset_took + t.elapsed());
         analyze_claims(pool).await?;
 
-        let transition = ledger_posting(&format!("entry_bench_target_{r}"), "p_bench");
+        let transition = ledger_posting(&format!("entry_bench_target_{r}"), "2026-05-17");
         let t = Instant::now();
         let timed = propose_against_pg_timed(pool, &pg, &Proposal::gateway(&transition))
             .await
@@ -1126,7 +1126,7 @@ async fn measure_write_stream(
         let mut stream = Vec::with_capacity(acts);
         let mut phases = Vec::with_capacity(acts);
         for a in 0..acts {
-            let transition = ledger_posting(&format!("entry_bench_stream_{r}_{a}"), "p_bench");
+            let transition = ledger_posting(&format!("entry_bench_stream_{r}_{a}"), "2026-05-17");
             let t = Instant::now();
             let timed = propose_against_pg_timed(pool, &pg, &Proposal::gateway(&transition))
                 .await
@@ -1180,7 +1180,7 @@ fn in_memory_book(n: usize) -> Vec<ClaimInstance> {
         let entry = subj(&format!("bench_entry_{i}"));
         claims.push(ClaimInstance {
             predicate: "JournalEntry".into(),
-            args: vec![entry.clone(), subj("d_2026_05_17"), subj("p_bench")],
+            args: vec![entry.clone(), date("2026-05-17"), date("2026-05-01")],
         });
         claims.push(ClaimInstance {
             predicate: "JournalLine".into(),
@@ -1211,13 +1211,12 @@ fn in_memory_book(n: usize) -> Vec<ClaimInstance> {
 static POST_SIMPLE_ENTRY: LazyLock<TransformationName> =
     LazyLock::new(|| double_entry_ledger::post_simple_entry().name);
 
-fn ledger_posting(entry: &str, period: &str) -> Transition {
+fn ledger_posting(entry: &str, day: &str) -> Transition {
     Transition {
         transformation_name: POST_SIMPLE_ENTRY.clone(),
         args: vec![
             subj(entry),
-            subj("d_2026_05_17"),
-            subj(period),
+            date(day),
             subj("account_cash"),
             subj("account_revenue"),
             dec(42),
@@ -1292,7 +1291,7 @@ fn measure_kernel(
         let pre = State::from_claims(input);
         build.push(t.elapsed());
 
-        let target = ledger_posting("bench_target", "p_bench");
+        let target = ledger_posting("bench_target", "2026-05-17");
         let t = Instant::now();
         must_commit(propose_in(&ledger, &target, &pre)?, "the target proposal")?;
         one.push(t.elapsed());
@@ -1305,7 +1304,7 @@ fn measure_kernel(
         no_invariants.push(t.elapsed());
 
         let batch: Vec<Transition> = (0..acts)
-            .map(|i| ledger_posting(&format!("bench_act_{i}"), "p_bench"))
+            .map(|i| ledger_posting(&format!("bench_act_{i}"), "2026-05-17"))
             .collect();
         let t = Instant::now();
         let mut state = pre;
@@ -2529,7 +2528,7 @@ async fn measure_read(
 
     let ledger = double_entry_ledger::program();
     let derived = double_entry_ledger::trial_balance_row();
-    let footprint: Vec<String> = predicates_referenced_by_derived(&derived, &[])
+    let footprint: Vec<String> = predicates_referenced_by_derived(&derived, &ledger.definitions)
         .into_iter()
         .map(|p| p.to_string())
         .collect();
@@ -3116,10 +3115,12 @@ async fn contend_worker(
         }
     } else {
         let pg = implementation.program(double_entry_ledger::program())?;
-        let period = format!("p_contend_{}", worker_id % periods);
+        // A day in month `worker_id % periods` from January 2026, so a
+        // worker's entries fall in its own period.
+        let month = worker_id % periods;
+        let day = format!("{}-{:02}-15", 2026 + month / 12, month % 12 + 1);
         for op in 0..ops {
-            let transition =
-                ledger_posting(&format!("entry_r{round}_w{worker_id}_op{op}"), &period);
+            let transition = ledger_posting(&format!("entry_r{round}_w{worker_id}_op{op}"), &day);
             let label = format!("ledger worker {worker_id} op {op}");
             one_op(&pool, &pg, &transition, max_retries, &label, &mut tally).await?;
         }
@@ -3251,7 +3252,7 @@ async fn measure_import(
         let mut per_commit = Vec::with_capacity(n);
         let journey = Instant::now();
         for i in 0..n {
-            let transition = ledger_posting(&format!("entry_import_r{r}_{i}"), "p_import");
+            let transition = ledger_posting(&format!("entry_import_r{r}_{i}"), "2026-05-17");
             let t = Instant::now();
             let outcome = propose_against_pg(pool, &pg, &Proposal::gateway(&transition))
                 .await
@@ -3568,8 +3569,8 @@ async fn fabricate_audit_rows(pool: &PgPool, n: usize, retract_stride: i64) -> R
                         'predicate', 'JournalEntry',
                         'args', jsonb_build_array(
                             jsonb_build_object('type','subject','value','bench_entry_' || target),
-                            jsonb_build_object('type','subject','value','d_2026'),
-                            jsonb_build_object('type','subject','value','p_bench')
+                            jsonb_build_object('type','date','value','2026-05-17'),
+                            jsonb_build_object('type','date','value','2026-05-01')
                         )
                     ),
                     jsonb_build_object(
@@ -3613,7 +3614,8 @@ async fn fabricate_audit_rows(pool: &PgPool, n: usize, retract_stride: i64) -> R
 }
 
 /// Fabricate `n` audit transitions revising `k` records: transition `i`
-/// admits version `i` of record `(i - 1) mod k` (an entry dated `d_i`
+/// admits version `i` of record `(i - 1) mod k` (an entry dated `i` days
+/// after 1 January 2026
 /// with balanced lines of amount `i`) and, once every record exists,
 /// retracts that record's previous version, admitted at `i - k`.
 async fn fabricate_revision_log(pool: &PgPool, n: usize, k: usize) -> Result<()> {
@@ -3628,8 +3630,10 @@ async fn fabricate_revision_log(pool: &PgPool, n: usize, k: usize) -> Result<()>
             "jsonb_build_array(
                 jsonb_build_object('predicate', 'JournalEntry', 'args', jsonb_build_array(
                     jsonb_build_object('type','subject','value','bench_entry_' || {rec}),
-                    jsonb_build_object('type','subject','value','d_' || {ver}),
-                    jsonb_build_object('type','subject','value','p_bench'))),
+                    jsonb_build_object('type','date','value',
+                        to_char(DATE '2026-01-01' + {ver}::int, 'YYYY-MM-DD')),
+                    jsonb_build_object('type','date','value',
+                        to_char(date_trunc('month', DATE '2026-01-01' + {ver}::int), 'YYYY-MM-DD')))),
                 jsonb_build_object('predicate', 'JournalLine', 'args', jsonb_build_array(
                     jsonb_build_object('type','subject','value','bench_entry_' || {rec}),
                     jsonb_build_object('type','decimal','value','1'),
@@ -3695,8 +3699,8 @@ async fn reset_db(pool: &PgPool) -> Result<()> {
 ///
 /// Entry `i` debits `account_{i mod k}` and credits
 /// `account_{(i + 1) mod k}` by the same amount, so every entry
-/// balances. The period `p_bench` is never closed, so a later `write`
-/// proposal passes its gate.
+/// balances. May 2026 is never closed, so a later `write` proposal
+/// passes its gate.
 ///
 /// `asserted_in` is `Uuid::nil()`, which has no audit row; the schema
 /// does not require one.
@@ -3716,8 +3720,8 @@ async fn insert_n_entries(pool: &PgPool, n: usize, k: usize) -> Result<()> {
          SELECT 'JournalEntry',
                 jsonb_build_array(
                     jsonb_build_object('type','subject','value','entry_bench_' || i),
-                    jsonb_build_object('type','subject','value','d_2026_05_17'),
-                    jsonb_build_object('type','subject','value','p_bench')
+                    jsonb_build_object('type','date','value','2026-05-17'),
+                    jsonb_build_object('type','date','value','2026-05-01')
                 ),
                 $1
          FROM generate_series(1, $2) AS i",
@@ -3804,6 +3808,13 @@ async fn insert_noise_claims(pool: &PgPool, count: usize) -> Result<()> {
 
 fn subj(s: &str) -> EvalValue {
     EvalValue::Subject(s.into())
+}
+
+fn date(s: &str) -> EvalValue {
+    EvalValue::Date(
+        s.parse()
+            .unwrap_or_else(|e| panic!("{s} is not an ISO date: {e}")),
+    )
 }
 
 fn dec(n: i64) -> EvalValue {
@@ -4390,8 +4401,7 @@ fn posting(i: usize, tag: &str) -> Transition {
         transformation_name: double_entry_ledger::post_simple_entry().name,
         args: vec![
             subj(&format!("entry_{tag}_{i}")),
-            subj("d_2026_05_17"),
-            subj("p_bench"),
+            date("2026-05-17"),
             subj(&format!("account_{}", i % 2)),
             subj(&format!("account_{}", (i + 1) % 2)),
             dec(42),

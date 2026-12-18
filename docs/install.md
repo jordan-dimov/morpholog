@@ -104,7 +104,7 @@ morpholog init                                                 # provisions the 
 
 morpholog propose examples/03_double_entry_ledger/ledger.morph post_simple_entry \
   --actor you \
-  --args-named '{"entry_id":"entry_001","posting_date":"2026-04-15","period":"q1_2026",
+  --args-named '{"entry_id":"entry_001","posting_date":"2026-04-15",
                  "debit_account":"account_cash","credit_account":"account_revenue","amount":"100"}'
 morpholog inspect derived examples/03_double_entry_ledger/ledger.morph TrialBalanceRow
 ```

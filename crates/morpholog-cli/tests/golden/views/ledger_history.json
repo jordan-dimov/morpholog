@@ -1,7 +1,7 @@
 {
   "format": 5,
   "programme": "double_entry_ledger",
-  "model_hash": "sha256:020f60c452e642e1f8ada44dcfa11c19d40891bb0e7400541e444dae7bf33ec6",
+  "model_hash": "sha256:0a6a848a86e454da3c9941c6e54faeb21b9eb45d07a521362c393666a9aeb2be",
   "schema": "morpholog_views",
   "catalog": "_morpholog_catalog",
   "seal_table": "_morpholog_view_defs",
@@ -36,15 +36,15 @@
         {
           "name": "posting_date",
           "role": "field",
-          "kind": "Subject",
-          "sql_type": "text",
+          "kind": "Date",
+          "sql_type": "date",
           "position": 1
         },
         {
           "name": "period",
           "role": "field",
-          "kind": "Subject",
-          "sql_type": "text",
+          "kind": "Date",
+          "sql_type": "date",
           "position": 2
         },
         {
@@ -153,8 +153,8 @@
         {
           "name": "period",
           "role": "field",
-          "kind": "Subject",
-          "sql_type": "text",
+          "kind": "Date",
+          "sql_type": "date",
           "position": 0
         },
         {
@@ -347,15 +347,15 @@
         {
           "name": "posting_date",
           "role": "field",
-          "kind": "Subject",
-          "sql_type": "text",
+          "kind": "Date",
+          "sql_type": "date",
           "position": 1
         },
         {
           "name": "period",
           "role": "field",
-          "kind": "Subject",
-          "sql_type": "text",
+          "kind": "Date",
+          "sql_type": "date",
           "position": 2
         }
       ],
@@ -550,8 +550,8 @@
         {
           "name": "period",
           "role": "field",
-          "kind": "Subject",
-          "sql_type": "text",
+          "kind": "Date",
+          "sql_type": "date",
           "position": 0
         }
       ],

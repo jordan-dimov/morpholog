@@ -15,7 +15,7 @@ use common::{claim_instance, dec, subj};
 use morpholog_core::{GateKind, Rejection, State, Subject, Transition, Verdict};
 use morpholog_examples::approval_controls;
 use morpholog_surface::parse_program;
-use morpholog_test_support::explain;
+use morpholog_test_support::{date, explain};
 
 /// A registered document with no amount: the approval's question is then
 /// authority alone.
@@ -361,8 +361,7 @@ fn an_explained_invariant_carries_the_refusals_witness_and_comparison() {
         "post_split_entry",
         vec![
             subj("entry_002"),
-            subj("2026-04-16"),
-            subj("q1_2026"),
+            date("2026-04-16"),
             subj("account_cash"),
             dec(100),
             subj("account_revenue"),

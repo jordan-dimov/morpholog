@@ -13,7 +13,7 @@ use morpholog_postgres::ProcessOutcome;
 async fn stdout_deliverer_marks_row_delivered_via_drain() {
     let pool = test_pool().await;
     reset_db(&pool).await;
-    let _ = commit_simple_entry(&pool, "entry_001", "p_stdout").await;
+    let _ = commit_simple_entry(&pool, "entry_001").await;
 
     let outcomes = process_available_outbox_rows(
         &pool,

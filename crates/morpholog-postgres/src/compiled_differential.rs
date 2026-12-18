@@ -46,7 +46,7 @@ use crate::txn::begin_authorised_proposal_tx;
 use crate::{PgPool, PgProposalOutcome, propose_against_pg};
 
 use morpholog_test_support::differential::{boundary_argument_cases, is_permitted_range_error};
-use morpholog_test_support::{dec, subj, test_actor};
+use morpholog_test_support::{date, dec, subj, test_actor};
 
 /// One accepted step from empty, then every transformation again: deep
 /// enough that invariants first get evaluated. Rollback-only probes keep
@@ -1486,8 +1486,7 @@ async fn dirty_history_blocks_only_the_writes_that_touch_it() {
 
     let balanced: Vec<EvalValue> = vec![
         subj("e_new"),
-        subj("d1"),
-        subj("p1"),
+        date("2026-05-17"),
         subj("cash"),
         subj("rev"),
         dec(100),
@@ -1530,8 +1529,7 @@ async fn dirty_history_blocks_only_the_writes_that_touch_it() {
     // runs the other way.
     let unbalanced: Vec<EvalValue> = vec![
         subj("e_worse"),
-        subj("d1"),
-        subj("p1"),
+        date("2026-05-17"),
         subj("cash"),
         dec(100),
         subj("pay"),

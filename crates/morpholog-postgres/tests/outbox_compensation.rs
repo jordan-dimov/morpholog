@@ -20,7 +20,7 @@ use morpholog_postgres::{
 use uuid::Uuid;
 
 mod common;
-use common::{dec, subj};
+use common::{date, dec, subj};
 use common::{reset_db, test_pool};
 
 // ============================================================
@@ -36,8 +36,7 @@ async fn enqueue_pending(pool: &PgPool, entry_id: &str) -> Uuid {
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj(entry_id),
-            subj("d_2026_05_17"),
-            subj("p_compensation"),
+            date("2026-05-17"),
             subj(&format!("cash_{entry_id}")),
             subj(&format!("revenue_{entry_id}")),
             dec(100),
@@ -91,8 +90,7 @@ async fn commit_compensation_transformation(pool: &PgPool, suffix: &str) -> Uuid
         &double_entry_ledger::post_simple_entry(),
         vec![
             subj(&format!("compensation_{suffix}")),
-            subj("d_2026_05_17"),
-            subj("p_compensation"),
+            date("2026-05-17"),
             // Debit and credit swapped vs the original so the reversal
             // also passes balanced_posted_entry.
             subj(&format!("revenue_{suffix}_target")),

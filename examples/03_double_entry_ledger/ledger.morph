@@ -18,7 +18,13 @@
 -- mistake in a closed period is fixed by *restating*: you post a fresh,
 -- corrected entry and record that it supersedes the old one. The
 -- original is left exactly as it was filed, because "what did we report
--- at the time?" must always have an honest answer.
+-- at the time?" must always have an honest answer. From then on the
+-- books count the correction in place of the original, never both.
+--
+-- Here a period is a calendar month. Which month an entry belongs to is
+-- not the poster's to say: an ordinary entry belongs to the month of its
+-- date, and a correction to the month of the entry it corrects, whenever
+-- it is made.
 --
 -- Here is how Morpholog thinks about all this. It does not store
 -- "facts" - it stores *claims* that it has agreed to admit because they
@@ -47,7 +53,7 @@ program double_entry_ledger
 -- which entry supersedes which, and the trial balance we read back out.
 -- An entry id names one entry: `unique by` refuses a second entry under
 -- the same id, whichever action admits it.
-predicate JournalEntry(entry_id: Subject, posting_date: Subject, period: Subject)
+predicate JournalEntry(entry_id: Subject, posting_date: Date, period: Date)
     unique by (entry_id)
 -- A line is numbered within its entry, as a paper journal numbers them.
 -- The record is a set of claims, so two lines with the same entry,
@@ -55,7 +61,7 @@ predicate JournalEntry(entry_id: Subject, posting_date: Subject, period: Subject
 -- crediting revenue 50 twice would keep one 50. Each posting action
 -- numbers the lines it writes 1, 2, 3, so no two can be the same claim.
 predicate JournalLine(entry_id: Subject, line_no: Decimal, account: Subject, debit_amount: Decimal, credit_amount: Decimal)
-predicate PeriodClosed(period: Subject)
+predicate PeriodClosed(period: Date)
 -- Restatement lineage: append only, and a clean chain - an entry is
 -- superseded by at most one successor, declared on the predicate.
 predicate Supersedes(new_entry_id: Subject, prior_entry_id: Subject)
@@ -67,8 +73,21 @@ predicate TrialBalanceRow(account: Subject, balance: Decimal)
 -- change commits - "an entry was posted", "a period was closed". They
 -- are how a ledger tells the rest of the business what just happened.
 intent JournalEntryPosted(entry_id: Subject)
-intent PeriodClosed(period: Subject)
+intent PeriodClosed(period: Date)
 intent JournalEntryRestated(new_entry_id: Subject, prior_entry_id: Subject)
+
+
+-- A month is named by its first day. `period_index` counts the whole
+-- months from a fixed first of the month to a date, and
+-- `period_start_of` turns that count back into the month's first day, so
+-- every date in March names 1 March.
+const month_epoch = (@2000-01-01)
+
+define month_of(day) = (period_start_of(month_epoch, span(P1M), period_index(month_epoch, span(P1M), day)))
+
+-- An entry counts in the books until a restatement supersedes it.
+define in_force(entry):
+    not (exists newer: Supersedes(newer, entry))
 
 
 -- The standing rules. If any change below would break one of these,
@@ -98,13 +117,15 @@ invariant journal_entry_has_lines:
 -- The everyday case: one account debited, one credited, same amount.
 -- The first gate refuses an entry id already on the record: posting the
 -- same entry twice would change nothing, but would announce it twice.
--- The second allows posting only into an open period; the two equal-and-
--- opposite lines mean the balance invariant is satisfied by construction.
+-- The entry's period is the month of its date, and the second gate
+-- allows posting only into an open one; the two equal-and-opposite lines
+-- mean the balance invariant is satisfied by construction.
 transformation post_simple_entry(
-    entry_id, posting_date, period,
+    entry_id, posting_date,
     debit_account, credit_account, amount
 ):
     require entry_id_unused: not JournalEntry(entry_id, _, _)
+    let period = month_of(posting_date)
     require period_is_open: not PeriodClosed(period)
     admit JournalEntry(entry_id, posting_date, period)
     admit JournalLine(entry_id, 1, debit_account, amount, 0)
@@ -117,12 +138,13 @@ transformation post_simple_entry(
 -- that here: the balance invariant already guarantees it, and any
 -- unbalanced split is simply refused at commit.
 transformation post_split_entry(
-    entry_id, posting_date, period,
+    entry_id, posting_date,
     debit_account, debit_amount,
     credit_a_account, credit_a_amount,
     credit_b_account, credit_b_amount
 ):
     require entry_id_unused: not JournalEntry(entry_id, _, _)
+    let period = month_of(posting_date)
     require period_is_open: not PeriodClosed(period)
     admit JournalEntry(entry_id, posting_date, period)
     admit JournalLine(entry_id, 1, debit_account, debit_amount, 0)
@@ -130,9 +152,12 @@ transformation post_split_entry(
     admit JournalLine(entry_id, 3, credit_b_account, 0, credit_b_amount)
     emit JournalEntryPosted(entry_id)
 
--- Close a period. After this, the gate in the posting transformations
--- turns away any new entry dated in that period.
+-- Close a period, named by its first day. After this, the gate in the
+-- posting transformations turns away any new entry dated in that month.
+-- Closing "15 March" would close nothing, since no entry's period is
+-- 15 March, so the first gate asks for a month's first day.
 transformation close_period(period):
+    require period_is_a_month: month_of(period) = period
     require period_not_yet_closed: not PeriodClosed(period)
     admit PeriodClosed(period)
     emit PeriodClosed(period)
@@ -142,14 +167,16 @@ transformation close_period(period):
 -- record that it supersedes the old one. The gates give the corrected
 -- entry an id of its own and refuse to supersede an entry that has
 -- already been superseded, so the correction chain never forks. The
--- original entry stays untouched, on the record.
+-- original entry stays untouched, on the record. The correction is dated
+-- the day it is made, and belongs to the period of the entry it
+-- corrects: an April entry restated on 10 May is still April's.
 transformation restate_entry(
-    new_entry_id, prior_entry_id, posting_date, period,
+    new_entry_id, prior_entry_id, posting_date,
     debit_account, credit_account, amount
 ):
     require new_entry_id_unused: not JournalEntry(new_entry_id, _, _)
-    require prior_entry_exists: JournalEntry(prior_entry_id, _, period)
-    require prior_entry_not_yet_superseded: not (exists newer: Supersedes(newer, prior_entry_id))
+    bind prior_entry_exists: JournalEntry(prior_entry_id, _, period)
+    require prior_entry_not_yet_superseded: in_force(prior_entry_id)
     admit JournalEntry(new_entry_id, posting_date, period)
     admit JournalLine(new_entry_id, 1, debit_account, amount, 0)
     admit JournalLine(new_entry_id, 2, credit_account, 0, amount)
@@ -160,10 +187,20 @@ transformation restate_entry(
 -- A trial balance lists every account and its net balance (total
 -- debits minus total credits). Here it is a *derived* claim: a read-
 -- only view computed straight from the journal lines whenever someone
--- asks for it, rather than a number stored on the side. Because it is
--- recomputed from the lines, it can never quietly drift away from them
--- - the reconciliation bug that haunts real accounting systems simply
--- cannot occur. One row per account; balance is debits minus credits.
+-- asks for it, rather than a number stored on the side, so it cannot
+-- drift from the lines it is computed from.
+--
+-- That is not the same as being right. A trial balance can balance
+-- perfectly and still be wrong: counting an entry beside its correction
+-- doubles both sides, and every rule still holds. Which entries count
+-- is a decision the view has to state, and this one counts only entries
+-- in force. The superseded entry stays on the record, out of the books.
+-- The test is that correcting a mistake leaves the same books as getting
+-- it right the first time.
+--
+-- "In force" is written in the domain and in both sums. Left out of a
+-- sum, it counts the correction twice; left out of the domain, an
+-- account the correction moved money away from keeps a row of zero.
 derived TrialBalanceRow(account):
-    over JournalLine(account: account, ..)
-    value balance = sum(d | JournalLine(account: account, debit_amount: d, ..)) - sum(c | JournalLine(account: account, credit_amount: c, ..))
+    over JournalLine(entry_id: entry, account: account, ..) and in_force(entry)
+    value balance = sum(d | JournalLine(entry_id: entry, account: account, debit_amount: d, ..) and in_force(entry)) - sum(c | JournalLine(entry_id: entry, account: account, credit_amount: c, ..) and in_force(entry))

@@ -14,7 +14,7 @@ use morpholog_postgres::{PgPool, PgProposalOutcome, coverage_replay};
 use uuid::Uuid;
 
 mod common;
-use common::{dec, subj};
+use common::{date, dec, subj};
 use common::{expect_committed, reset_db, test_pool};
 
 async fn post_entry(pool: &PgPool, entry: &str, amount: i64) -> Uuid {
@@ -25,8 +25,7 @@ async fn post_entry(pool: &PgPool, entry: &str, amount: i64) -> Uuid {
             &double_entry_ledger::post_simple_entry(),
             vec![
                 subj(entry),
-                subj("d_2026_06_01"),
-                subj("p_coverage"),
+                date("2026-06-01"),
                 subj("account_cash"),
                 subj("account_revenue"),
                 dec(amount),
@@ -134,7 +133,7 @@ async fn firing_is_counted_per_relevant_transition() {
             &pool,
             &common::pg_program(double_entry_ledger::program()),
             &double_entry_ledger::close_period(),
-            vec![subj("p_coverage")],
+            vec![date("2026-06-01")],
         )
         .await
         .unwrap(),
