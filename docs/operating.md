@@ -150,6 +150,11 @@ stays](embedder-integration.md#when-the-programme-changes-and-the-ledger-stays).
    ([reading governed state as SQL](embedder-integration.md#reading-governed-state-as-sql-generate-views)).
 8. Restart every resident session and worker that holds the old
    programme. `serve` restarts with the new hash in `--expect-hash`.
+   Both refuse to start on claims the new programme does not fit, which
+   step 2 finds while the old one is still serving
+   ([the ways on](embedder-integration.md#the-resident-session-morpholog-session)).
+   A worker does not check, so if it compensates, run step 2 for the
+   compensating programme too.
 
 ## Closing a day
 

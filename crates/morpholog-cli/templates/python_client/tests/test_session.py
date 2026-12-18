@@ -14,6 +14,7 @@ import threading
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 from _support import GOLDEN_DIR
 
@@ -22,6 +23,7 @@ from python_client.session import (
     MorphologOutcomeUnknown,
     MorphologRequestError,
     Session,
+    _Child,
 )
 from python_client.adapter import MorphologError
 
@@ -769,6 +771,32 @@ class Startup(SessionHarness):
             Session("rules.morph", "postgres://user:secret@db/prod", binary=self.binary)
         self.assertNotIn("secret", str(err.exception))
         self.assertIn("<redacted>", str(err.exception))
+
+    def test_a_startup_failure_waits_for_the_last_of_stderr(self):
+        """Stdout and stderr have a reader each, so stdout can close
+        before stderr has been read. Here the stderr reader starts only
+        once the transport is being shut down: a message built before
+        that would be empty."""
+        shutting_down = threading.Event()
+        drain, shutdown = _Child._drain_stderr, _Child.shutdown
+
+        def late_drain(child):
+            self.assertTrue(shutting_down.wait(timeout=10.0))
+            drain(child)
+
+        def signalled_shutdown(child):
+            shutting_down.set()
+            shutdown(child)
+
+        self.env("no_ready")
+        with (
+            mock.patch.object(_Child, "_drain_stderr", late_drain),
+            mock.patch.object(_Child, "shutdown", signalled_shutdown),
+            self.assertRaises(MorphologError) as err,
+        ):
+            Session("rules.morph", "postgres://user:secret@db/prod", binary=self.binary)
+        self.assertIn("cannot connect: <redacted>", str(err.exception))
+        self.assertNotIsInstance(err.exception, MorphologOutcomeUnknown)
 
     def test_startup_timeout_is_operational(self):
         self.env("never_ready")

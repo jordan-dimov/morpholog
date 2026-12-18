@@ -73,6 +73,9 @@ pub(crate) async fn run(args: ServeArgs) -> anyhow::Result<()> {
         };
         presenters.insert(uid, presenter);
     }
+    if let Some(presenter) = presenters.values().next() {
+        presenter.resident.require_fit().await?;
+    }
     let presenters = Arc::new(presenters);
 
     let listener = UnixListener::bind(&args.socket).with_context(|| {

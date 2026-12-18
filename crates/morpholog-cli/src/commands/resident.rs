@@ -156,7 +156,8 @@ pub(crate) struct Resident {
 }
 
 impl Resident {
-    /// Load the programme, then connect.
+    /// Load the programme, connect, and refuse a programme that does not
+    /// fit the stored claims.
     pub(crate) async fn start(
         file: &Path,
         database_url: &str,
@@ -164,7 +165,9 @@ impl Resident {
     ) -> anyhow::Result<Self> {
         let programme = Arc::new(Programme::load(file, expect_hash)?);
         let pool = crate::commands::connect_single(database_url).await?;
-        Self::new(programme, pool).await
+        let resident = Self::new(programme, pool).await?;
+        resident.require_fit().await?;
+        Ok(resident)
     }
 
     /// Serve `programme` over `pool`. The ready line also says whether the
@@ -185,6 +188,13 @@ impl Resident {
             pool,
             ready,
         })
+    }
+
+    /// Refuse a database whose claims the programme does not fit. Not part
+    /// of [`Resident::new`], which a service runs for every presenter: each
+    /// check scans the claims table, and every login reads the same claims.
+    pub(crate) async fn require_fit(&self) -> anyhow::Result<()> {
+        crate::commands::fit::require_fit(self.prepared().program(), &self.pool).await
     }
 
     /// The ready line: the identity this runtime serves.

@@ -15,9 +15,9 @@
 )]
 
 mod common;
-use common::{database_url, reset_db};
+use common::{OwnDatabase, database_url, reset_db};
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 
 /// A programme of its own, so the transcript does not change when the
@@ -341,40 +341,46 @@ derived Opened(account, opened_on):
     over Account(account, opened_on)
 ";
 
-/// A session's named reads refuse a stored field of another kind than the
-/// programme declares, as the one-shot reads do: the session aborts, and
-/// the client gets no rows to decode.
+/// The programme is held to the stored claims when the session starts, and
+/// another programme can write after that. A session's named reads then
+/// refuse a stored field of another kind than the programme declares, as
+/// the one-shot reads do: the session aborts, and the client gets no rows
+/// to decode.
 #[tokio::test]
 async fn a_named_read_of_a_field_of_another_kind_aborts_the_session() {
-    reset_db().await;
     let fixture = common::write_fixture("session_fixture", FIXTURE);
-    let mut child = spawn_session(&fixture.path);
-    let mut stdin = child.stdin.take().unwrap();
-    writeln!(stdin, "{}", REQUESTS[0]).unwrap();
-    drop(stdin);
-    let opened = child.wait_with_output().unwrap();
-    assert!(
-        String::from_utf8(opened.stdout)
-            .unwrap()
-            .contains("committed"),
-        "the account opens"
-    );
-
     let skewed = common::write_fixture("session_skewed", SKEWED_FIXTURE);
     for request in [
         r#"{"named":true,"op":"claims","predicates":["Account"]}"#,
         r#"{"name":"Opened","named":true,"op":"derived"}"#,
         r#"{"named":true,"op":"audit"}"#,
     ] {
+        reset_db().await;
         let mut child = spawn_session(&skewed.path);
         let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut ready = String::new();
+        stdout.read_line(&mut ready).unwrap();
+        assert!(ready.contains("ready"), "{ready}");
+
+        let mut writer = spawn_session(&fixture.path);
+        writeln!(writer.stdin.take().unwrap(), "{}", REQUESTS[0]).unwrap();
+        let opened = writer.wait_with_output().unwrap();
+        assert!(
+            String::from_utf8(opened.stdout)
+                .unwrap()
+                .contains("committed"),
+            "the account opens"
+        );
+
         writeln!(stdin, "{request}").unwrap();
         drop(stdin);
+        let mut rest = String::new();
+        stdout.read_to_string(&mut rest).unwrap();
         let output = child.wait_with_output().unwrap();
-        let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(!output.status.success(), "{request} must abort: {stdout}");
-        assert_eq!(stdout.lines().count(), 1, "the ready line only: {stdout}");
+        assert!(!output.status.success(), "{request} must abort: {rest}");
+        assert_eq!(rest, "", "the ready line only");
         assert!(
             stderr.contains("field `opened_on` of claim")
                 && stderr.contains("holds Date")
@@ -808,57 +814,6 @@ async fn an_audit_read_resumes_after_its_last_row_and_bad_arguments_are_receipts
     assert_eq!(pong, ready, "a ping answers with the ready line");
     drop(stdin);
     assert!(child.wait().unwrap().success());
-}
-
-/// A database of the test's own, with the schema, so a test can break it
-/// without touching the shared one. Dropped by [`OwnDatabase::drop_it`].
-struct OwnDatabase {
-    admin: morpholog_postgres::PgPool,
-    name: String,
-    url: String,
-}
-
-impl OwnDatabase {
-    async fn new(tag: &str) -> Self {
-        let base = database_url();
-        let name = format!("morpholog_cli_{tag}_{}", std::process::id());
-        let admin = morpholog_postgres::PgPool::connect(&common::with_database(&base, "postgres"))
-            .await
-            .unwrap();
-        let db = OwnDatabase {
-            url: common::with_database(&base, &name),
-            admin,
-            name,
-        };
-        db.run(&format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", db.name))
-            .await;
-        db.run(&format!("CREATE DATABASE {}", db.name)).await;
-        let init = Command::new(common::bin())
-            .args(["init", "--database-url", &db.url])
-            .output()
-            .unwrap();
-        assert!(
-            init.status.success(),
-            "{}",
-            String::from_utf8_lossy(&init.stderr)
-        );
-        db
-    }
-
-    async fn run(&self, sql: &str) {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
-            .execute(&self.admin)
-            .await
-            .unwrap();
-    }
-
-    async fn drop_it(self) {
-        self.run(&format!(
-            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-            self.name
-        ))
-        .await;
-    }
 }
 
 /// A session on `url` that has answered one ping, with its ready line.
@@ -1388,4 +1343,279 @@ async fn an_argument_refusal_names_its_parameter_and_never_the_servers_file() {
         .unwrap();
     let counts = record_counts(&pool).await;
     assert!(counts.iter().all(|(_, n)| *n == 0), "{counts:?}");
+}
+
+/// The ledger as it was declared up to v0.0.23, reduced to what closes a
+/// period: its dates and periods were Subjects.
+const LEDGER_OF_SUBJECTS: &str = "\
+program double_entry_ledger
+
+predicate JournalEntry(entry_id: Subject, posting_date: Subject, period: Subject)
+predicate PeriodClosed(period: Subject)
+
+transformation post(entry_id, posting_date, period):
+    require period_is_open: not PeriodClosed(period)
+    admit JournalEntry(entry_id, posting_date, period)
+
+transformation close_period(period):
+    admit PeriodClosed(period)
+";
+
+/// Commit one act through the one-shot command.
+fn commit(url: &str, file: &std::path::Path, transformation: &str, args: &str) {
+    let out = Command::new(common::bin())
+        .arg("propose")
+        .arg(file)
+        .args([transformation, "--actor", "you", "--args-named", args])
+        .args(["--database-url", url])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{transformation}: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+/// Start a session on `url` and send it `request`. It must end without
+/// printing a line; the answer is what it said on stderr.
+fn refused_session(file: &std::path::Path, url: &str, request: &str) -> String {
+    let mut child = Command::new(common::bin())
+        .arg("session")
+        .arg(file)
+        .args(["--database-url", url])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It may already have gone, so the write may fail.
+    let _ = writeln!(child.stdin.take().unwrap(), "{request}");
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(!out.status.success(), "the session started: {stdout}");
+    assert_eq!(stdout, "", "no ready line and no answer");
+    String::from_utf8(out.stderr).unwrap()
+}
+
+/// The messages of the errors `check --json` reports against `url`.
+fn check_errors(file: &std::path::Path, url: &str) -> Vec<String> {
+    let out = Command::new(common::bin())
+        .arg("check")
+        .arg(file)
+        .args(["--json", "--database-url", url])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["severity"] == "error")
+        .map(|d| d["message"].as_str().unwrap().to_string())
+        .collect()
+}
+
+async fn audit_rows(url: &str) -> i64 {
+    let pool = morpholog_postgres::PgPool::connect(url).await.unwrap();
+    let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM morpholog.audit")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    rows
+}
+
+/// The case that asked for the check at start. April is closed under the
+/// ledger of v0.0.23, where a period was a Subject. Under today's ledger
+/// the rule looks for a Date, so it would miss that close and let an April
+/// entry in. The session refuses to start instead, in the words of
+/// `check`, and so does the generated client's `open_session`.
+#[tokio::test]
+async fn a_session_refuses_a_ledger_that_would_miss_a_closed_period() {
+    let db = OwnDatabase::new("closed_period").await;
+    let old = common::write_fixture("ledger_of_subjects", LEDGER_OF_SUBJECTS);
+    let new = common::repo_root().join("examples/03_double_entry_ledger/ledger.morph");
+    commit(
+        &db.url,
+        &old,
+        "post",
+        r#"{"entry_id":"e1","posting_date":"2026-04-15","period":"p_2026_04"}"#,
+    );
+    commit(&db.url, &old, "close_period", r#"{"period":"p_2026_04"}"#);
+    let before = audit_rows(&db.url).await;
+
+    let post = r#"{"op":"propose","transformation":"post_simple_entry","actor":"you","args_named":{"entry_id":"e2","posting_date":"2026-04-20","debit_account":"cash","credit_account":"revenue","amount":"50"}}"#;
+    let stderr = refused_session(&new, &db.url, post);
+    let errors = check_errors(&new, &db.url);
+
+    let package = tempfile::tempdir().unwrap();
+    let generated = Command::new(common::bin())
+        .args(["generate", "python-client"])
+        .arg(&new)
+        .arg("--out")
+        .arg(package.path())
+        .output()
+        .unwrap();
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    let probe = "
+import sys
+sys.path.insert(0, sys.argv[1])
+import morpholog_client as mc
+try:
+    mc.open_session(sys.argv[2], sys.argv[3], binary=sys.argv[4], timeout=30)
+except mc.MorphologError as e:
+    print(type(e).__name__, e)
+";
+    let client = Command::new("python3")
+        .args(["-I", "-c", probe])
+        .arg(package.path())
+        .arg(&new)
+        .arg(&db.url)
+        .arg(common::bin())
+        .output()
+        .unwrap();
+    let client = format!(
+        "{}{}",
+        String::from_utf8_lossy(&client.stdout),
+        String::from_utf8_lossy(&client.stderr)
+    );
+    let after = audit_rows(&db.url).await;
+    db.drop_it().await;
+
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("field `period` of predicate `PeriodClosed` is declared Date")),
+        "{errors:?}"
+    );
+    for error in &errors {
+        assert!(stderr.contains(error), "`{error}` is missing from {stderr}");
+        assert!(client.contains(error), "`{error}` is missing from {client}");
+    }
+    assert!(stderr.contains("nothing was started"), "{stderr}");
+    assert!(client.starts_with("MorphologError "), "{client}");
+    assert_eq!(after, before, "nothing was decided");
+}
+
+/// The session holds a programme to the rule `check` uses: another number
+/// of fields and another unit are refused, and claims of a predicate the
+/// programme does not declare are another programme's business.
+#[tokio::test]
+async fn a_session_is_held_to_what_check_reports() {
+    let db = OwnDatabase::new("fit").await;
+    let quotes = common::write_fixture(
+        "quotes",
+        "program quotes
+predicate Quote(id: Subject, price: Decimal[USD])
+transformation quote(id, price: Decimal[USD]):
+    admit Quote(id, price)
+",
+    );
+    commit(&db.url, &quotes, "quote", r#"{"id":"q1","price":"5"}"#);
+    let ping = r#"{"op":"ping"}"#;
+    for (name, declaration, says) in [
+        (
+            "arity",
+            "Quote(id: Subject, price: Decimal[USD], day: Date)",
+            "declares 3 fields",
+        ),
+        (
+            "unit",
+            "Quote(id: Subject, price: Decimal[EUR])",
+            "Decimal[USD] there",
+        ),
+    ] {
+        let file =
+            common::write_fixture(name, &format!("program quotes\npredicate {declaration}\n"));
+        let errors = check_errors(&file, &db.url);
+        assert_eq!(errors.len(), 1, "{name}: {errors:?}");
+        assert!(errors[0].contains(says), "{name}: {errors:?}");
+        let stderr = refused_session(&file, &db.url, ping);
+        assert!(stderr.contains(&errors[0]), "{name}: {stderr}");
+    }
+
+    for file in [&quotes, &common::write_fixture("session_fixture", FIXTURE)] {
+        let mut child = Command::new(common::bin())
+            .arg("session")
+            .arg(&file.path)
+            .args(["--database-url", &db.url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(ready.contains(r#""status":"ready""#), "{ready}");
+    }
+    db.drop_it().await;
+}
+
+/// The refusal lists the first twenty misfits and counts the rest. The
+/// client keeps only the last lines of stderr, and the list must fit.
+#[tokio::test]
+async fn a_refusal_to_start_lists_twenty_misfits_and_counts_the_rest() {
+    let db = OwnDatabase::new("many_misfits").await;
+    let fields = |kind: &str| {
+        (1..=23)
+            .map(|i| format!("f{i:02}: {kind}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let names = (1..=23)
+        .map(|i| format!("f{i:02}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let wide = common::write_fixture(
+        "wide",
+        &format!(
+            "program wide\npredicate Wide({})\ntransformation add({names}):\n    admit Wide({names})\n",
+            fields("Subject")
+        ),
+    );
+    let args: serde_json::Map<String, serde_json::Value> = (1..=23)
+        .map(|i| (format!("f{i:02}"), serde_json::json!("s")))
+        .collect();
+    commit(
+        &db.url,
+        &wide,
+        "add",
+        &serde_json::Value::Object(args).to_string(),
+    );
+    let dated = common::write_fixture(
+        "wide_dated",
+        &format!("program wide\npredicate Wide({})\n", fields("Date")),
+    );
+    let stderr = refused_session(&dated, &db.url, r#"{"op":"ping"}"#);
+    db.drop_it().await;
+    assert_eq!(stderr.matches("is declared Date").count(), 20, "{stderr}");
+    assert!(stderr.contains("field `f01`"), "{stderr}");
+    assert!(stderr.contains("and 3 more"), "{stderr}");
+}
+
+/// When the claims cannot be read, nobody knows whether the programme
+/// fits, so the session does not start, and it does not say that the
+/// programme is at fault.
+#[tokio::test]
+async fn a_session_that_cannot_read_the_claims_does_not_start() {
+    let db = OwnDatabase::new("fit_unknown").await;
+    let fixture = common::write_fixture("session_fixture", FIXTURE);
+    let (_holder, url) = db.with_claims_locked().await;
+    let stderr = refused_session(&fixture, &url, r#"{"op":"ping"}"#);
+    db.drop_it().await;
+    assert!(
+        stderr.contains("could not read the stored claims"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("lock timeout"), "{stderr}");
+    assert!(!stderr.contains("does not fit"), "{stderr}");
 }

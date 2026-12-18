@@ -585,6 +585,10 @@ class Session:
         except queue.Empty:
             raise MorphologError(f"the session did not answer within {timeout}s") from None
         if line is None:
+            # The other side is finished, and stdout can close before the
+            # last of stderr has been read. Ending the transport reaps the
+            # child and joins the stderr reader, so the message is whole.
+            self._transport.shutdown()
             raise MorphologError(self._transport.ended())
         return line.rstrip("\n")
 

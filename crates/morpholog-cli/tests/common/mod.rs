@@ -77,6 +77,77 @@ pub(crate) async fn reset_db() {
         .expect("truncate");
 }
 
+/// A database of the test's own, with the schema, so a test can break it
+/// without touching the shared one. Dropped by [`OwnDatabase::drop_it`].
+pub(crate) struct OwnDatabase {
+    admin: morpholog_postgres::PgPool,
+    pub name: String,
+    pub url: String,
+}
+
+impl OwnDatabase {
+    pub(crate) async fn new(tag: &str) -> Self {
+        let base = database_url();
+        let name = format!("morpholog_cli_{tag}_{}", std::process::id());
+        let admin = morpholog_postgres::PgPool::connect(&with_database(&base, "postgres"))
+            .await
+            .expect("connect to the cluster");
+        let db = OwnDatabase {
+            url: with_database(&base, &name),
+            admin,
+            name,
+        };
+        db.run(&format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", db.name))
+            .await;
+        db.run(&format!("CREATE DATABASE {}", db.name)).await;
+        let init = std::process::Command::new(bin())
+            .args(["init", "--database-url", &db.url])
+            .output()
+            .expect("run init");
+        assert!(
+            init.status.success(),
+            "{}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        db
+    }
+
+    /// Run `sql` on the cluster, outside the database.
+    pub(crate) async fn run(&self, sql: &str) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+            .execute(&self.admin)
+            .await
+            .expect("run on the cluster");
+    }
+
+    /// Lock the claims table for as long as the transaction lives, and the
+    /// URL of connections that soon give up waiting for it: a database
+    /// that answers, at the right schema, whose claims cannot be read.
+    pub(crate) async fn with_claims_locked(
+        &self,
+    ) -> (sqlx::Transaction<'static, sqlx::Postgres>, String) {
+        let pool = morpholog_postgres::PgPool::connect(&self.url)
+            .await
+            .expect("connect to the test's database");
+        let mut holder = pool.begin().await.expect("begin");
+        sqlx::raw_sql("LOCK TABLE morpholog.claims IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *holder)
+            .await
+            .expect("lock the claims");
+        let separator = if self.url.contains('?') { '&' } else { '?' };
+        let url = format!("{}{separator}options=-c%20lock_timeout%3D100ms", self.url);
+        (holder, url)
+    }
+
+    pub(crate) async fn drop_it(self) {
+        self.run(&format!(
+            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+            self.name
+        ))
+        .await;
+    }
+}
+
 /// The connecting role's name, via a throwaway pool.
 pub(crate) async fn session_user(database_url: &str) -> String {
     let pool = morpholog_postgres::PgPool::connect(database_url)
