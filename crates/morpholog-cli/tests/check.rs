@@ -1270,6 +1270,36 @@ fn against_a_reader_is_silent_and_against_itself_is_refused() {
     );
 }
 
+/// A rule that rounds a quantity by its own unit is valid, so every form
+/// of `check` reports it, on the compiled route.
+#[test]
+fn rounding_a_quantity_by_its_unit_is_reported_as_compiled() {
+    let tmp = temp_morph(
+        "program roundq\n\
+         predicate Lot(a: Subject, q: Decimal[MWh], step: Decimal[MWh], r: Decimal[MWh])\n\
+         invariant rounded: Lot(a, q, step, r) implies round(q, step) = r\n\
+         invariant thirds: Lot(a, q, step, r) implies round(q / 3, step) <= r\n\
+         transformation book(a, q, step, r):\n    admit Lot(a, q, step, r)\n",
+    );
+    let check = |mode: &str| {
+        let out = Command::new(bin())
+            .args(["check", mode])
+            .arg(tmp.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{mode}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(check("--verbose").contains("  invariant checks: compiled\n"));
+    let report: serde_json::Value = serde_json::from_str(&check("--json")).unwrap();
+    let invariants = report["invariants"].as_array().unwrap();
+    assert_eq!(invariants.len(), 2, "{report}");
+    assert!(
+        invariants.iter().all(|i| i["route"] == "compiled"),
+        "{report}"
+    );
+}
+
 /// The verdict line and refusal lines `check -v` prints, rebuilt from the
 /// JSON routes alone.
 fn verbose_lines_from_routes(invariants: &[serde_json::Value]) -> String {

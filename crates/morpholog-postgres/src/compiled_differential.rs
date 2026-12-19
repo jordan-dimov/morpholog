@@ -46,7 +46,7 @@ use crate::txn::begin_authorised_proposal_tx;
 use crate::{PgPool, PgProposalOutcome, propose_against_pg};
 
 use morpholog_test_support::differential::{boundary_argument_cases, is_permitted_range_error};
-use morpholog_test_support::{date, dec, subj, test_actor};
+use morpholog_test_support::{date, dec, qty, subj, test_actor};
 
 /// One accepted step from empty, then every transformation again: deep
 /// enough that invariants first get evaluated. Rollback-only probes keep
@@ -3043,6 +3043,68 @@ transformation check(x):
             assert!(m.contains("got decimal vs Decimal[t]"), "{m}")
         }
         _ => panic!("a bare decimal times 2 compared with a quantity is the kernel's error"),
+    }
+}
+
+/// A quantity rounds by a quantum of its own unit and keeps it, as the
+/// kernel rounds it. The SQL decides: a value it could not compute would
+/// come back as a row for the kernel, so where the rule holds the
+/// violation query finds none.
+#[tokio::test]
+async fn a_quantity_rounds_in_sql_by_its_own_unit() {
+    const ROUNDS: &str = "program rounds
+predicate Lot(x: Subject, a: Decimal[t], b: Decimal[t], c: Decimal[t])
+predicate Checked(x: Subject)
+invariant rule:
+    Checked(x) and Lot(x, a, b, c) implies round(a, b) = c
+transformation check(x):
+    admit Checked(x)
+";
+    let probe = async |a: &str, b: EvalValue, c: &str| {
+        let row = [qty(a, "t"), b, qty(c, "t")].map(|v| serde_json::to_value(v).unwrap());
+        let [a, b, c] = row;
+        let lot = ("Lot", serde_json::json!([subject("p"), a, b, c]));
+        arithmetic_probe(ROUNDS, &[lot], "check", vec![subj("p")]).await
+    };
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(ROUNDS).unwrap();
+    let set = compile_invariants(&program.validated().unwrap()).expect("compiles");
+    let violations = set.invariants[0].violation_sql(None);
+    // Down, up, and the half, away from zero on either side of it.
+    for (a, b, rounded, not) in [
+        ("6.9", "2", "6", "8"),
+        ("7.1", "2", "8", "6"),
+        ("5", "2", "6", "4"),
+        ("-5", "2", "-6", "-4"),
+        ("0.125", "0.01", "0.13", "0.12"),
+    ] {
+        for (c, holds) in [(rounded, true), (not, false)] {
+            let verdict = probe(a, qty(b, "t"), c).await;
+            let expected = match verdict {
+                Verdict::Accepted => holds,
+                Verdict::Rejected => !holds,
+                Verdict::Errored(_) => false,
+            };
+            assert!(expected, "{a} by {b} is {c}: {holds}");
+            insert_rows(&pool, "Checked", &[serde_json::json!([subject("p")])]).await;
+            let found = sqlx::query(sqlx::AssertSqlSafe(violations.clone()))
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+            assert_eq!(found.is_none(), holds, "{a} by {b} is {c}, in SQL");
+        }
+    }
+    for quantum in ["0", "-2"] {
+        match probe("7", qty(quantum, "t"), "7").await {
+            Verdict::Errored(EvalError::RoundQuantumNotPositive(_)) => {}
+            _ => panic!("{quantum} t is no quantum"),
+        }
+    }
+    match probe("7", qty("2", "EUR"), "8").await {
+        Verdict::Errored(EvalError::TypeMismatch(m)) => {
+            assert!(m.contains("same kind and unit"), "{m}")
+        }
+        _ => panic!("tonnes do not round by euros"),
     }
 }
 

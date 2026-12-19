@@ -640,10 +640,14 @@ async fn ordering_a_row_leaves_the_callers_plan_settings_alone() {
 
 /// Commit rows until the trigger has removed every row at or below
 /// `order` from its table. It prunes at every 64th order, and only below
-/// the oldest transaction open anywhere on the cluster.
+/// the oldest transaction open anywhere on the cluster, so a suite busy in
+/// another database can hold it up: the wait is in time, not in rows.
 async fn commit_until_pruned(pool: &PgPool, order: i64) {
-    for _ in 0..40 * 64 {
-        run_sql(pool, ORDERED_ROW).await;
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(120) {
+        for _ in 0..64 {
+            run_sql(pool, ORDERED_ROW).await;
+        }
         let left: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM morpholog.audit_order_txn WHERE audit_order <= $1",
         )
@@ -654,6 +658,7 @@ async fn commit_until_pruned(pool: &PgPool, order: i64) {
         if left == 0 {
             return;
         }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
     panic!("the rows up to order {order} were never removed");
 }
