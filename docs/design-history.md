@@ -1903,3 +1903,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** the audit benchmark (#682). The audit trigger finds its transaction's row by the row's address, so that it reads no other writer's. Once autoanalyze had seen the bookkeeping table while it was tiny, PostgreSQL scanned it instead, and under serializable isolation the scan conflicted with every other writer's insert. Eight independent writers of five acts each retried about once for every two commits, under PostgreSQL's default settings. The test for this had one act for each writer, and a single act never runs the query.
 
 **Landed:** migration 041 sets `enable_seqscan = off` on the trigger function alone. The body, the orders and the caller's settings are as they were. PostgreSQL treats the setting as a strong preference, not a ban, so the acceptance test is two interleaved writers, on a new database and on one the migration reached. Pruning has its first test.
+
+### A name costs what it names
+
+**Forced by:** the ledger's trial balance (#1039). It wrote "in force" three times, because naming the line once made the live view about five times slower. A test for the fix found a wrong figure (#1049): a live view counted claims that differ only in an argument a call hides with `_` as several, where the kernel counts them as one.
+
+**Landed:** under a sum, a live view keeps one match for each set of the arguments the call names, and no longer for each set of them all. Where those fix every field of the condition's claims, no two matches can be the same, so the claims are read directly, as if written there. A declared `unique by` is not taken as proof, since an inherited record may break it. The ledger names its line once.
