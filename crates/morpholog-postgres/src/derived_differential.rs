@@ -355,6 +355,21 @@ derived Weighed(order):
     value total = sum(q * w | Line(_, order, q, t) and weight(t, w) and not Skip(t))
 ";
 
+/// A call that names every argument of its claim, and whose comparison can
+/// raise on one.
+const DATED: &str = "program dated_weights
+predicate Order(order: Subject)
+predicate Line(line: Subject, order: Subject, tag: Subject)
+predicate Weight(tag: Subject, at: Timestamp, weight: Decimal)
+predicate Skip(tag: Subject)
+predicate Weighed(order: Subject, total: Decimal)
+define early_weight(t, at, w):
+    Weight(t, at, w) and at strictly_before @2026-06-01T00:00:00Z
+derived Weighed(order):
+    over Order(order: order)
+    value total = sum(w | Line(_, order, t) and early_weight(t, at, w) and not Skip(t))
+";
+
 /// Values of every kind a claim holds (#984): a field looked up, with a
 /// default and without, the latest of each ordered kind, a literal, and a
 /// figure a definition names.
@@ -492,6 +507,36 @@ transformation stock(item, part, quantity):
     admit Item(item, part, quantity)
 ";
 
+/// Named conditions under a sum: one whose arguments are its claim's own,
+/// called with every one named and with one hidden, one that leaves the
+/// line's number out, so two lines can be one match, one that calls that
+/// one, and one that joins two claims.
+const NAMED: &str = "program named_conditions
+predicate Account(account: Subject)
+predicate Line(entry: Subject, number: Decimal, account: Subject, debit: Decimal, credit: Decimal)
+predicate Superseded(entry: Subject)
+predicate Share(entry: Subject, holder: Subject, part: Decimal)
+predicate Balance(account: Subject, net: Decimal, debits: Decimal, hidden: Decimal, unnumbered: Decimal, nested: Decimal, joined: Decimal)
+define current_line(entry, number, account, d, c):
+    Line(entry, number, account, d, c) and not Superseded(entry)
+define current_debit(entry, account, d):
+    Line(entry, _, account, d, _) and not Superseded(entry)
+define large_debit(entry, account, d):
+    current_debit(entry, account, d) and d > 60
+define shared_line(entry, number, account, d, c, holder, part):
+    Line(entry, number, account, d, c) and Share(entry, holder, part)
+derived Balance(account):
+    over Account(account)
+    value net = sum(d - c | current_line(e, n, account, d, c))
+    value debits = sum(d | current_line(e, n, account, d, c))
+    value hidden = sum(d | current_line(e, n, account, d, _))
+    value unnumbered = sum(d | current_debit(e, account, d))
+    value nested = sum(d | large_debit(e, account, d))
+    value joined = sum(d * p | shared_line(e, n, account, d, c, h, p))
+transformation post(entry, number, account, d, c):
+    admit Line(entry, number, account, d, c)
+";
+
 fn programs() -> Vec<Program> {
     let mut out: Vec<Program> = [
         SPIKE,
@@ -509,6 +554,8 @@ fn programs() -> Vec<Program> {
         FIELDS,
         MONEY,
         CALCULATIONS,
+        NAMED,
+        DATED,
     ]
     .iter()
     .map(|s| morpholog_surface::parse_program(s).expect("fragment parses"))
@@ -812,6 +859,8 @@ async fn live_views_compute_the_kernels_rows_over_generated_states() {
         "fields",
         "money",
         "calculations",
+        "named_conditions",
+        "dated_weights",
     ] {
         assert!(
             live.iter().any(|n| n == fragment),
@@ -916,6 +965,114 @@ async fn live_views_agree_on_built_edge_states() {
     assert_eq!(agree(&pool, &edges_v, &state, "edges range").await, 1);
     let rows = live_rows(&pool, &edges_v, "Balance").await;
     assert_eq!(rows[0].1.as_deref(), Some("sum_range"), "{rows:?}");
+}
+
+/// A call counts each distinct set of its named arguments once. Two lines
+/// that differ only in what a call hides, or in what its condition leaves
+/// out, are one match there, and two where every argument is named. A
+/// condition that calls another keeps the other's count, and one that joins
+/// two claims counts each pair.
+#[tokio::test]
+async fn a_named_condition_counts_what_its_call_names() {
+    let pool = test_pool().await;
+    let named = morpholog_surface::parse_program(NAMED).unwrap();
+    let v = named.validated().unwrap();
+    let line = |entry: &str, number: &str, debit: i64, credit: i64| {
+        claim_instance(
+            "Line",
+            &[
+                subj(entry),
+                morpholog_test_support::dec_str(number),
+                subj("cash"),
+                dec(debit),
+                dec(credit),
+            ],
+        )
+    };
+    let state = State::from_claims(vec![
+        claim_instance("Account", &[subj("cash")]),
+        claim_instance("Account", &[subj("idle")]),
+        line("e1", "1", 100, 0),
+        line("e1", "2", 100, 0),
+        line("e2", "1", 50, 1),
+        line("e2", "1", 50, 2),
+        line("old", "1", 1000, 0),
+        claim_instance("Superseded", &[subj("old")]),
+        claim_instance("Share", &[subj("e1"), subj("ann"), dec(2)]),
+        claim_instance("Share", &[subj("e1"), subj("bob"), dec(2)]),
+        claim_instance("Share", &[subj("e2"), subj("ann"), dec(3)]),
+    ]);
+    assert_eq!(agree(&pool, &v, &state, "named conditions").await, 1);
+    let mut rows = live_rows(&pool, &v, "Balance").await;
+    rows.sort();
+    let row = |cells: [&str; 7]| (cells.map(str::to_string).to_vec(), None);
+    assert_eq!(
+        rows,
+        [
+            row(["cash", "297", "300", "250", "150", "100", "1100"]),
+            row(["idle", "0", "0", "0", "0", "0", "0"]),
+        ]
+    );
+}
+
+/// A call read as its claim still raises where the kernel does: for each
+/// order with a line that reaches the bad instant, though a later conjunct
+/// drops the line, and for no other.
+#[tokio::test]
+async fn a_raising_call_read_as_its_claim_fails_the_orders_that_reach_it() {
+    let pool = test_pool().await;
+    let dated = morpholog_surface::parse_program(DATED).unwrap();
+    let v = dated.validated().unwrap();
+    let order = |order: &str, tag: &str| {
+        [
+            claim_instance("Order", &[subj(order)]),
+            claim_instance(
+                "Line",
+                &[subj(&format!("{order}_line")), subj(order), subj(tag)],
+            ),
+        ]
+    };
+    let weight =
+        |tag: &str, at: EvalValue, w: i64| claim_instance("Weight", &[subj(tag), at, dec(w)]);
+    let mut claims = vec![
+        claim_instance("Order", &[subj("bare")]),
+        weight("good", ts("2026-01-01T00:00:00Z"), 2),
+        weight("good", ts("2026-02-01T00:00:00Z"), 2),
+        weight("good", ts("2026-12-01T00:00:00Z"), 8),
+        weight("bad", ts("2026-01-01T00:00:00Z"), 2),
+        weight("bad", subj("soon"), 3),
+        weight("dropped", subj("soon"), 3),
+        claim_instance("Skip", &[subj("dropped")]),
+    ];
+    claims.extend(order("a", "good"));
+    let clean = State::from_claims(claims.clone());
+    assert_eq!(
+        kernel_rows(&v.enumerate_derived("Weighed", &clean).unwrap().unwrap()).len(),
+        2,
+        "no order reaches a bad instant yet"
+    );
+    claims.extend(order("b", "bad"));
+    claims.extend(order("c", "dropped"));
+    let state = State::from_claims(claims);
+    assert!(v.enumerate_derived("Weighed", &state).is_err());
+    assert_eq!(agree(&pool, &v, &state, "dated").await, 1);
+    let mut rows = live_rows(&pool, &v, "Weighed").await;
+    rows.sort();
+    let row = |order: &str, total: &str, error: Option<&str>| {
+        (
+            vec![order.to_string(), total.to_string()],
+            error.map(str::to_string),
+        )
+    };
+    assert_eq!(
+        rows,
+        [
+            row("a", "4", None),
+            row("b", "NULL", Some("scope")),
+            row("bare", "0", None),
+            row("c", "NULL", Some("scope")),
+        ]
+    );
 }
 
 /// Entries share an account or a currency, never both, with another key.

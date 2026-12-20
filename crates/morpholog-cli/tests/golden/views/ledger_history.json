@@ -1,7 +1,7 @@
 {
   "format": 5,
   "programme": "double_entry_ledger",
-  "model_hash": "sha256:0a6a848a86e454da3c9941c6e54faeb21b9eb45d07a521362c393666a9aeb2be",
+  "model_hash": "sha256:c56d0c5df4f869ed4a7fcea5ba3c2ebc21422efa0aaa3a4fa7f26b42778ebb65",
   "schema": "morpholog_views",
   "catalog": "_morpholog_catalog",
   "seal_table": "_morpholog_view_defs",

@@ -51,11 +51,11 @@ The split between `post_simple_entry` (guaranteed-balanced) and `post_split_entr
 
 ```morph
 derived TrialBalanceRow(account):
-    over JournalLine(entry_id: entry, account: account, ..) and in_force(entry)
-    value balance = sum(d | JournalLine(entry_id: entry, account: account, debit_amount: d, ..) and in_force(entry)) - sum(c | JournalLine(entry_id: entry, account: account, credit_amount: c, ..) and in_force(entry))
+    over line_in_force(account: account, ..)
+    value balance = sum(debit | line_in_force(entry, line, account, debit, credit)) - sum(credit | line_in_force(entry, line, account, debit, credit))
 ```
 
-The shape is **keys, values, domain**: one row per distinct account; balance = sum(debits) - sum(credits) per account, over entries in force; the domain expression defines which accounts the row applies to. "In force" is said three times, once in the domain and once in each sum. Left out of the domain, an account a correction moved away from would keep a row of zero, so a corrected ledger and one posted right first time would read differently. The kernel evaluator enumerates the domain, deduplicates by key tuple, and runs the value expression once per distinct key. No materialised storage, no precomputed indices - the same machinery that evaluates invariants enumerates the derived view.
+The shape is **keys, values, domain**: one row per distinct account; balance = sum(debits) - sum(credits) per account, over entries in force; the domain expression defines which accounts the row applies to. `line_in_force` names the lines that count, so the domain and both sums cannot disagree about them. The kernel evaluator enumerates the domain, deduplicates by key tuple, and runs the value expression once per distinct key. No materialised storage, no precomputed indices - the same machinery that evaluates invariants enumerates the derived view.
 
 ## How to run it
 

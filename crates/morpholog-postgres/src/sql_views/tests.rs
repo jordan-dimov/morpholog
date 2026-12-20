@@ -906,39 +906,52 @@ derived OnHand(item):
     );
 }
 
-/// A definition call that binds under a sum renders, in a live view
-/// only, as the distinct projection of its body's branches: the kernel
-/// counts each distinct projection once, and so does the SQL.
+/// A call that binds under a sum counts each distinct set of its named
+/// arguments once. One that names every argument of its claim is read as
+/// the claim, whose rows are distinct already; one that hides an argument
+/// is the distinct projection of the rest, and the hidden one is no key.
 #[test]
-fn a_binding_call_under_a_sum_renders_live_as_a_distinct_projection() {
-    let source = format!(
-        "{LIVE_SOURCE}predicate Counted(item: Subject, quantity: Decimal)
+fn a_binding_call_under_a_sum_is_made_distinct_only_where_it_must_be() {
+    let block = |call: &str| {
+        let source = format!(
+            "{LIVE_SOURCE}predicate Counted(item: Subject, quantity: Decimal)
 derived Counted(item):
     over StockItem(item: item, ..)
-    value quantity = sum(q | allocated_to(a, item, q))
+    value quantity = sum(q | {call})
 "
-    );
-    let program = parse_program(&source).unwrap();
-    let validated = program.validated().unwrap();
-    let live = render_views(
-        &validated,
-        "morpholog_views",
-        "sha256:testhash",
-        DerivedSource::Live,
-        &Default::default(),
-        false,
-    )
-    .expect("a binding call renders live");
-    let block = live
-        .sql
-        .split("CREATE OR REPLACE VIEW")
-        .find(|b| b.contains("\"counted\" AS"))
-        .unwrap();
-    assert!(block.contains("LATERAL (SELECT DISTINCT ON ("), "{block}");
-    assert!(block.contains("jsonb_build_array("), "{block}");
+        );
+        let program = parse_program(&source).unwrap();
+        let validated = program.validated().unwrap();
+        let live = render_views(
+            &validated,
+            "morpholog_views",
+            "sha256:testhash",
+            DerivedSource::Live,
+            &Default::default(),
+            false,
+        )
+        .expect("a binding call renders live");
+        live.sql
+            .split("CREATE OR REPLACE VIEW")
+            .find(|b| b.contains("\"counted\" AS"))
+            .unwrap()
+            .to_string()
+    };
+    let distinct = "LATERAL (SELECT DISTINCT ON (";
+
+    let named = block("allocated_to(a, item, q)");
+    assert!(!named.contains(distinct), "{named}");
+
+    let hidden = block("allocated_to(_, item, q)");
     assert!(
-        !block.contains("_call:"),
-        "the pseudo-predicate never reaches the SQL: {block}"
+        hidden.contains(&format!(
+            "{distinct}morpholog.claim_digest(morpholog.value_key_v1(u.arguments -> 2))) u.arguments"
+        )),
+        "only the quantity is named and not yet bound: {hidden}"
+    );
+    assert!(
+        !hidden.contains("_call:"),
+        "the pseudo-predicate never reaches the SQL: {hidden}"
     );
 }
 

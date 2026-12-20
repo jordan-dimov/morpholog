@@ -89,6 +89,10 @@ define month_of(day) = (period_start_of(month_epoch, span(P1M), period_index(mon
 define in_force(entry):
     not (exists newer: Supersedes(newer, entry))
 
+-- A line counts while its entry does.
+define line_in_force(entry, line, account, debit, credit):
+    JournalLine(entry, line, account, debit, credit) and in_force(entry)
+
 
 -- The standing rules. If any change below would break one of these,
 -- the whole change is rejected.
@@ -198,9 +202,10 @@ transformation restate_entry(
 -- The test is that correcting a mistake leaves the same books as getting
 -- it right the first time.
 --
--- "In force" is written in the domain and in both sums. Left out of a
--- sum, it counts the correction twice; left out of the domain, an
--- account the correction moved money away from keeps a row of zero.
+-- `line_in_force` says it once, for the accounts listed and for both
+-- sums. Each sum names every part of the line, though it adds only one:
+-- what a sum hides with `_` it cannot tell apart, so two lines that
+-- differ only there would count as one.
 derived TrialBalanceRow(account):
-    over JournalLine(entry_id: entry, account: account, ..) and in_force(entry)
-    value balance = sum(d | JournalLine(entry_id: entry, account: account, debit_amount: d, ..) and in_force(entry)) - sum(c | JournalLine(entry_id: entry, account: account, credit_amount: c, ..) and in_force(entry))
+    over line_in_force(account: account, ..)
+    value balance = sum(debit | line_in_force(entry, line, account, debit, credit)) - sum(credit | line_in_force(entry, line, account, debit, credit))
