@@ -3594,9 +3594,10 @@ const SUM_IN_A_BINDING_CALL: &str = "a called condition that works out a sum may
 /// once. A hidden one tells no two apart, and one already bound is the
 /// same in every match, so neither is a key. The body's branches (the
 /// disjuncts of an `or`, or the body itself) each render under the call
-/// frame and project the parameters as one tagged array; their `UNION ALL` is the kernel's concatenation of matches, and
-/// `DISTINCT ON` the projection's keys is its deduplication, by the
-/// kernel's equality. The unbound arguments then read the synthetic
+/// frame and project the parameters as one tagged array; their `UNION ALL`
+/// is the kernel's concatenation of matches, and `DISTINCT ON` the
+/// projection's keys is its deduplication, by the kernel's equality. The
+/// unbound arguments then read the synthetic
 /// table's columns as a claim's. The kernel evaluates every branch whole
 /// for each caller row before it projects, so the ways a branch can raise
 /// are scopes of the caller's row, in branch order.
