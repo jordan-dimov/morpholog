@@ -508,23 +508,31 @@ transformation stock(item, part, quantity):
 ";
 
 /// Named conditions under a sum: one whose arguments are its claim's own,
-/// called with every one named and with one hidden, and one that leaves
-/// the line's number out, so two lines can be one match.
+/// called with every one named and with one hidden, one that leaves the
+/// line's number out, so two lines can be one match, one that calls that
+/// one, and one that joins two claims.
 const NAMED: &str = "program named_conditions
 predicate Account(account: Subject)
 predicate Line(entry: Subject, number: Decimal, account: Subject, debit: Decimal, credit: Decimal)
 predicate Superseded(entry: Subject)
-predicate Balance(account: Subject, net: Decimal, debits: Decimal, hidden: Decimal, unnumbered: Decimal)
+predicate Share(entry: Subject, holder: Subject, part: Decimal)
+predicate Balance(account: Subject, net: Decimal, debits: Decimal, hidden: Decimal, unnumbered: Decimal, nested: Decimal, joined: Decimal)
 define current_line(entry, number, account, d, c):
     Line(entry, number, account, d, c) and not Superseded(entry)
 define current_debit(entry, account, d):
     Line(entry, _, account, d, _) and not Superseded(entry)
+define large_debit(entry, account, d):
+    current_debit(entry, account, d) and d > 60
+define shared_line(entry, number, account, d, c, holder, part):
+    Line(entry, number, account, d, c) and Share(entry, holder, part)
 derived Balance(account):
     over Account(account)
     value net = sum(d - c | current_line(e, n, account, d, c))
     value debits = sum(d | current_line(e, n, account, d, c))
     value hidden = sum(d | current_line(e, n, account, d, _))
     value unnumbered = sum(d | current_debit(e, account, d))
+    value nested = sum(d | large_debit(e, account, d))
+    value joined = sum(d * p | shared_line(e, n, account, d, c, h, p))
 transformation post(entry, number, account, d, c):
     admit Line(entry, number, account, d, c)
 ";
@@ -961,7 +969,9 @@ async fn live_views_agree_on_built_edge_states() {
 
 /// A call counts each distinct set of its named arguments once. Two lines
 /// that differ only in what a call hides, or in what its condition leaves
-/// out, are one match there, and two where every argument is named.
+/// out, are one match there, and two where every argument is named. A
+/// condition that calls another keeps the other's count, and one that joins
+/// two claims counts each pair.
 #[tokio::test]
 async fn a_named_condition_counts_what_its_call_names() {
     let pool = test_pool().await;
@@ -988,16 +998,19 @@ async fn a_named_condition_counts_what_its_call_names() {
         line("e2", "1", 50, 2),
         line("old", "1", 1000, 0),
         claim_instance("Superseded", &[subj("old")]),
+        claim_instance("Share", &[subj("e1"), subj("ann"), dec(2)]),
+        claim_instance("Share", &[subj("e1"), subj("bob"), dec(2)]),
+        claim_instance("Share", &[subj("e2"), subj("ann"), dec(3)]),
     ]);
     assert_eq!(agree(&pool, &v, &state, "named conditions").await, 1);
     let mut rows = live_rows(&pool, &v, "Balance").await;
     rows.sort();
-    let row = |cells: [&str; 5]| (cells.map(str::to_string).to_vec(), None);
+    let row = |cells: [&str; 7]| (cells.map(str::to_string).to_vec(), None);
     assert_eq!(
         rows,
         [
-            row(["cash", "297", "300", "250", "150"]),
-            row(["idle", "0", "0", "0", "0"]),
+            row(["cash", "297", "300", "250", "150", "100", "1100"]),
+            row(["idle", "0", "0", "0", "0", "0", "0"]),
         ]
     );
 }
