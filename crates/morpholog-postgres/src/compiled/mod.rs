@@ -3254,18 +3254,6 @@ fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, Com
     }
 }
 
-/// A call to a definition. The body renders under the call's frame
-/// alone: a parameter bound to a caller column or a literal, an unbound
-/// one free for the body to bind. Its joins and conjuncts join the
-/// caller's chain for truth and bindings; only the parameters project
-/// back to the caller (a bound one already agreed, an unbound one binds
-/// its argument, a repeated argument must agree, a wildcard receives
-/// nothing), so the body's own variables never escape. The kernel
-/// evaluates the body whole for each caller binding, so its error plan
-/// is a second rendering under fresh aliases, lifted per caller row.
-/// A call's definition and the frame its body renders under: each
-/// parameter bound to what its argument is bound to, a wildcard or a
-/// variable not yet bound leaving it free.
 /// The condition a called definition names; a figure here is unvalidated
 /// IR, since the checker refuses a figure called as a condition.
 fn condition_body(def: &Definition) -> Result<&Prop, CompileReason> {
@@ -3310,6 +3298,9 @@ fn value_call_frame<'a>(
     Ok((body, frame))
 }
 
+/// A call's definition and the frame its body renders under: each
+/// parameter bound to what its argument is bound to, a wildcard or a
+/// variable not yet bound leaving it free.
 fn call_frame<'a>(
     name: &DefinitionName,
     args: &[Term],
@@ -3374,12 +3365,16 @@ fn render_defined(
             .iter()
             .any(|arg| matches!(arg, Term::Var(x) if !env.contains_key(x)))
         {
-            if ctx.binding_calls {
+            if !ctx.binding_calls {
+                return Err(CompileReason::SumShape {
+                    detail: "a defined call under a sum that binds a parameter",
+                });
+            }
+            let (def, _) = call_frame(name, args, &env, ctx)?;
+            if !matches_are_distinct(def, args)? {
                 return render_binding_call(name, args, env, ctx);
             }
-            return Err(CompileReason::SumShape {
-                detail: "a defined call under a sum that binds a parameter",
-            });
+            return render_inlined(name, args, env, ctx);
         }
         let (def, frame) = call_frame(name, args, &env, ctx)?;
         let body = condition_body(def)?;
@@ -3397,17 +3392,74 @@ fn render_defined(
             ..Rendered::default()
         });
     }
-    let (def, frame) = call_frame(name, args, &env, ctx)?;
-    let body = condition_body(def)?;
+    let (def, _) = call_frame(name, args, &env, ctx)?;
     if ctx.in_domain
         && ctx.binding_calls
-        && matches!(body, Prop::Or(_))
+        && matches!(condition_body(def)?, Prop::Or(_))
         && args
             .iter()
             .any(|arg| matches!(arg, Term::Var(x) if !env.contains_key(x)))
     {
         return render_binding_call(name, args, env, ctx);
     }
+    render_inlined(name, args, env, ctx)
+}
+
+/// Whether a call's named arguments tell its body's matches apart, so no
+/// two matches are one projection: the body is claims, calls and tests
+/// joined, and each claim's and call's every position is a literal or a
+/// parameter the call does not hide. The record is a set, so a claim whose
+/// every position is fixed is one match. A declared `unique by` is not
+/// asked: an inherited record may not keep it.
+fn matches_are_distinct(def: &Definition, args: &[Term]) -> Result<bool, CompileReason> {
+    fn distinct(prop: &Prop, named: &BTreeSet<&Var>) -> bool {
+        match prop {
+            Prop::And(ps) => ps.iter().all(|p| distinct(p, named)),
+            Prop::Claim { args, .. } | Prop::Defined { args, .. } => {
+                args.iter().all(|arg| match arg {
+                    Term::Literal(_) => true,
+                    Term::Var(v) => named.contains(v),
+                    Term::Wildcard | Term::Actor | Term::DecidedAt => false,
+                })
+            }
+            // Tests of one match: each holds or does not.
+            Prop::Not(_)
+            | Prop::Exists { .. }
+            | Prop::Implies { .. }
+            | Prop::Forall { .. }
+            | Prop::Eq(..)
+            | Prop::Neq(..)
+            | Prop::Compare { .. } => true,
+            Prop::Or(_) | Prop::Xor(..) | Prop::Pre(_) | Prop::In(..) => false,
+        }
+    }
+    let named = def
+        .parameters
+        .iter()
+        .zip(args)
+        .filter(|(_, arg)| !matches!(arg, Term::Wildcard))
+        .map(|(param, _)| param)
+        .collect();
+    Ok(distinct(condition_body(def)?, &named))
+}
+
+/// A call as its body written in its place. The body renders under the
+/// call's frame alone: a parameter bound to a caller column or a literal,
+/// an unbound one free for the body to bind. Its joins and conjuncts join
+/// the caller's chain for truth and bindings; only the parameters project
+/// back to the caller (a bound one already agreed, an unbound one binds
+/// its argument, a repeated argument must agree, a wildcard receives
+/// nothing), so the body's own variables never escape. The kernel
+/// evaluates the body whole for each caller binding, so its error plan
+/// is a second rendering under fresh aliases, lifted per caller row.
+fn render_inlined(
+    name: &DefinitionName,
+    args: &[Term],
+    env: Env,
+    ctx: &mut Ctx<'_>,
+) -> Result<Rendered, CompileReason> {
+    let (def, frame) = call_frame(name, args, &env, ctx)?;
+    let body = condition_body(def)?;
     // Where nothing in a domain is bound yet, at its start or past
     // conditions that bind nothing, the body is evaluated as if written
     // there, and its rows are the domain's: each says itself whether it
@@ -3456,7 +3508,11 @@ fn render_defined(
     }
     if truth.closes_scope {
         return Err(CompileReason::SumShape {
-            detail: "a sum inside a defined call",
+            detail: if ctx.in_sum {
+                SUM_IN_A_BINDING_CALL
+            } else {
+                "a sum inside a defined call"
+            },
         });
     }
     let probes = if unbound_domain {
@@ -3529,11 +3585,16 @@ fn exclusive_literal_test(
     Ok(Some(format!("({})", tests.join(" OR "))))
 }
 
+const SUM_IN_A_BINDING_CALL: &str = "a called condition that works out a sum may only test names \
+     already found, so write the claim that supplies them first \
+     and the call after it";
+
 /// A defined call under a sum that binds a parameter, as the kernel
-/// counts it: each distinct projection of the call's arguments once. The
-/// body's branches (the disjuncts of an `or`, or the body itself) each
-/// render under the call frame and project the parameters as one tagged
-/// array; their `UNION ALL` is the kernel's concatenation of matches, and
+/// counts it: each distinct projection of the arguments the call names
+/// once. A hidden one tells no two apart, and one already bound is the
+/// same in every match, so neither is a key. The body's branches (the
+/// disjuncts of an `or`, or the body itself) each render under the call
+/// frame and project the parameters as one tagged array; their `UNION ALL` is the kernel's concatenation of matches, and
 /// `DISTINCT ON` the projection's keys is its deduplication, by the
 /// kernel's equality. The unbound arguments then read the synthetic
 /// table's columns as a claim's. The kernel evaluates every branch whole
@@ -3569,9 +3630,7 @@ fn render_binding_call(
         let r = outside_consequent(ctx, |ctx| render_prop(branch, frame.clone(), ctx))?;
         if r.closes_scope {
             return Err(CompileReason::SumShape {
-                detail: "a called condition that works out a sum may only test names \
-                         already found, so write the claim that supplies them first \
-                         and the call after it",
+                detail: SUM_IN_A_BINDING_CALL,
             });
         }
         raising.extend(r.probes.iter().cloned());
@@ -3609,8 +3668,11 @@ fn render_binding_call(
     let alias = format!("c{}", ctx.counter);
     ctx.counter += 1;
     let pseudo = PredicateName::from(format!("{CALL_TABLE_PREFIX}{name}"));
-    let seeks: Vec<String> = (0..def.parameters.len())
-        .map(|i| seek_expression("u.", i))
+    let seeks: Vec<String> = args
+        .iter()
+        .enumerate()
+        .filter(|(_, arg)| matches!(arg, Term::Var(x) if !env.contains_key(x)))
+        .map(|(i, _)| seek_expression("u.", i))
         .collect();
     let item = format!(
         "LATERAL (SELECT DISTINCT ON ({seeks}) u.arguments FROM ({union}) u ORDER BY {seeks}) {alias}",
