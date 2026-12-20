@@ -1220,21 +1220,22 @@ fn against_refuses_a_predicate_declared_with_other_fields() {
     let out = check_against(one.path(), &[other.path()], &[]);
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        !out.status.success() && stderr.contains("would read one field of the other's claims"),
+        !out.status.success() && stderr.contains("only one of them can commit here"),
         "{stderr}"
     );
 
-    // Another name for the same position is no conflict.
+    // Another name for the same position: nothing here can tell it from an
+    // exchange under fresh names, so it is one too.
     let renamed = temp_morph(
         "program renamed\npredicate Limit(desk: Subject, ceiling: Decimal)\n\
          predicate Seen(desk: Subject)\n\
          transformation note(desk):\n    require Limit(desk, _)\n    admit Seen(desk)\n",
     );
-    let out = check_against(narrow.path(), &[renamed.path()], &["--strict"]);
+    let out = check_against(narrow.path(), &[renamed.path()], &[]);
+    let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        out.status.success() && out.stderr.is_empty(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+        !out.status.success() && stderr.contains("only one of them can commit here"),
+        "{stderr}"
     );
 }
 

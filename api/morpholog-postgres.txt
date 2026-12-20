@@ -56,7 +56,6 @@ impl core::marker::Unpin for morpholog_postgres::testing::AlwaysTransient
 impl core::marker::UnsafeUnpin for morpholog_postgres::testing::AlwaysTransient
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::testing::AlwaysTransient
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::testing::AlwaysTransient
-pub async fn morpholog_postgres::testing::accept_program(&sqlx_postgres::PgPool, &morpholog_core::prepared::PreparedProgram) -> core::result::Result<(), morpholog_postgres::PgError>
 pub async fn morpholog_postgres::testing::accept_seeded_claims(&sqlx_postgres::PgPool) -> core::result::Result<(), morpholog_postgres::PgError>
 pub async fn morpholog_postgres::testing::activate(&sqlx_postgres::PgPool) -> core::result::Result<(), morpholog_postgres::PgError>
 pub async fn morpholog_postgres::testing::build_state_snapshot(&sqlx_postgres::PgPool, uuid::Uuid) -> core::result::Result<bool, morpholog_postgres::PgError>
@@ -139,22 +138,6 @@ impl core::marker::Unpin for morpholog_postgres::AuditAttestation
 impl core::marker::UnsafeUnpin for morpholog_postgres::AuditAttestation
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::AuditAttestation
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::AuditAttestation
-pub enum morpholog_postgres::Baseline<'a>
-pub morpholog_postgres::Baseline::Declared(&'a str)
-pub morpholog_postgres::Baseline::Recorded
-impl<'a> core::clone::Clone for morpholog_postgres::Baseline<'a>
-pub fn morpholog_postgres::Baseline<'a>::clone(&self) -> morpholog_postgres::Baseline<'a>
-impl<'a> core::clone::TrivialClone for morpholog_postgres::Baseline<'a>
-impl<'a> core::fmt::Debug for morpholog_postgres::Baseline<'a>
-pub fn morpholog_postgres::Baseline<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<'a> core::marker::Copy for morpholog_postgres::Baseline<'a>
-impl<'a> core::marker::Freeze for morpholog_postgres::Baseline<'a>
-impl<'a> core::marker::Send for morpholog_postgres::Baseline<'a>
-impl<'a> core::marker::Sync for morpholog_postgres::Baseline<'a>
-impl<'a> core::marker::Unpin for morpholog_postgres::Baseline<'a>
-impl<'a> core::marker::UnsafeUnpin for morpholog_postgres::Baseline<'a>
-impl<'a> core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::Baseline<'a>
-impl<'a> core::panic::unwind_safe::UnwindSafe for morpholog_postgres::Baseline<'a>
 pub enum morpholog_postgres::CheckpointMatch
 pub morpholog_postgres::CheckpointMatch::Differs
 pub morpholog_postgres::CheckpointMatch::Differs::pack: morpholog_postgres::ReceiptCheckpoint
@@ -444,10 +427,8 @@ impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::MigrateMode
 pub enum morpholog_postgres::MisfitKind
 pub morpholog_postgres::MisfitKind::FieldCount
 pub morpholog_postgres::MisfitKind::FieldKind
-pub morpholog_postgres::MisfitKind::FieldMoved
+pub morpholog_postgres::MisfitKind::FieldName
 pub morpholog_postgres::MisfitKind::FieldsUnknown
-pub morpholog_postgres::MisfitKind::NeverCommitted
-pub morpholog_postgres::MisfitKind::Retired
 impl core::clone::Clone for morpholog_postgres::MisfitKind
 pub fn morpholog_postgres::MisfitKind::clone(&self) -> morpholog_postgres::MisfitKind
 impl core::clone::TrivialClone for morpholog_postgres::MisfitKind
@@ -2136,7 +2117,7 @@ impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::MigrationRepor
 pub struct morpholog_postgres::Misfit
 pub morpholog_postgres::Misfit::kind: morpholog_postgres::MisfitKind
 pub morpholog_postgres::Misfit::message: alloc::string::String
-pub morpholog_postgres::Misfit::predicate: core::option::Option<morpholog_core::ir::PredicateName>
+pub morpholog_postgres::Misfit::predicate: morpholog_core::ir::PredicateName
 impl core::clone::Clone for morpholog_postgres::Misfit
 pub fn morpholog_postgres::Misfit::clone(&self) -> morpholog_postgres::Misfit
 impl core::cmp::Eq for morpholog_postgres::Misfit
@@ -3334,6 +3315,7 @@ pub fn morpholog_postgres::compute_idempotency_key(uuid::Uuid, &morpholog_core::
 pub async fn morpholog_postgres::coverage_replay(&sqlx_postgres::PgPool, &morpholog_core::validate::ValidatedProgram<'_>) -> core::result::Result<morpholog_core::coverage::CoverageReport, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::create_checkpoint(&sqlx_postgres::PgPool, core::option::Option<&morpholog_postgres::CheckpointSigner>, core::option::Option<uuid::Uuid>) -> core::result::Result<morpholog_postgres::CheckpointOutcome, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::databases_also_reached(&sqlx_postgres::PgPool, &morpholog_postgres::DeploymentRoles) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, morpholog_postgres::PgError>
+pub async fn morpholog_postgres::declare_fields(&sqlx_postgres::PgPool, &[morpholog_core::prepared::PreparedProgram], core::option::Option<&str>) -> core::result::Result<(), morpholog_postgres::PgError>
 pub fn morpholog_postgres::declared_fields(&morpholog_core::ir::PredicateDecl) -> alloc::string::String
 pub async fn morpholog_postgres::deployment_identity(&sqlx_postgres::PgPool) -> core::result::Result<morpholog_postgres::DeploymentIdentity, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::deployment_roles(&sqlx_postgres::PgPool) -> core::result::Result<core::option::Option<morpholog_postgres::DeploymentRoles>, morpholog_postgres::PgError>
@@ -3341,7 +3323,6 @@ pub async fn morpholog_postgres::direct_members(&sqlx_postgres::PgPool, &morphol
 pub fn morpholog_postgres::document_pack_head(&[u8]) -> core::option::Option<morpholog_postgres::PackHead>
 pub async fn morpholog_postgres::drop_schema(&sqlx_postgres::PgPool) -> core::result::Result<morpholog_postgres::DroppedSchema, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::earliest_pending_retry(&sqlx_postgres::PgPool, &str) -> core::result::Result<core::option::Option<jiff::timestamp::Timestamp>, morpholog_postgres::PgError>
-pub async fn morpholog_postgres::establish_baseline(&sqlx_postgres::PgPool, &morpholog_core::prepared::PreparedProgram, morpholog_postgres::Baseline<'_>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<core::option::Option<alloc::string::String>>>, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::explain_acts_against_pg(&sqlx_postgres::PgPool, &morpholog_postgres::PgProgram, &[morpholog_postgres::Proposal]) -> core::result::Result<alloc::vec::Vec<morpholog_core::explain::Explanation>, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::export_pack(&sqlx_postgres::PgPool, core::option::Option<i64>) -> core::result::Result<morpholog_postgres::EvidencePack, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::export_selective(&sqlx_postgres::PgPool, core::option::Option<i64>, &[uuid::Uuid]) -> core::result::Result<morpholog_postgres::SelectiveEvidencePack, morpholog_postgres::PgError>

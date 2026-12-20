@@ -1,11 +1,11 @@
-//! A programme in flight while another gives one of its predicates other
-//! fields.
+//! A proposal under way while the owner gives a predicate other fields.
 //!
-//! The predicate is empty when the other programme is checked, so nothing
-//! in its way shows the claim the first is about to write. Both read the
-//! record of fitted programmes inside a serializable transaction, so
-//! PostgreSQL lets the two stand only in an order where neither misread
-//! the other. Each test stops one at a different point.
+//! What must hold is that no claim is stored in fields nobody reads any
+//! more. Both sides run in serializable transactions and each reads what
+//! the other writes, so PostgreSQL lets them stand only in an order where
+//! that is so. It is not that nothing of the old rules commits later: a
+//! proposal that touches none of the changed predicates counts as before
+//! the change.
 //!
 //! The attacker capability modelled is none: honest processes that
 //! overlap. `DATABASE_URL`-gated.
@@ -16,11 +16,16 @@ use sqlx::PgPool;
 use tokio::sync::oneshot;
 
 use crate::propose::{propose_against_pg_holding, propose_against_pg_pausing};
-use crate::{MisfitKind, PgError, PgProgram, PgProposalOutcome, Proposal, propose_against_pg};
+use crate::{
+    MisfitKind, PgError, PgProgram, PgProposalOutcome, Proposal, declare_fields, propose_against_pg,
+};
 
 const BEFORE: &str = "program clients
 predicate Blocked(client: Subject)
 predicate Order(order: Subject, client: Subject)
+predicate Note(client: Subject)
+transformation note(client):
+    admit Note(client)
 transformation block(client):
     admit Blocked(client)
 transformation place(order, client):
@@ -31,6 +36,9 @@ transformation place(order, client):
 const AFTER: &str = "program clients
 predicate Blocked(client: Subject, reason: Subject)
 predicate Order(order: Subject, client: Subject)
+predicate Note(client: Subject)
+transformation note(client):
+    admit Note(client)
 transformation block(client):
     admit Blocked(client, #unpaid)
 transformation place(order, client):
@@ -77,86 +85,108 @@ async fn blocked(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-/// The old rules block a client and, before they commit, the new rules
-/// are activated and commit an order. The block must not commit: the new
-/// rules would never see it.
-async fn activated_meanwhile(held_after_decide: bool) {
+/// The old rules propose `held` and, before it commits, the owner gives
+/// `Blocked` other fields and the new rules commit.
+async fn changed_meanwhile(
+    held: &Proposal,
+    after_decide: bool,
+) -> (PgPool, Result<PgProposalOutcome, PgError>) {
     let pool = pool().await;
     let (before, after) = (programme(BEFORE), programme(AFTER));
     assert!(committed(
         &propose_against_pg(&pool, &before, &place("o1")).await
     ));
-
-    let block = act("block", vec![subj("acme")]);
     let (there, there_rx) = oneshot::channel::<()>();
     let (go, go_rx) = oneshot::channel::<()>();
     let stop = async move || {
         there.send(()).unwrap();
         go_rx.await.unwrap();
     };
-    let held = async {
-        if held_after_decide {
-            propose_against_pg_holding(&pool, &before, &block, stop).await
+    let proposal = async {
+        if after_decide {
+            propose_against_pg_holding(&pool, &before, held, stop).await
         } else {
-            propose_against_pg_pausing(&pool, &before, &block, stop).await
+            propose_against_pg_pausing(&pool, &before, held, stop).await
         }
     };
-    let activation = async {
+    let change = async {
         there_rx.await.unwrap();
+        let declared = declare_fields(&pool, &[after.prepared().clone()], None).await;
         let outcome = propose_against_pg(&pool, &after, &place("o2")).await;
         go.send(()).unwrap();
-        outcome
+        (declared, outcome)
     };
-    let (held, activation) = tokio::join!(held, activation);
-    assert!(committed(&activation), "{activation:?}");
+    let (outcome, (declared, after)) = tokio::join!(proposal, change);
+    declared.unwrap();
+    assert!(committed(&after), "{after:?}");
+    // Whatever became of it, the next one is told.
+    match propose_against_pg(&pool, &before, held).await {
+        Err(PgError::ProgramDoesNotFit { misfits, .. }) => {
+            assert_eq!(misfits[0].kind, MisfitKind::FieldCount);
+        }
+        other => panic!("the old rules are refused: {other:?}"),
+    }
+    (pool, outcome)
+}
+
+/// A block in the old fields must not commit: the new rules would never
+/// see it.
+async fn a_block_in_the_old_fields(after_decide: bool) {
+    let (pool, outcome) = changed_meanwhile(&act("block", vec![subj("acme")]), after_decide).await;
     assert!(
-        matches!(held, Err(PgError::SerializationFailure)),
-        "a retryable abort, not a success or a lost answer: {held:?}"
+        matches!(outcome, Err(PgError::SerializationFailure)),
+        "a retryable abort, not a success or a lost answer: {outcome:?}"
     );
     assert_eq!(blocked(&pool).await, 0, "its claim went with it");
-    // The retry is told why.
-    match propose_against_pg(&pool, &before, &block).await {
-        Err(PgError::ProgramDoesNotFit { misfits, .. }) => {
-            assert_eq!(misfits[0].kind, MisfitKind::Retired);
-        }
-        other => panic!("the retired rules are refused: {other:?}"),
-    }
+}
+
+/// A note is the same under both rules. It may commit after the change, as
+/// if before it, and leaves nothing the new rules misread.
+#[tokio::test]
+async fn a_proposal_that_touches_nothing_changed_may_still_commit() {
+    let (pool, outcome) = changed_meanwhile(&act("note", vec![subj("acme")]), true).await;
+    assert!(
+        committed(&outcome) || matches!(outcome, Err(PgError::SerializationFailure)),
+        "{outcome:?}"
+    );
+    assert_eq!(blocked(&pool).await, 0);
 }
 
 #[tokio::test]
-async fn rules_replaced_after_a_proposal_decided_cannot_commit_it() {
-    activated_meanwhile(true).await;
+async fn fields_changed_after_a_proposal_decided_stop_its_claim() {
+    a_block_in_the_old_fields(true).await;
 }
 
 #[tokio::test]
-async fn rules_replaced_after_a_proposal_read_its_claims_cannot_commit_it() {
-    activated_meanwhile(false).await;
+async fn fields_changed_after_a_proposal_read_its_claims_stop_its_claim() {
+    a_block_in_the_old_fields(false).await;
 }
 
-/// The other order: the new rules have been checked and wait to be
-/// recorded while the old ones block a client. The block stands, so the
-/// check is run again and refuses the new rules.
+/// The other order: the owner's change has been compared and waits to
+/// commit while the old rules block a client. The block stands, so the
+/// change does not.
 #[tokio::test]
-async fn a_claim_admitted_during_a_check_is_seen_by_it() {
+async fn a_claim_admitted_during_a_change_stops_it() {
     let pool = pool().await;
     let (before, after) = (programme(BEFORE), programme(AFTER));
     assert!(committed(
         &propose_against_pg(&pool, &before, &place("o1")).await
     ));
 
-    let mut check = crate::txn::begin_isolated_tx(&pool, crate::txn::TxIsolation::Serializable)
+    let mut change = crate::txn::begin_isolated_tx(&pool, crate::txn::TxIsolation::Serializable)
         .await
         .unwrap();
-    let misfits: serde_json::Value = sqlx::query_scalar("SELECT morpholog.fit_program($1, $2)")
-        .bind(after.prepared().model_hash())
-        .bind(crate::fit::declares(after.prepared().program()))
-        .fetch_one(&mut *check)
-        .await
-        .unwrap();
+    let misfits: serde_json::Value =
+        sqlx::query_scalar("SELECT morpholog.declare_fields($1, $2, NULL)")
+            .bind(crate::fit::declares(after.prepared().program()))
+            .bind([after.prepared().model_hash()])
+            .fetch_one(&mut *change)
+            .await
+            .unwrap();
     assert_eq!(misfits, serde_json::json!([]), "no claim is in its way yet");
     let block = act("block", vec![subj("acme")]);
     assert!(committed(&propose_against_pg(&pool, &before, &block).await));
-    let late = check.commit().await.unwrap_err();
+    let late = change.commit().await.unwrap_err();
     assert_eq!(
         late.as_database_error().unwrap().code().as_deref(),
         Some("40001")

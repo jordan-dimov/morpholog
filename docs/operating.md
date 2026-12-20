@@ -108,11 +108,13 @@ The binary moves, the programmes do not. The full account is
     refresh on the new binary too. A derived claim that now errs fails
     the refresh, and the rows the old binary computed stay in place until
     the programme is fixed and the refresh succeeds.
-13. `morpholog provision baseline a.morph b.morph --database-url "$DATABASE_URL"`,
-    once, on the upgrade from v0.0.24 or before, as the role that ran
-    `migrate`. The programme of the last commit names the fields of its
-    claims by running, so a database with one programme can skip this;
-    with several, the others are refused until it is done
+13. On the upgrade from v0.0.24 or before, once, as the role that ran
+    `migrate`: `morpholog provision baseline old.morph a.morph b.morph
+    --database-url "$DATABASE_URL"`, with every programme file that
+    admitted claims the database still holds, old versions included. A
+    database that only ever had one version of one programme can skip
+    this. Otherwise proposals are refused until it is done, and the
+    refusal names the missing hashes
     ([a programme must fit to commit](embedder-integration.md#a-programme-must-fit-to-commit)).
 14. Start every process on the new binary.
 

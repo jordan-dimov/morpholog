@@ -1,9 +1,10 @@
 //! A database the v0.0.24 release wrote, upgraded under sessions of that
 //! release that keep running. Its rules read claims by position and it did
 //! not look at field names, so a file with two fields exchanged paid a
-//! request its director only asked for. After the migration the session on
-//! the rules in force goes on; the one on the exchanged file commits
-//! nothing more, and neither does this release with that file.
+//! request its director only asked for. The migration takes nobody's word
+//! for what the fields are, least of all the last to commit: each claim's
+//! record names the rules that admitted it, and where that settles nothing
+//! the owner has to say.
 //!
 //! The attacker capability modelled is none: a deployment of the wrong
 //! file, by processes that know nothing of this release.
@@ -17,7 +18,7 @@
 mod common;
 
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
@@ -149,154 +150,200 @@ impl Drop for Session {
     }
 }
 
+/// A database of its own that the release made, dropped at the end.
+struct Upgrade {
+    old: PathBuf,
+    admin: PgPool,
+    name: String,
+    url: String,
+}
+
+impl Upgrade {
+    async fn new(old: &Path, label: &str) -> Self {
+        let base = morpholog_postgres::with_connection_defaults(&common::database_url());
+        let name = format!("morpholog_cli_v0024_{label}_{}", std::process::id());
+        let admin = PgPool::connect(&common::with_database(&base, "postgres"))
+            .await
+            .unwrap();
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+            format!("CREATE DATABASE {name}"),
+        ] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+        let url = common::with_database(&base, &name);
+        let init = run(old, &url, &["init"]);
+        assert!(init.status.success(), "{}", stderr(&init));
+        Self {
+            old: old.to_path_buf(),
+            admin,
+            name,
+            url,
+        }
+    }
+
+    fn session(&self, file: &Path) -> Session {
+        Session::open(&self.old, &self.url, file)
+    }
+
+    /// This release's binary on the database.
+    fn new_run(&self, args: &[&str]) -> Output {
+        run(Path::new(common::bin()), &self.url, args)
+    }
+
+    fn new_act(&self, file: &Path, name: &str, args: &Value) -> Value {
+        act(Path::new(common::bin()), &self.url, file, name, args)
+    }
+
+    fn migrate(&self) {
+        let migrated = self.new_run(&["migrate"]);
+        assert!(migrated.status.success(), "{}", stderr(&migrated));
+    }
+
+    async fn paid(&self) -> i64 {
+        let pool = PgPool::connect(&self.url).await.unwrap();
+        let paid = sqlx::query_scalar(
+            "SELECT count(*) FROM morpholog.claims WHERE predicate_name = 'Paid'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        paid
+    }
+
+    async fn drop_it(self) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+            self.name
+        )))
+        .execute(&self.admin)
+        .await
+        .unwrap();
+    }
+}
+
+fn asked(request: &str) -> Value {
+    json!({"request": request, "requested_by": "director"})
+}
+
+fn pay(request: &str) -> Value {
+    json!({ "request": request })
+}
+
+/// Not `outcome_unknown`: the caller learns that nothing was written.
+fn refused_for(answer: &Value, why: &str) {
+    assert_eq!(answer["code"], "not_committed", "{answer}");
+    assert!(answer["error"].as_str().unwrap().contains(why), "{answer}");
+}
+
+const NOT_CHECKED: &str = "has not been checked against the claims";
+const UNKNOWN: &str = "nothing says what the fields of the stored `Approval` claims are";
+
+/// The exchanged file pays `r1`, and either file commits last.
+async fn the_exchanged_file_pays_nothing_more(old: &Path, it_committed_last: bool) {
+    let right = common::write_fixture("right", IN_FORCE);
+    let exchanged = common::write_fixture("exchanged", EXCHANGED);
+    let (right_file, wrong_file) = (right.to_str().unwrap(), exchanged.to_str().unwrap());
+    let label = if it_committed_last { "wrong" } else { "right" };
+    let db = Upgrade::new(old, label).await;
+    let mut right_session = db.session(&right);
+    let mut wrong_session = db.session(&exchanged);
+    for request in ["r1", "r2"] {
+        let approved = right_session.act("approve", asked(request));
+        assert_eq!(approved["status"], "committed");
+    }
+    let rejected = right_session.act("pay", pay("r1"));
+    assert_eq!(rejected["status"], "rejected");
+    let paid = wrong_session.act("pay", pay("r1"));
+    assert_eq!(paid["status"], "committed", "the defect");
+    if !it_committed_last {
+        let approved = right_session.act("approve", asked("r3"));
+        assert_eq!(approved["status"], "committed");
+    }
+    db.migrate();
+
+    // The release's processes still run. Nobody has been checked yet.
+    refused_for(&wrong_session.act("pay", pay("r2")), NOT_CHECKED);
+    refused_for(&right_session.act("approve", asked("r4")), NOT_CHECKED);
+    // This release does not let either file speak for the other's claims,
+    // and the two files do not agree.
+    refused_for(&db.new_act(&exchanged, "pay", &pay("r2")), UNKNOWN);
+    refused_for(
+        &db.new_act(&right, "approve", &asked("r4")),
+        "stored `Paid` claims",
+    );
+    for files in [
+        vec![wrong_file],
+        vec![right_file],
+        vec![right_file, wrong_file],
+        vec![wrong_file, right_file],
+    ] {
+        let refused = db.new_run(&[&["provision", "baseline"], &files[..]].concat());
+        assert!(!refused.status.success(), "{files:?}");
+    }
+    let checked = db.new_run(&["check", wrong_file, "--database-url", &db.url]);
+    assert!(!checked.status.success() && stderr(&checked).contains(UNKNOWN));
+
+    // The owner says which one is right, and it alone goes on, the process
+    // of the old release included.
+    let reason = ["--declare", "the exchanged file was a mistake"];
+    let declared = db.new_run(&[&["provision", "baseline", right_file], &reason[..]].concat());
+    assert!(declared.status.success(), "{}", stderr(&declared));
+    refused_for(&right_session.act("approve", asked("r4")), NOT_CHECKED);
+    let approved = db.new_act(&right, "approve", &asked("r4"));
+    assert_eq!(approved["status"], "committed", "{approved}");
+    let approved = right_session.act("approve", asked("r5"));
+    assert_eq!(approved["status"], "committed", "{approved}");
+    refused_for(&wrong_session.act("pay", pay("r2")), NOT_CHECKED);
+    refused_for(
+        &db.new_act(&exchanged, "pay", &pay("r2")),
+        "its fields here are (request: Subject, approved_by: Subject, requested_by: Subject)",
+    );
+    let verified = db.new_run(&["audit", "verify"]);
+    assert!(verified.status.success(), "{}", stderr(&verified));
+    assert_eq!(db.paid().await, 1, "only the release paid");
+    drop((right_session, wrong_session));
+    db.drop_it().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn a_running_release_keeps_its_rules_and_cannot_commit_the_wrong_ones() {
+async fn rules_that_misread_the_claims_do_not_become_the_baseline() {
     let Some(old) = common::release_binary(RELEASE, ASSETS) else {
         return;
     };
-    let new = Path::new(common::bin());
-    let base = morpholog_postgres::with_connection_defaults(&common::database_url());
-    let name = format!("morpholog_cli_v0024_{}", std::process::id());
-    let admin = PgPool::connect(&common::with_database(&base, "postgres"))
-        .await
-        .unwrap();
-    for sql in [
-        format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
-        format!("CREATE DATABASE {name}"),
-    ] {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-            .execute(&admin)
-            .await
-            .unwrap();
-    }
-    let url = common::with_database(&base, &name);
-    let in_force = common::write_fixture("in_force", IN_FORCE);
-    let exchanged = common::write_fixture("exchanged", EXCHANGED);
-    let (file, wrong) = (in_force.to_str().unwrap(), exchanged.to_str().unwrap());
-    let init = run(&old, &url, &["init"]);
-    assert!(init.status.success(), "{}", stderr(&init));
+    the_exchanged_file_pays_nothing_more(&old, true).await;
+    the_exchanged_file_pays_nothing_more(&old, false).await;
+}
 
-    // Under the release alone: the director asked, the clerk approved, and
-    // the exchanged file pays.
-    let mut right = Session::open(&old, &url, &in_force);
-    let mut swapped = Session::open(&old, &url, &exchanged);
-    let asked = |request: &str| json!({"request": request, "requested_by": "director"});
-    for request in ["r1", "r2"] {
-        assert_eq!(right.act("approve", asked(request))["status"], "committed");
-    }
-    let pay = |request: &str| json!({ "request": request });
-    assert_eq!(right.act("pay", pay("r1"))["status"], "rejected");
-    assert_eq!(swapped.act("pay", pay("r1"))["status"], "committed");
-    assert_eq!(right.act("approve", asked("r3"))["status"], "committed");
-
-    let migrated = run(new, &url, &["migrate"]);
-    assert!(migrated.status.success(), "{}", stderr(&migrated));
-
-    // The release's own processes, still running.
-    assert_eq!(right.act("approve", asked("r4"))["status"], "committed");
-    let refused = swapped.act("pay", pay("r2"));
-    let pool = PgPool::connect(&url).await.unwrap();
-    let paid = async || -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM morpholog.claims WHERE predicate_name = 'Paid'")
-            .fetch_one(&pool)
-            .await
-            .unwrap()
+/// A database that only ever had one programme needs nothing: its own
+/// record proves what the fields are.
+#[tokio::test(flavor = "current_thread")]
+async fn a_database_with_one_programme_upgrades_without_a_word() {
+    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+        return;
     };
-    let paid_by_the_release = paid().await;
-
-    // This release, before anyone says what the fields are: only the rules
-    // in force may.
-    let before_baseline = act(new, &url, &exchanged, "pay", &pay("r2"));
-    let checked = run(new, &url, &["check", wrong, "--database-url", &url]);
-    let baseline_wrong = run(new, &url, &["provision", "baseline", wrong]);
+    let file = common::write_fixture("only", IN_FORCE);
     let edited = common::write_fixture(
         "edited",
         &IN_FORCE.replace("approved_by_the_director:", "the_director_approved:"),
     );
-    let baseline_unknown = run(
-        new,
-        &url,
-        &["provision", "baseline", edited.to_str().unwrap()],
-    );
-    let baseline = run(new, &url, &["provision", "baseline", file]);
-    // And after it.
-    let after_baseline = act(new, &url, &exchanged, "pay", &pay("r2"));
-    let declared_wrong = run(
-        new,
-        &url,
-        &["provision", "baseline", wrong, "--declare", "we think so"],
-    );
-    let checked_after = run(new, &url, &["check", file, "--database-url", &url]);
-    let edited_rules = act(new, &url, &edited, "approve", &asked("r5"));
-    let verified = run(new, &url, &["audit", "verify"]);
-    let still = swapped.act("pay", pay("r3"));
-    let paid_at_the_end = paid().await;
-    drop((right, swapped));
-    pool.close().await;
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-
-    for answer in [&refused, &still] {
-        // Not `outcome_unknown`: the caller learns that nothing was written.
-        assert_eq!(answer["code"], "not_committed", "{answer}");
-        assert!(
-            answer["error"]
-                .as_str()
-                .unwrap()
-                .contains("has not been checked against the claims"),
-            "{answer}"
-        );
+    let db = Upgrade::new(&old, "one").await;
+    let mut session = db.session(&file);
+    let approved = session.act("approve", asked("r1"));
+    assert_eq!(approved["status"], "committed");
+    db.migrate();
+    // New rules cannot vouch for claims they did not admit.
+    refused_for(&db.new_act(&edited, "approve", &asked("r2")), UNKNOWN);
+    for (rules, request) in [(&file, "r2"), (&edited, "r3")] {
+        let approved = db.new_act(rules, "approve", &asked(request));
+        assert_eq!(approved["status"], "committed", "{approved}");
     }
-    assert_eq!((paid_by_the_release, paid_at_the_end), (1, 1));
-    assert_eq!(
-        before_baseline["code"], "not_committed",
-        "{before_baseline}"
-    );
-    assert!(
-        before_baseline["error"]
-            .as_str()
-            .unwrap()
-            .contains("provision baseline"),
-        "{before_baseline}"
-    );
-    assert!(!checked.status.success() && stderr(&checked).contains("provision baseline"));
-    assert!(
-        !baseline_wrong.status.success()
-            && stderr(&baseline_wrong).contains("the rules in force here before"),
-        "{}",
-        stderr(&baseline_wrong)
-    );
-    assert!(
-        !baseline_unknown.status.success()
-            && stderr(&baseline_unknown).contains("never committed here"),
-        "{}",
-        stderr(&baseline_unknown)
-    );
-    assert!(baseline.status.success(), "{}", stderr(&baseline));
-    let said = String::from_utf8_lossy(&baseline.stdout).into_owned();
-    assert!(
-        said.contains("`Paid` also holds claims admitted under sha256:")
-            && !said.contains("`Approval`"),
-        "{said}"
-    );
-    for answer in [
-        after_baseline["error"].as_str().unwrap(),
-        &stderr(&declared_wrong),
-    ] {
-        assert!(
-            answer.contains(
-                "field `requested_by` of predicate `Approval` is declared at position 2, but the \
-                 stored claims hold it at position 3"
-            ),
-            "{answer}"
-        );
-    }
-    assert!(!declared_wrong.status.success());
-    assert!(checked_after.status.success(), "{}", stderr(&checked_after));
-    assert_eq!(edited_rules["status"], "committed", "{edited_rules}");
-    assert!(verified.status.success(), "{}", stderr(&verified));
+    let approved = session.act("approve", asked("r4"));
+    assert_eq!(approved["status"], "committed", "{approved}");
+    drop(session);
+    db.drop_it().await;
 }

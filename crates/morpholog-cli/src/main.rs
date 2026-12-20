@@ -893,38 +893,38 @@ pub(crate) enum ProvisionCmd {
     /// their union, a conflict in one applies nothing for any, and
     /// `--prune` acts once, after all of them are recorded.
     Indexes(ProvisionIndexesArgs),
-    /// Say what the fields of the stored claims are, from the rules they
-    /// were admitted under.
+    /// Say what the fields of the stored claims are, or change them.
     ///
     /// Claims carry no field names, so a commit is accepted only under
-    /// rules checked against what the claims' fields are. A new database
-    /// learns them as it goes, and one upgraded with its rules unchanged
-    /// learns them when those rules next run. This is for the other cases:
-    /// new rules on a database upgraded from before v0.0.25, several
-    /// programmes on one such database, and going back to rules that newer
-    /// ones replaced.
+    /// rules that declare the fields this database knows. It learns them
+    /// from the first programme to commit a predicate, and no proposal
+    /// changes them. This does, and only the schema's owner can run it:
+    /// after an upgrade from before v0.0.25, when claims were admitted
+    /// under more than one version of the rules; and to rename the fields
+    /// of a predicate or, while it has no claims, to give it others.
     ///
-    /// Name every programme that is in force, as it last committed here.
-    /// Each must have committed on this database, and every stored claim is
-    /// checked against what it declares; a misfit is refused. Run as the
-    /// schema's owner.
+    /// Name every programme file that admitted the claims, old versions
+    /// included. They are read for what they declare, not approved to run.
+    /// They must agree on each predicate they share, and all of it is
+    /// recorded or none. A claim that holds other kinds is always refused.
     Baseline(ProvisionBaselineArgs),
 }
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct ProvisionBaselineArgs {
-    /// The programmes in force, each a `.morph` file or a `.parts` manifest.
+    /// The programmes to read the fields from, each a `.morph` file or a
+    /// `.parts` manifest.
     #[arg(required = true, num_args = 1..)]
     pub(crate) files: Vec<std::path::PathBuf>,
 
     #[command(flatten)]
     pub(crate) db: DatabaseArgs,
 
-    /// When the rules the claims were admitted under are lost: take these
-    /// instead, on your word. The reason, your login and the moment are
-    /// recorded, with the hashes of the rules nobody could show. It settles
-    /// how the claims are read from here on, not what they meant before,
-    /// and a claim that does not fit is refused all the same.
+    /// Take these fields on your word, where claims exist and nothing
+    /// proves they were written this way: a rename, or rules that are lost
+    /// or do not agree. The reason, your login and the moment are recorded,
+    /// with the hashes of the rules nobody showed. It settles how the
+    /// claims are read from here on, not what they meant before.
     #[arg(long, value_name = "REASON",
           value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub(crate) declare: Option<String>,

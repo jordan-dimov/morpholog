@@ -113,7 +113,7 @@ pub(crate) async fn judge(
         crate::propose::resolve(prepared, &transition.transformation_name)
             .map_err(ProbeFailure::Pg)?;
 
-    crate::testing::accept_program(pool, prepared)
+    crate::testing::accept_seeded_claims(pool)
         .await
         .map_err(ProbeFailure::Pg)?;
     let (mut tx, _login_role, decided_at) =

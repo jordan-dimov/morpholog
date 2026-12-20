@@ -13,8 +13,8 @@ use std::io::Write;
 
 use anyhow::bail;
 use morpholog_postgres::{
-    Baseline, HistoryIndexEntry, IndexAction, PgError, PgProgram, ProvisionReport,
-    StatisticsAction, check_named_programs, establish_baseline, plan_history_index, plan_indexes,
+    HistoryIndexEntry, IndexAction, PgError, PgProgram, ProvisionReport, StatisticsAction,
+    check_named_programs, declare_fields, plan_history_index, plan_indexes,
     provision_history_index, provision_indexes,
 };
 
@@ -97,60 +97,30 @@ pub(crate) async fn indexes(args: ProvisionIndexesArgs) -> anyhow::Result<()> {
 }
 
 pub(crate) async fn baseline(args: ProvisionBaselineArgs) -> anyhow::Result<()> {
-    let mut waiting = Vec::with_capacity(args.files.len());
-    for file in &args.files {
-        waiting.push((file, prepare_or_report(&parse_or_report(file)?)?));
-    }
+    let programs = args
+        .files
+        .iter()
+        .map(|file| prepare_or_report(&parse_or_report(file)?))
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let pool = connect(&args.db.database_url).await?;
-    let baseline = match &args.declare {
-        Some(reason) => Baseline::Declared(reason),
-        None => Baseline::Recorded,
-    };
-    let mut out = out::stdout();
-    // The programme of the last commit goes first, wherever it was named,
-    // so one refused is asked again for as long as another is taken.
-    loop {
-        let mut refused = Vec::new();
-        let before = waiting.len();
-        for (file, prepared) in waiting {
-            match establish_baseline(&pool, &prepared, baseline).await {
-                Ok(unproven) => {
-                    writeln!(
-                        out,
-                        "baseline: {} ({})",
-                        prepared.program().name,
-                        prepared.model_hash()
-                    )?;
-                    for (predicate, by) in unproven {
-                        let by: Vec<&str> = by
-                            .iter()
-                            .map(|h| h.as_deref().unwrap_or("rules not recorded"))
-                            .collect();
-                        writeln!(
-                            out,
-                            "  `{predicate}` also holds claims admitted under {}; what its \
-                             fields meant to them is not known",
-                            by.join(", ")
-                        )?;
-                    }
-                }
-                Err(err @ PgError::ProgramDoesNotFit { .. }) => {
-                    refused.push((file, prepared, err));
-                }
-                Err(err) => return Err(err.into()),
-            }
-        }
-        if refused.is_empty() {
-            return Ok(());
-        }
-        if refused.len() == before {
-            for (file, _, err) in &refused {
-                eprintln!("error: {}: {err}", file.display());
-            }
+    match declare_fields(&pool, &programs, args.declare.as_deref()).await {
+        Ok(()) => {}
+        Err(err @ PgError::ProgramDoesNotFit { .. }) => {
+            eprintln!("error: {err}");
             return Err(AlreadyReported.into());
         }
-        waiting = refused.into_iter().map(|(f, p, _)| (f, p)).collect();
+        Err(err) => return Err(err.into()),
     }
+    let mut out = out::stdout();
+    for prepared in &programs {
+        writeln!(
+            out,
+            "baseline: {} ({})",
+            prepared.program().name,
+            prepared.model_hash()
+        )?;
+    }
+    Ok(())
 }
 
 /// The plan for a person. Not a machine surface: `--json` is. A check or

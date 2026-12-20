@@ -77,11 +77,6 @@ pub(crate) async fn observe(
     seeded.sort_by_key(|c| format!("{c:?}"));
     seeded.dedup();
     seed_claims(pool, &seeded).await;
-    // Some states hold kinds the programme does not declare, to compare what
-    // each route makes of them.
-    morpholog_postgres::testing::accept_program(pool, program.prepared())
-        .await
-        .unwrap();
     let outcome = match propose_against_pg(pool, program, &attested(transition)).await {
         Ok(outcome) => outcome,
         Err(PgError::Kernel(e)) => return RouteObservation::Kernel(e),

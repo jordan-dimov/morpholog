@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT morpholog.settle_program_fit($1, $2, true, true, $3) AS \"problems!\"",
+  "query": "SELECT morpholog.declare_fields($1, $2, $3) AS \"problems!\"",
   "describe": {
     "columns": [
       {
@@ -12,8 +12,8 @@
     ],
     "parameters": {
       "Left": [
-        "Text",
         "Jsonb",
+        "TextArray",
         "Text"
       ]
     },
@@ -21,5 +21,5 @@
       null
     ]
   },
-  "hash": "cbcfbc71a6ebf008fc23b0f7413996f636ce771ee367a5140753d8d8cf08c908"
+  "hash": "49c8705a86ef97acfb2e0867c62a38ecb78c6dfcc569e65e5fabf7f7d3aa205f"
 }

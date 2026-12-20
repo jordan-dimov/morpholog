@@ -6,34 +6,32 @@
 use crate::claims::{StoredShape, stored_kind};
 use crate::error::{PgError, classify, classify_checked_query};
 use crate::txn::{TxIsolation, begin_isolated_tx};
-use morpholog_core::{PredicateArgKind, PredicateDecl, PredicateName, PreparedProgram, Program};
+use morpholog_core::{
+    ArgDecl, PredicateArgKind, PredicateDecl, PredicateName, PreparedProgram, Program,
+};
 use serde::Deserialize;
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use std::collections::BTreeMap;
 
 /// One way a programme does not fit the claims a database holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Misfit {
-    /// The predicate it concerns; none for the programme as a whole.
-    pub predicate: Option<PredicateName>,
+    pub predicate: PredicateName,
     pub kind: MisfitKind,
     pub message: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MisfitKind {
-    /// Stored claims have another number of fields.
+    /// Another number of fields.
     FieldCount,
-    /// Stored claims hold another kind in a field.
+    /// A field of another kind or unit.
     FieldKind,
-    /// A field's name belongs to another position of the stored claims.
-    FieldMoved,
+    /// A field of another name: renamed, or exchanged with another, and
+    /// nothing here can tell which.
+    FieldName,
     /// Nothing says what the fields of the stored claims are.
     FieldsUnknown,
-    /// Another programme has since given one of its predicates other fields.
-    Retired,
-    /// Named as in force here, but it never committed here.
-    NeverCommitted,
 }
 
 impl std::fmt::Display for Misfit {
@@ -51,37 +49,40 @@ enum Problem {
         kinds: Vec<(Option<String>, Option<String>)>,
         claims: i64,
     },
-    FieldMoved {
+    OtherFields {
         predicate: String,
-        field: String,
-        from: usize,
-        to: usize,
+        known: Vec<Field>,
     },
     FieldsUnknown {
-        predicate: Option<String>,
-        in_force: Option<String>,
-        #[serde(default)]
+        predicate: String,
         admitted_by: Vec<Option<String>>,
     },
-    Retired {
-        by: String,
-    },
-    NeverCommitted,
 }
 
-/// How an operator names the fields of claims nobody has named.
-#[derive(Debug, Clone, Copy)]
-pub enum Baseline<'a> {
-    /// The programme committed here, so its declarations are evidence.
-    Recorded,
-    /// Nothing here proves it: an operator says so, for this reason.
-    Declared(&'a str),
+/// A field as the database keeps it.
+#[derive(Deserialize)]
+struct Field {
+    name: String,
+    kind: (Option<String>, Option<String>),
 }
 
-/// Have the database check `prepared` against its claims and record it, so
-/// its proposals are accepted from here on.
-pub(crate) async fn fit_program(pool: &PgPool, prepared: &PreparedProgram) -> Result<(), PgError> {
-    settle(pool, prepared, None).await
+/// Have the database check `prepared` against its claims and record it, as
+/// part of the proposal `tx` carries: a proposal that is refused records
+/// nothing.
+pub(crate) async fn fit_program(
+    tx: &mut Transaction<'_, Postgres>,
+    prepared: &PreparedProgram,
+) -> Result<(), PgError> {
+    // `problems!`: the comparison returns an array, empty for a fit.
+    let answer = sqlx::query_scalar!(
+        r#"SELECT morpholog.fit_program($1, $2) AS "problems!""#,
+        prepared.model_hash(),
+        declares(prepared.program()),
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(classify_checked_query)?;
+    none_of(prepared.program(), misfits_of(prepared.program(), answer)?)
 }
 
 /// Refuse a programme that does not fit, recording nothing: what a
@@ -90,12 +91,7 @@ pub async fn require_program_fits(
     db: impl PgExecutor<'_>,
     prepared: &PreparedProgram,
 ) -> Result<(), PgError> {
-    let found = program_misfits(db, prepared).await?;
-    if found.is_empty() {
-        Ok(())
-    } else {
-        Err(refusal(prepared, found))
-    }
+    none_of(prepared.program(), program_misfits(db, prepared).await?)
 }
 
 /// Every way `prepared` does not fit the claims, recording nothing.
@@ -114,111 +110,102 @@ pub async fn program_misfits(
     misfits_of(prepared.program(), answer)
 }
 
-/// Let `prepared` say what the fields of the stored claims are. The
-/// owner's act: a writer cannot reach it. Every claim is still checked
-/// against what it declares, and a misfit is refused.
+/// Make what `programs` declare the known fields of their predicates. The
+/// owner's act: a writer cannot reach it. They are taken together, so they
+/// must agree on what they share, and either all of it is recorded or none.
 ///
-/// Returns the predicates whose claims other programmes admitted, with the
-/// hashes recorded for them, `None` where there is none: what the fields
-/// meant to those is not known.
-pub async fn establish_baseline(
+/// `reason` is needed where claims exist that nothing proves were written
+/// this way. A claim that holds other kinds is refused all the same.
+pub async fn declare_fields(
     pool: &PgPool,
-    prepared: &PreparedProgram,
-    baseline: Baseline<'_>,
-) -> Result<BTreeMap<String, Vec<Option<String>>>, PgError> {
-    settle(pool, prepared, Some(baseline)).await?;
-    let unproven = sqlx::query_scalar!(
-        "SELECT unproven FROM morpholog.program_fit WHERE model_hash = $1",
-        prepared.model_hash(),
+    programs: &[PreparedProgram],
+    reason: Option<&str>,
+) -> Result<(), PgError> {
+    let mut together = Program::default();
+    for prepared in programs {
+        for decl in stored(prepared.program()) {
+            let Some(known) = together.predicates.iter().find(|d| d.name == decl.name) else {
+                together.predicates.push(decl.clone());
+                continue;
+            };
+            if let Some(kind) = difference(decl, known) {
+                let message = format!(
+                    "predicate `{}` is declared ({}) here and ({}) in another of the \
+                     programmes named",
+                    decl.name,
+                    declared_fields(decl),
+                    declared_fields(known),
+                );
+                let predicate = decl.name.clone();
+                let misfit = Misfit {
+                    predicate,
+                    kind,
+                    message,
+                };
+                return none_of(prepared.program(), vec![misfit]);
+            }
+        }
+    }
+    together.name = programs
+        .iter()
+        .map(|p| p.program().name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let hashes: Vec<String> = programs.iter().map(|p| p.model_hash().into()).collect();
+    let mut tx = begin_isolated_tx(pool, TxIsolation::Serializable).await?;
+    // `problems!`: an array, empty when it was recorded.
+    let answer = sqlx::query_scalar!(
+        r#"SELECT morpholog.declare_fields($1, $2, $3) AS "problems!""#,
+        declares(&together),
+        &hashes,
+        reason,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(classify_checked_query)?;
-    Ok(unproven.map_or(Ok(BTreeMap::new()), serde_json::from_value)?)
+    none_of(&together, misfits_of(&together, answer)?)?;
+    tx.commit().await.map_err(classify)
 }
 
-/// How many times a check lost to a concurrent one is run again. Programmes
-/// are checked once each, so a race is over in a round or two.
-const ATTEMPTS: u32 = 10;
-
-async fn settle(
-    pool: &PgPool,
-    prepared: &PreparedProgram,
-    baseline: Option<Baseline<'_>>,
-) -> Result<(), PgError> {
-    let mut attempt = 1;
-    let answer = loop {
-        match settle_once(pool, prepared, baseline).await {
-            Err(PgError::SerializationFailure | PgError::DeadlockDetected)
-                if attempt < ATTEMPTS =>
-            {
-                attempt += 1;
-            }
-            answer => break answer?,
-        }
-    };
-    let found = misfits_of(prepared.program(), answer)?;
-    if found.is_empty() {
-        Ok(())
-    } else {
-        Err(refusal(prepared, found))
+fn none_of(program: &Program, misfits: Vec<Misfit>) -> Result<(), PgError> {
+    if misfits.is_empty() {
+        return Ok(());
     }
-}
-
-/// One comparison, recorded if it fits, in a transaction of its own.
-async fn settle_once(
-    pool: &PgPool,
-    prepared: &PreparedProgram,
-    baseline: Option<Baseline<'_>>,
-) -> Result<serde_json::Value, PgError> {
-    let hash = prepared.model_hash();
-    let declares = declares(prepared.program());
-    let mut tx = begin_isolated_tx(pool, TxIsolation::Serializable).await?;
-    // `problems!`: the comparison returns an array, empty for a fit.
-    let answer = match baseline {
-        None => sqlx::query_scalar!(
-            r#"SELECT morpholog.fit_program($1, $2) AS "problems!""#,
-            hash,
-            declares,
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(classify_checked_query)?,
-        Some(baseline) => {
-            let reason = match baseline {
-                Baseline::Recorded => None,
-                Baseline::Declared(reason) => Some(reason),
-            };
-            sqlx::query_scalar!(
-                r#"SELECT morpholog.settle_program_fit($1, $2, true, true, $3) AS "problems!""#,
-                hash,
-                declares,
-                reason,
-            )
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(classify_checked_query)?
-        }
-    };
-    tx.commit().await.map_err(classify)?;
-    Ok(answer)
-}
-
-fn refusal(prepared: &PreparedProgram, misfits: Vec<Misfit>) -> PgError {
-    PgError::ProgramDoesNotFit {
-        program: prepared.program().name.to_string(),
+    Err(PgError::ProgramDoesNotFit {
+        program: program.name.to_string(),
         misfits,
+    })
+}
+
+/// The first way two declarations differ: the number of fields, then a
+/// kind, then a name.
+fn difference(this: &PredicateDecl, that: &PredicateDecl) -> Option<MisfitKind> {
+    let differ = |by: fn(&ArgDecl, &ArgDecl) -> bool| {
+        this.args.iter().zip(&that.args).any(|(a, b)| by(a, b))
+    };
+    if this.args.len() != that.args.len() {
+        Some(MisfitKind::FieldCount)
+    } else if differ(|a, b| a.kind != b.kind) {
+        Some(MisfitKind::FieldKind)
+    } else if differ(|a, b| a.name != b.name) {
+        Some(MisfitKind::FieldName)
+    } else {
+        None
     }
 }
 
-/// The predicates whose claims a programme stores or reads, with their
-/// fields. A derived claim is computed and never stored, so its fields
-/// are free to change.
-pub(crate) fn declares(program: &Program) -> serde_json::Value {
+/// The predicates whose claims a programme stores or reads. A derived claim
+/// is computed and never stored, so its fields are free to change.
+fn stored(program: &Program) -> impl Iterator<Item = &PredicateDecl> {
     program
         .predicates
         .iter()
         .filter(|d| program.derived_claim(d.name.as_str()).is_none())
+}
+
+/// Those predicates with their fields, as the database compares them.
+pub(crate) fn declares(program: &Program) -> serde_json::Value {
+    stored(program)
         .map(|d| {
             let fields: serde_json::Value = d
                 .args
@@ -255,14 +242,8 @@ fn stored_tag(kind: &PredicateArgKind) -> (&'static str, Option<String>) {
 /// predicates.
 fn misfits_of(program: &Program, answer: serde_json::Value) -> Result<Vec<Misfit>, PgError> {
     let problems: Vec<Problem> = serde_json::from_value(answer)?;
-    let position = |name: &str| {
-        program
-            .predicates
-            .iter()
-            .position(|d| d.name.as_str() == name)
-    };
     let mut shapes = Vec::new();
-    let mut found: Vec<(Option<usize>, Misfit)> = Vec::new();
+    let mut found = Vec::new();
     for problem in problems {
         let (predicate, kind, message) = match problem {
             Problem::StoredShape {
@@ -281,88 +262,70 @@ fn misfits_of(program: &Program, answer: serde_json::Value) -> Result<Vec<Misfit
                 });
                 continue;
             }
-            Problem::FieldMoved {
+            Problem::OtherFields { predicate, known } => {
+                let known = known_fields(&predicate, known)?;
+                let decl = program.predicate(&predicate).ok_or_else(|| {
+                    PgError::InvalidState(format!("`{predicate}` was compared and not declared"))
+                })?;
+                let message = format!(
+                    "predicate `{predicate}` is declared ({}), but its fields here are ({}). \
+                     Declare it as it is here, or have the schema's owner change it with \
+                     `morpholog provision baseline`",
+                    declared_fields(decl),
+                    declared_fields(&known),
+                );
+                let kind = difference(decl, &known).unwrap_or(MisfitKind::FieldName);
+                (predicate, kind, message)
+            }
+            Problem::FieldsUnknown {
                 predicate,
-                field,
-                from,
-                to,
-            } => {
-                let message = format!(
-                    "field `{field}` of predicate `{predicate}` is declared at position {}, but \
-                     the stored claims hold it at position {}; its rules would read one field as \
-                     another",
-                    to + 1,
-                    from + 1,
-                );
-                (Some(predicate), MisfitKind::FieldMoved, message)
-            }
-            Problem::FieldsUnknown {
-                predicate: None,
-                in_force,
-                ..
-            } => {
-                let hash = in_force.unwrap_or_default();
-                (
-                    None,
-                    MisfitKind::FieldsUnknown,
-                    format!(
-                        "the rules in force here before this database was upgraded ({hash}) have \
-                         not said what the fields of the stored claims are; run `morpholog \
-                         provision baseline <those rules>` first, or run them once",
-                    ),
-                )
-            }
-            Problem::FieldsUnknown {
-                predicate: Some(predicate),
                 admitted_by,
-                ..
             } => {
-                let by: Vec<&str> = admitted_by.iter().flatten().map(String::as_str).collect();
-                let by = if by.is_empty() {
-                    "by rules the record does not name".to_string()
-                } else {
-                    format!("under {}", by.join(", "))
-                };
+                let by: Vec<&str> = admitted_by
+                    .iter()
+                    .map(|h| h.as_deref().unwrap_or("rules the record does not name"))
+                    .collect();
                 let message = format!(
-                    "nothing says what the fields of the stored `{predicate}` claims are; they \
-                     were admitted {by}. Run `morpholog provision baseline <the rules in force>`",
+                    "nothing says what the fields of the stored `{predicate}` claims are: some \
+                     were admitted under {}. Name every programme that admitted them with \
+                     `morpholog provision baseline`",
+                    by.join(", "),
                 );
-                (Some(predicate), MisfitKind::FieldsUnknown, message)
+                (predicate, MisfitKind::FieldsUnknown, message)
             }
-            Problem::Retired { by } => (
-                None,
-                MisfitKind::Retired,
-                format!(
-                    "another programme ({by}) has since given one of its predicates other \
-                     fields, which retired it; to go back to these rules, run `morpholog \
-                     provision baseline` with them",
-                ),
-            ),
-            Problem::NeverCommitted => (
-                None,
-                MisfitKind::NeverCommitted,
-                "these rules never committed here, so they are no evidence of what the stored \
-                 claims' fields are; name the rules that did, or say why these are right with \
-                 `--declare <reason>`"
-                    .to_string(),
-            ),
         };
-        found.push((
-            predicate.as_deref().and_then(position),
-            Misfit {
-                predicate: predicate.map(Into::into),
-                kind,
-                message,
-            },
-        ));
+        found.push(Misfit {
+            predicate: predicate.into(),
+            kind,
+            message,
+        });
     }
-    found.extend(
-        shape_misfits(program, &shapes)
+    found.extend(shape_misfits(program, &shapes));
+    found.sort_by_key(|m| {
+        program
+            .predicates
+            .iter()
+            .position(|d| d.name == m.predicate)
+    });
+    Ok(found)
+}
+
+/// The fields a database keeps for a predicate, as a declaration.
+fn known_fields(predicate: &str, fields: Vec<Field>) -> Result<PredicateDecl, PgError> {
+    Ok(PredicateDecl {
+        name: predicate.into(),
+        args: fields
             .into_iter()
-            .map(|m| (m.predicate.as_ref().and_then(|p| position(p.as_str())), m)),
-    );
-    found.sort_by_key(|(at, _)| *at);
-    Ok(found.into_iter().map(|(_, m)| m).collect())
+            .map(|f| {
+                let kind = match f.kind.0.as_deref() {
+                    Some("any") => PredicateArgKind::Any,
+                    tag => stored_kind(predicate, tag, f.kind.1)?,
+                };
+                Ok(ArgDecl { name: f.name, kind })
+            })
+            .collect::<Result<_, PgError>>()?,
+        disciplines: Vec::new(),
+    })
 }
 
 /// Where `shapes` differ from what the programme declares, in its order: a
@@ -428,7 +391,7 @@ pub fn shape_misfits(program: &Program, shapes: &[StoredShape]) -> Vec<Misfit> {
                 ),
             };
             Misfit {
-                predicate: Some(name.clone()),
+                predicate: name.clone(),
                 kind,
                 message,
             }

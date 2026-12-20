@@ -511,9 +511,7 @@ transformation tag(item, label, note):
     let validated = program.validated().unwrap();
     apply(&pool, &validated).await.unwrap();
     // As a release before migration 42 let it.
-    crate::testing::accept_program(&pool, read.prepared())
-        .await
-        .unwrap();
+    crate::testing::accept_seeded_claims(&pool).await.unwrap();
     assert!(act(&pool, &read, "tag", vec![subj("j"), dec(9), subj("n")]).await);
 
     // Safe: constant text.

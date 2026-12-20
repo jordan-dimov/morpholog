@@ -990,10 +990,7 @@ fn least_privilege_sql(roles: &DeploymentRoles) -> String {
     let _ = writeln!(out, "GRANT SELECT ON morpholog.deployment_identity TO {w};");
     // A writer states what its programme declares and the database judges
     // it; a reader may ask and record nothing.
-    let _ = writeln!(
-        out,
-        "GRANT SELECT ON morpholog.program_fit, morpholog.claim_shape TO {w};"
-    );
+    let _ = writeln!(out, "GRANT SELECT ON morpholog.program_fit TO {w};");
     let _ = writeln!(
         out,
         "GRANT EXECUTE ON FUNCTION morpholog.fit_program(text, jsonb) TO {w};"

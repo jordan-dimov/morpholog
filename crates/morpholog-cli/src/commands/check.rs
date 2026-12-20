@@ -287,9 +287,7 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
             out.findings.push(Finding::error(
                 stored_code(misfit.kind).code(),
                 misfit.message,
-                misfit
-                    .predicate
-                    .and_then(|p| map.place(DeclKind::Predicate, p.as_str())),
+                map.place(DeclKind::Predicate, misfit.predicate.as_str()),
             ));
         }
         for (predicate, claims) in undeclared(prepared.program(), &others, &shapes) {
@@ -331,16 +329,15 @@ fn stored_code(kind: MisfitKind) -> CheckCode {
     match kind {
         MisfitKind::FieldCount => CheckCode::StoredFieldCount,
         MisfitKind::FieldKind => CheckCode::StoredFieldKind,
-        MisfitKind::FieldMoved => CheckCode::StoredFieldMoved,
-        MisfitKind::FieldsUnknown | MisfitKind::NeverCommitted => CheckCode::StoredFieldsUnknown,
-        MisfitKind::Retired => CheckCode::ProgrammeRetired,
+        MisfitKind::FieldName => CheckCode::StoredFieldName,
+        MisfitKind::FieldsUnknown => CheckCode::StoredFieldsUnknown,
     }
 }
 
 /// The predicates `this` and `other` both declare with different fields.
 /// Claims live by name and position in one table, so the two would each
-/// miss the claims the other admits, or read one field as another. A field
-/// may have another name in each, but not the name of another position.
+/// miss the claims the other admits, or read one field as another. Names
+/// count: nothing can tell a renamed field from an exchanged one.
 fn declaration_conflicts(
     this: &Program,
     other: &Program,
@@ -355,10 +352,8 @@ fn declaration_conflicts(
                 |d: &PredicateDecl| d.args.iter().map(|a| a.kind.clone()).collect::<Vec<_>>();
             let consequence = if kinds(decl) != kinds(theirs) {
                 "each programme would miss the claims the other admits"
-            } else if decl.args.iter().enumerate().any(|(i, arg)| {
-                theirs.args[i].name != arg.name && theirs.args.iter().any(|a| a.name == arg.name)
-            }) {
-                "each programme would read one field of the other's claims as another"
+            } else if decl.args != theirs.args {
+                "only one of them can commit here"
             } else {
                 return None;
             };

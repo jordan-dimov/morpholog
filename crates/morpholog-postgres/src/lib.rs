@@ -128,8 +128,8 @@ pub use compiled::{CompileReason, CompileRefusal};
 pub use derived::{RefreshSummary, list_derived, list_derived_at, refresh_derived};
 pub use error::PgError;
 pub use fit::{
-    Baseline, Misfit, MisfitKind, declared_fields, establish_baseline, program_misfits,
-    require_program_fits, shape_misfits,
+    Misfit, MisfitKind, declare_fields, declared_fields, program_misfits, require_program_fits,
+    shape_misfits,
 };
 pub use history::{ReplayConflict, RespeltClaim};
 pub use indexes::{

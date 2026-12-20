@@ -51,8 +51,8 @@ pub(crate) async fn seed_claims(pool: &PgPool, claims: &[ClaimInstance]) {
 pub(crate) const UNDO_42: &str = "DROP TRIGGER audit_program_fits ON morpholog.audit;
     DROP FUNCTION morpholog.audit_program_fits(), morpholog.program_misfits(text, jsonb),
         morpholog.fit_program(text, jsonb),
-        morpholog.settle_program_fit(text, jsonb, boolean, boolean, text);
-    DROP TABLE morpholog.program_fit, morpholog.claim_shape;";
+        morpholog.declare_fields(jsonb, text[], text), morpholog.compare_fields(jsonb, text[]);
+    DROP TABLE morpholog.program_fit, morpholog.claim_fields;";
 
 /// Connect to the integration-test database named by `DATABASE_URL`.
 /// These suites share one schema and TRUNCATE it on entry, so point

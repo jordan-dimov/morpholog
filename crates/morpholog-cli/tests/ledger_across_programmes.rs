@@ -260,14 +260,31 @@ async fn a_ledger_outlives_a_programme_change_and_refuses_a_reshape() {
     );
 
     // Only current claims are judged: once the old limits are retracted,
-    // the reshape fits, though the log still holds them.
+    // no claim is in the way, though the log still holds them. The fields
+    // are still what they were until the owner says otherwise.
     let retire = common::write_fixture("retire", RETIRE);
     committed(&retire, "drop_limit", r#"{"book": "A", "cap": "10"}"#);
     committed(&retire, "drop_limit", r#"{"book": "B", "cap": "10"}"#);
     let (ok, _, stderr) = run(&["check", reshaped.to_str().unwrap()]);
+    assert!(
+        !ok && stderr.contains("but its fields here are (book: Subject, cap: Decimal)"),
+        "{stderr}"
+    );
+    let declared = Command::new(common::bin())
+        .args(["provision", "baseline", reshaped.to_str().unwrap()])
+        .args(["--database-url", &database_url()])
+        .output()
+        .unwrap();
+    let said = String::from_utf8(declared.stdout).unwrap();
+    assert!(
+        declared.status.success() && said.starts_with("baseline: "),
+        "{}",
+        String::from_utf8_lossy(&declared.stderr)
+    );
+    let (ok, _, stderr) = run(&["check", reshaped.to_str().unwrap()]);
     assert!(ok && !stderr.contains("`Limit`"), "{stderr}");
 
-    // Once it has run, the rules that knew the old fields are retired.
+    // From then on the rules that knew the old fields are refused.
     committed(
         &reshaped,
         "set_limit",
@@ -276,13 +293,16 @@ async fn a_ledger_outlives_a_programme_change_and_refuses_a_reshape() {
     let outcome = propose(&new_rule, "add_note", r#"{"book": "C"}"#);
     assert_eq!(outcome["code"], "not_committed", "{outcome}");
     assert!(
-        outcome["error"].as_str().unwrap().contains("retired it"),
+        outcome["error"]
+            .as_str()
+            .unwrap()
+            .contains("but 1 stored claim has 3"),
         "{outcome}"
     );
 }
 
-/// A field that keeps its arity but changes kind or unit is refused too;
-/// a field declared `Any` takes whatever is stored.
+/// A field that keeps its arity but changes kind or unit is refused too,
+/// and so is one widened to `Any`, which would let other kinds in.
 #[tokio::test(flavor = "current_thread")]
 async fn check_refuses_a_field_whose_stored_kind_or_unit_differs() {
     reset_db().await;
@@ -307,8 +327,11 @@ async fn check_refuses_a_field_whose_stored_kind_or_unit_differs() {
             "{stderr}"
         );
     }
-    for declared in ["Decimal[USD]", "Any"] {
-        let (ok, _, stderr) = check(declared);
-        assert!(ok && findings(&stderr).is_empty(), "{declared}: {stderr}");
-    }
+    let (ok, _, stderr) = check("Any");
+    assert!(
+        !ok && stderr.contains("its fields here are (item: Subject, amount: Decimal[USD])"),
+        "{stderr}"
+    );
+    let (ok, _, stderr) = check("Decimal[USD]");
+    assert!(ok && findings(&stderr).is_empty(), "{stderr}");
 }

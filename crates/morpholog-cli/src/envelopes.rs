@@ -84,9 +84,8 @@ check_codes! {
     AgainstDeclaresDifferently => "against_declares_differently",
     StoredFieldCount => "stored_field_count",
     StoredFieldKind => "stored_field_kind",
-    StoredFieldMoved => "stored_field_moved",
+    StoredFieldName => "stored_field_name",
     StoredFieldsUnknown => "stored_fields_unknown",
-    ProgrammeRetired => "programme_retired",
     StoredPredicateUndeclared => "stored_predicate_undeclared",
 }
 

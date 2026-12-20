@@ -23,13 +23,13 @@ use jiff::Timestamp;
 use morpholog_core::{EvalValue, Transition};
 use morpholog_postgres::testing::AlwaysNonRetryable;
 use morpholog_postgres::{
-    Baseline, CompensationSpec, MisfitKind, PgError, PgPool, PgProgram, PgProposalOutcome,
-    ProcessOutcome, Proposal, establish_baseline, explain_acts_against_pg, load_explanation_state,
+    CompensationSpec, MisfitKind, PgError, PgPool, PgProgram, PgProposalOutcome, ProcessOutcome,
+    Proposal, declare_fields, explain_acts_against_pg, load_explanation_state,
     process_one_outbox_row, program_misfits, propose_against_pg, propose_against_pg_timed,
     propose_against_pg_with_rejection_state, propose_against_pg_with_trace, propose_all_against_pg,
     provision_least_privilege,
 };
-use morpholog_test_support::{qty, subj};
+use morpholog_test_support::{dec, qty, subj};
 
 /// Parts of the programme below, each with its new spelling.
 type Edits<'a> = &'a [(&'a str, &'a str)];
@@ -123,7 +123,7 @@ async fn written(pool: &PgPool) -> Vec<i64> {
         "outbox",
         "rejections",
         "program_fit",
-        "claim_shape",
+        "claim_fields",
     ] {
         counts.push(
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -298,10 +298,6 @@ async fn only_a_change_of_what_is_stored_is_refused() {
     let pool = test_pool().await;
     let fits: &[(&str, Edits)] = &[
         (
-            "a field renamed",
-            &[("Order(order: Subject,", "Order(number: Subject,")],
-        ),
-        (
             "a new predicate",
             &[(
                 "derived Busy",
@@ -321,13 +317,6 @@ async fn only_a_change_of_what_is_stored_is_refused() {
                 ),
                 ("value orders =", "value first = 1\n    value orders ="),
             ],
-        ),
-        (
-            "a field that takes any kind",
-            &[(
-                "Price(item: Subject, amount: Decimal[USD])",
-                "Price(item: Subject, amount: Any)",
-            )],
         ),
     ];
     for (change, edits) in fits {
@@ -394,7 +383,34 @@ async fn only_a_change_of_what_is_stored_is_refused() {
                     "admit Approval(request, by, actor)",
                 ),
             ],
-            MisfitKind::FieldMoved,
+            MisfitKind::FieldName,
+        ),
+        (
+            "the same exchange under names never used here",
+            &[
+                (
+                    "approved_by: Subject, requested_by: Subject",
+                    "requester: Subject, approver: Subject",
+                ),
+                (
+                    "admit Approval(request, actor, by)",
+                    "admit Approval(request, by, actor)",
+                ),
+            ],
+            MisfitKind::FieldName,
+        ),
+        (
+            "a field renamed",
+            &[("Order(order: Subject,", "Order(number: Subject,")],
+            MisfitKind::FieldName,
+        ),
+        (
+            "a field that takes any kind",
+            &[(
+                "Price(item: Subject, amount: Decimal[USD])",
+                "Price(item: Subject, amount: Any)",
+            )],
+            MisfitKind::FieldKind,
         ),
     ];
     for (change, edits, kind) in misfits {
@@ -424,7 +440,7 @@ async fn programmes_that_agree_on_what_they_share_run_side_by_side() {
     let shipping = pg_program(
         morpholog_surface::parse_program(
             "program shipping
-predicate Order(order: Subject, customer: Subject)
+predicate Order(order: Subject, client: Subject)
 predicate Shipped(order: Subject)
 transformation ship(order):
     require ordered: Order(order, _)
@@ -438,131 +454,256 @@ transformation ship(order):
     commit(&pool, &shipping, &act("ship", vec![subj("o2")])).await;
 }
 
-/// A predicate with no claims may be given other fields. From then on the
-/// rules that knew the old ones are retired, and come back only by an
-/// operator's act, checked against the claims there are by then.
+/// A proposal finds out whether its rules fit and changes nothing that is
+/// known, though no claim is in the way. Only the owner does that, and the
+/// rules that knew the old fields then no longer fit.
 #[tokio::test]
-async fn giving_an_empty_predicate_other_fields_retires_the_rules_that_knew_it() {
+async fn only_the_owner_gives_a_predicate_other_fields() {
     let pool = test_pool().await;
     reset_db(&pool).await;
     let before = clients(&[]);
     commit(&pool, &before, &place("o1", "acme")).await;
+    let held = written(&pool).await;
     let reshaped = with_a_reason();
-    commit(&pool, &reshaped, &place("o2", "acme")).await;
+    let refuses = async |program: &PgProgram| {
+        let refused = propose_against_pg(&pool, program, &place("o2", "acme")).await;
+        assert_eq!(kinds(&refused.unwrap_err()), [MisfitKind::FieldCount]);
+    };
+    refuses(&reshaped).await;
+    assert_eq!(written(&pool).await, held);
+    commit(&pool, &before, &place("o2", "acme")).await;
 
-    // Retired although no claim of the new shape exists yet.
-    let refused = propose_against_pg(&pool, &before, &place("o3", "acme"))
-        .await
-        .unwrap_err();
-    assert_eq!(kinds(&refused), [MisfitKind::Retired]);
-    establish_baseline(&pool, before.prepared(), Baseline::Recorded)
-        .await
-        .unwrap();
-    commit(&pool, &before, &place("o3", "acme")).await;
-    let refused = propose_against_pg(&pool, &reshaped, &place("o4", "acme"))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        kinds(&refused),
-        [MisfitKind::Retired],
-        "the other way round"
-    );
-
-    // With a claim in the way, not even an operator brings them back.
-    establish_baseline(&pool, reshaped.prepared(), Baseline::Recorded)
-        .await
-        .unwrap();
+    declare(&pool, &[&reshaped], None).await.unwrap();
+    refuses(&before).await;
     commit(&pool, &reshaped, &act("block", vec![subj("acme")])).await;
-    for baseline in [Baseline::Recorded, Baseline::Declared("the file we run")] {
-        let refused = establish_baseline(&pool, before.prepared(), baseline)
-            .await
-            .unwrap_err();
-        assert_eq!(kinds(&refused), [MisfitKind::FieldCount], "{baseline:?}");
+
+    // With a claim in the way, not even the owner goes back.
+    for reason in [None, Some("the file we run")] {
+        let refused = declare(&pool, &[&before], reason).await.unwrap_err();
+        assert_eq!(kinds(&refused), [MisfitKind::FieldCount], "{reason:?}");
     }
+    commit(&pool, &reshaped, &place("o3", "other")).await;
 }
 
-/// Claims that nobody named: an operator names them, with rules that
-/// committed here, or with a reason when the record cannot say.
+/// The check is part of the proposal, after the actor: one refused for its
+/// actor, by a rule or by an error leaves neither its programme nor its
+/// declarations behind.
 #[tokio::test]
-async fn an_operator_names_the_fields_of_claims_nobody_named() {
+async fn a_proposal_that_is_refused_leaves_nothing_of_its_check() {
     let pool = test_pool().await;
-    let program = in_use(&pool).await;
+    let before = in_use(&pool).await;
     run_sql(
         &pool,
-        "TRUNCATE morpholog.program_fit, morpholog.claim_shape",
+        "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+         VALUES ('ActorAssertionRestricted', '[{\"type\":\"subject\",\"value\":\"boss\"}]',
+                 '00000000-0000-0000-0000-000000000000')",
     )
     .await;
-
-    let refused = propose_against_pg(&pool, &program, &place("o2", "other"))
-        .await
-        .unwrap_err();
-    assert_eq!(kinds(&refused), [MisfitKind::FieldsUnknown; 4]);
-    let renamed = clients(&[("Order(order: Subject,", "Order(number: Subject,")]);
-    let refused = establish_baseline(&pool, renamed.prepared(), Baseline::Recorded)
-        .await
-        .unwrap_err();
-    assert_eq!(kinds(&refused), [MisfitKind::NeverCommitted]);
-
-    // Every claim was admitted by the rules named, so nothing is in doubt.
-    let unproven = establish_baseline(&pool, program.prepared(), Baseline::Recorded)
-        .await
-        .unwrap();
-    assert!(unproven.is_empty(), "{unproven:?}");
-    commit(&pool, &renamed, &place("o2", "other")).await;
-
-    // Declared: who, why, and whose claims it speaks for are recorded.
-    run_sql(
-        &pool,
-        "TRUNCATE morpholog.program_fit, morpholog.claim_shape",
-    )
-    .await;
-    let edited = clients(&[("not_blocked:", "client_is_not_blocked:")]);
-    let unproven = establish_baseline(&pool, edited.prepared(), Baseline::Declared("files lost"))
-        .await
-        .unwrap();
-    let by = |p: &PgProgram| Some(p.prepared().model_hash().to_string());
-    let mut both = vec![by(&program), by(&renamed)];
-    both.sort();
-    assert_eq!(unproven["Order"], both);
-    assert_eq!(unproven["Blocked"], [by(&program)]);
-    let (basis, reason, login, known): (String, String, String, bool) = sqlx::query_as(
-        "SELECT basis, reason, fitted_by, unproven IS NOT NULL FROM morpholog.program_fit
-          WHERE model_hash = $1",
-    )
-    .bind(edited.prepared().model_hash())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let (session,): (String,) = sqlx::query_as("SELECT session_user::text")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        (basis.as_str(), reason.as_str(), login, known),
-        ("declared", "files lost", session, true)
+    let noting = clients(&[(
+        "derived Busy",
+        "predicate Note(client: Subject, text: Subject)
+transformation note(client):
+    admit Note(client, #seen)
+transformation divide(client, by: Decimal):
+    require more_than_one: 1 / by > 1
+    admit Note(client, #divided)
+derived Busy",
+    )]);
+    let mut held = written(&pool).await;
+    let as_the_boss = Proposal::gateway(&Transition {
+        transformation_name: "note".into(),
+        args: vec![subj("acme")],
+        actor: "boss".into(),
+        decided_at: None,
+    });
+    let unauthorised = propose_against_pg(&pool, &noting, &as_the_boss).await;
+    assert!(
+        matches!(
+            unauthorised,
+            Err(PgError::ActorAssertionUnauthorised { .. })
+        ),
+        "{unauthorised:?}"
     );
-    commit(&pool, &edited, &place("o3", "other")).await;
+    let rejected = propose_against_pg(&pool, &noting, &place("o2", "acme")).await;
+    assert!(
+        matches!(rejected, Ok(PgProposalOutcome::Rejected { .. })),
+        "{rejected:?}"
+    );
+    let raised =
+        propose_against_pg(&pool, &noting, &act("divide", vec![subj("acme"), dec(0)])).await;
+    assert!(matches!(raised, Err(PgError::Kernel(_))), "{raised:?}");
+    held[3] += 1; // the rejection, in its log
+    assert_eq!(written(&pool).await, held, "nothing else was recorded");
+
+    // So `Note` is still free, for the first programme that commits.
+    let other = clients(&[(
+        "derived Busy",
+        "predicate Note(client: Subject)
+transformation note(client):
+    admit Note(client)
+derived Busy",
+    )]);
+    commit(&pool, &other, &act("note", vec![subj("acme")])).await;
+    commit(&pool, &before, &place("o3", "other")).await;
 }
 
-/// A declared baseline speaks for claims no row of the log names, and for
-/// rows from before programmes were recorded: both count as unknown.
+/// As after an upgrade: claims, and no word on what their fields are.
+async fn forget_the_fields(pool: &PgPool) {
+    run_sql(
+        pool,
+        "TRUNCATE morpholog.program_fit, morpholog.claim_fields",
+    )
+    .await;
+}
+
+async fn declare(
+    pool: &PgPool,
+    programs: &[&PgProgram],
+    reason: Option<&str>,
+) -> Result<(), PgError> {
+    let programs: Vec<_> = programs.iter().map(|p| p.prepared().clone()).collect();
+    declare_fields(pool, &programs, reason).await
+}
+
+/// Each claim's own record says which programme admitted it. Where that is
+/// the programme that asks, nothing is in doubt and it just commits. Any
+/// other asks in vain, whoever committed last.
 #[tokio::test]
-async fn a_claim_without_a_recorded_programme_is_named_as_unknown() {
+async fn claims_nobody_named_are_read_only_by_the_rules_that_admitted_them() {
+    let pool = test_pool().await;
+    let program = in_use(&pool).await;
+    let edited = clients(&[("not_blocked:", "client_is_not_blocked:")]);
+    forget_the_fields(&pool).await;
+    let refused = propose_against_pg(&pool, &edited, &place("o2", "other")).await;
+    assert_eq!(
+        kinds(&refused.unwrap_err()),
+        [MisfitKind::FieldsUnknown; 4],
+        "other rules, the same declarations"
+    );
+    commit(&pool, &program, &place("o2", "other")).await;
+
+    // Now both have admitted orders, the edited rules last of all.
+    commit(&pool, &edited, &place("o3", "other")).await;
+    forget_the_fields(&pool).await;
+    for asking in [&program, &edited] {
+        let refused = propose_against_pg(&pool, asking, &place("o4", "other")).await;
+        let message = refused.unwrap_err().to_string();
+        assert!(message.contains("stored `Order` claims"), "{message}");
+    }
+    // Both files together account for every claim.
+    for alone in [&program, &edited] {
+        let refused = declare(&pool, &[alone], None).await.unwrap_err();
+        assert!(
+            kinds(&refused).contains(&MisfitKind::FieldsUnknown),
+            "{refused}"
+        );
+    }
+    declare(&pool, &[&program, &edited], None).await.unwrap();
+    let (reasons,): (i64,) =
+        sqlx::query_as("SELECT count(reason) + count(unproven) FROM morpholog.claim_fields")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(reasons, 0, "proven, so nobody's word was taken");
+    commit(&pool, &program, &place("o4", "other")).await;
+    commit(&pool, &edited, &place("o5", "other")).await;
+}
+
+/// A row of `claim_fields`: the first field's name, the reason, whose claims
+/// are unproven, whether it is current and whether this login set it.
+type Declared = (
+    String,
+    Option<String>,
+    Option<serde_json::Value>,
+    bool,
+    bool,
+);
+
+/// Where the record cannot prove it the owner may say so. Who, why, when
+/// and for whose claims is kept, through a later change too.
+#[tokio::test]
+async fn what_is_taken_on_the_owners_word_stays_on_record() {
     let pool = test_pool().await;
     let program = in_use(&pool).await;
     run_sql(
         &pool,
-        "TRUNCATE morpholog.program_fit, morpholog.claim_shape;
-         INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+        "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
          VALUES ('Blocked', '[{\"type\":\"subject\",\"value\":\"old\"}]',
                  '00000000-0000-0000-0000-000000000000')",
     )
     .await;
-    let unproven = establish_baseline(&pool, program.prepared(), Baseline::Recorded)
+    forget_the_fields(&pool).await;
+    // `Blocked` holds a claim no row of the log accounts for.
+    let refused = declare(&pool, &[&program], None).await.unwrap_err();
+    assert_eq!(kinds(&refused), [MisfitKind::FieldsUnknown]);
+    declare(&pool, &[&program], Some("files lost"))
         .await
         .unwrap();
-    assert_eq!(unproven.keys().collect::<Vec<_>>(), ["Blocked"]);
-    assert_eq!(unproven["Blocked"], [None]);
+
+    let renamed = clients(&[("Blocked(client: Subject)", "Blocked(customer: Subject)")]);
+    let refused = declare(&pool, &[&renamed], None).await.unwrap_err();
+    assert_eq!(kinds(&refused), [MisfitKind::FieldName], "claims exist");
+    declare(&pool, &[&renamed], Some("a better name"))
+        .await
+        .unwrap();
+    commit(&pool, &renamed, &place("o2", "other")).await;
+    assert!(
+        propose_against_pg(&pool, &program, &place("o3", "other"))
+            .await
+            .is_err()
+    );
+
+    let rows: Vec<Declared> = sqlx::query_as(
+        "SELECT fields -> 0 ->> 'name', reason, unproven, replaced_at IS NULL,
+                    set_by = session_user
+               FROM morpholog.claim_fields WHERE predicate_name = 'Blocked' ORDER BY set_at",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (
+                "client".to_string(),
+                Some("files lost".to_string()),
+                Some(serde_json::json!([null])),
+                false,
+                true
+            ),
+            (
+                "customer".to_string(),
+                Some("a better name".to_string()),
+                None,
+                true,
+                true
+            ),
+        ]
+    );
+    let (others,): (i64,) = sqlx::query_as(
+        "SELECT count(reason) FROM morpholog.claim_fields WHERE predicate_name <> 'Blocked'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(others, 0, "the rest was proven");
+}
+
+/// Programmes named together are recorded together or not at all.
+#[tokio::test]
+async fn programmes_that_cannot_stand_together_are_not_declared() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let (one, other) = (clients(&[]), with_a_reason());
+    let held = written(&pool).await;
+    for files in [[&one, &other], [&other, &one]] {
+        for reason in [None, Some("both are ours")] {
+            let refused = declare(&pool, &files, reason).await.unwrap_err();
+            assert_eq!(kinds(&refused), [MisfitKind::FieldCount]);
+            assert!(refused.to_string().contains("in another of the programmes"));
+            assert_eq!(written(&pool).await, held);
+        }
+    }
 }
 
 /// Many sessions start on new rules at once: each commits, after a
@@ -621,14 +762,7 @@ async fn a_writer_cannot_accept_its_own_rules() {
     let attempts = [
         (
             "record itself",
-            format!(
-                "INSERT INTO morpholog.program_fit (model_hash, declares, basis)
-                 VALUES ('{hash}', '{{}}', 'checked')"
-            ),
-        ),
-        (
-            "bring itself back",
-            "UPDATE morpholog.program_fit SET retired_by = NULL, retired_at = NULL".to_string(),
+            format!("INSERT INTO morpholog.program_fit (model_hash) VALUES ('{hash}')"),
         ),
         (
             "forget the rest",
@@ -636,15 +770,15 @@ async fn a_writer_cannot_accept_its_own_rules() {
         ),
         (
             "rename the fields",
-            "UPDATE morpholog.claim_shape SET fields = '[]'".to_string(),
+            "UPDATE morpholog.claim_fields SET fields = '[]'".to_string(),
         ),
         (
             "forget the fields",
-            "DELETE FROM morpholog.claim_shape".to_string(),
+            "DELETE FROM morpholog.claim_fields".to_string(),
         ),
         (
             "name them as an operator",
-            format!("SELECT morpholog.settle_program_fit('{hash}', '{{}}', true, true, 'mine')"),
+            format!("SELECT morpholog.declare_fields('{{}}', ARRAY['{hash}'], 'mine')"),
         ),
         (
             "take the trigger off",
