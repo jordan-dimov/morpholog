@@ -3,7 +3,6 @@
 use std::io::Write;
 
 use crate::CheckArgs;
-use crate::commands::fit::{fields, misfits, plural};
 use crate::commands::{AlreadyReported, colour, print_json};
 use morpholog_cli::envelopes::{
     CheckCode, CheckDiagnostic, CheckRefusal, CheckReport, CheckSubject, CheckedCases,
@@ -13,7 +12,10 @@ use morpholog_core::Bounding;
 use morpholog_core::{
     PredicateDecl, PredicateName, PreparedProgram, Program, ReadPlan, predicates_written_by,
 };
-use morpholog_postgres::{CompileReason, InvariantPlan, PgProgram, StoredShape};
+use morpholog_postgres::{
+    CompileReason, InvariantPlan, Misfit, MisfitKind, PgError, PgPool, PgProgram, StoredShape,
+    declared_fields, program_misfits, shape_misfits,
+};
 use morpholog_surface::{DeclKind, Diagnostic, Place, SourceMap, SourceText, Span};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -280,12 +282,14 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
             morpholog_postgres::DeploymentIdentity::Closed { .. } => "closed",
         });
         let shapes = morpholog_postgres::stored_claim_shapes(&pool).await?;
-        for misfit in misfits(prepared.program(), &shapes) {
+        for misfit in stored_misfits(&pool, &prepared, &shapes).await? {
             out.failed = true;
             out.findings.push(Finding::error(
-                misfit.code.code(),
+                stored_code(misfit.kind).code(),
                 misfit.message,
-                map.place(DeclKind::Predicate, misfit.predicate.as_str()),
+                misfit
+                    .predicate
+                    .and_then(|p| map.place(DeclKind::Predicate, p.as_str())),
             ));
         }
         for (predicate, claims) in undeclared(prepared.program(), &others, &shapes) {
@@ -293,9 +297,9 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
             out.findings.push(Finding::lint(
                 CheckCode::StoredPredicateUndeclared.code(),
                 format!(
-                    "stored predicate `{predicate}` has {} but is not declared by any \
-                     supplied programme",
-                    plural(claims, "current claim", "current claims")
+                    "stored predicate `{predicate}` has {claims} current {} but is not declared \
+                     by any supplied programme",
+                    if claims == 1 { "claim" } else { "claims" }
                 ),
                 None,
                 args.strict,
@@ -306,9 +310,37 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
     Ok(out)
 }
 
+/// What a proposal would be refused for, and every stored claim that does
+/// not fit, which is more than that: a programme the database has already
+/// accepted is not compared again when it proposes.
+async fn stored_misfits(
+    pool: &PgPool,
+    prepared: &PreparedProgram,
+    shapes: &[StoredShape],
+) -> Result<Vec<Misfit>, PgError> {
+    let mut found = shape_misfits(prepared.program(), shapes);
+    for misfit in program_misfits(pool, prepared).await? {
+        if !found.contains(&misfit) {
+            found.push(misfit);
+        }
+    }
+    Ok(found)
+}
+
+fn stored_code(kind: MisfitKind) -> CheckCode {
+    match kind {
+        MisfitKind::FieldCount => CheckCode::StoredFieldCount,
+        MisfitKind::FieldKind => CheckCode::StoredFieldKind,
+        MisfitKind::FieldMoved => CheckCode::StoredFieldMoved,
+        MisfitKind::FieldsUnknown | MisfitKind::NeverCommitted => CheckCode::StoredFieldsUnknown,
+        MisfitKind::Retired => CheckCode::ProgrammeRetired,
+    }
+}
+
 /// The predicates `this` and `other` both declare with different fields.
 /// Claims live by name and position in one table, so the two would each
-/// miss the claims the other admits. Field names are free to differ.
+/// miss the claims the other admits, or read one field as another. A field
+/// may have another name in each, but not the name of another position.
 fn declaration_conflicts(
     this: &Program,
     other: &Program,
@@ -321,18 +353,24 @@ fn declaration_conflicts(
             let theirs = other.predicates.iter().find(|d| d.name == decl.name)?;
             let kinds =
                 |d: &PredicateDecl| d.args.iter().map(|a| a.kind.clone()).collect::<Vec<_>>();
-            if kinds(decl) == kinds(theirs) {
+            let consequence = if kinds(decl) != kinds(theirs) {
+                "each programme would miss the claims the other admits"
+            } else if decl.args.iter().enumerate().any(|(i, arg)| {
+                theirs.args[i].name != arg.name && theirs.args.iter().any(|a| a.name == arg.name)
+            }) {
+                "each programme would read one field of the other's claims as another"
+            } else {
                 return None;
-            }
+            };
             Some(Finding::error(
                 CheckCode::AgainstDeclaresDifferently.code(),
                 format!(
                     "against {}: predicate `{}` is declared ({}) here and ({}) there; \
-                     each programme would miss the claims the other admits",
+                     {consequence}",
                     path.display(),
                     decl.name,
-                    fields(decl),
-                    fields(theirs),
+                    declared_fields(decl),
+                    declared_fields(theirs),
                 ),
                 map.place(DeclKind::Predicate, decl.name.as_str()),
             ))

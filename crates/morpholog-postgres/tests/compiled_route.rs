@@ -22,6 +22,7 @@ use morpholog_core::{
     ClaimInstance, EvalError, EvalValue, PreparedProgram, Program, Stmt, Subject, Transition,
 };
 use morpholog_examples::{clinical_trial_enrolment, double_entry_ledger};
+use morpholog_postgres::testing::accept_program;
 use morpholog_postgres::{
     InvariantPlan, PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome, Proposal,
     list_rejection_rows, propose_against_pg, propose_all_against_pg,
@@ -673,6 +674,7 @@ transformation hold(x, q):
     for route in [&interpreted, &compiled] {
         reset_db(&pool).await;
         seed_claims(&pool, &history).await;
+        accept_program(&pool, route.prepared()).await.unwrap();
         match propose_all_against_pg(&pool, route, &acts).await {
             Err(PgError::Kernel(e)) => errors.push(e),
             other => panic!("the batch must raise on both routes, got {other:?}"),
@@ -932,6 +934,7 @@ async fn a_consequent_or_decides_and_raises_as_the_kernel_does_on_both_routes() 
             for route in [interpreted, compiled] {
                 reset_db(pool).await;
                 seed_claims(pool, &seeded).await;
+                accept_program(pool, route.prepared()).await.unwrap();
                 out.push(
                     propose_against_pg(pool, route, &Proposal::gateway(&t))
                         .await

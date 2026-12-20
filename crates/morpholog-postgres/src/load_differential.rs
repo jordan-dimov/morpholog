@@ -50,6 +50,7 @@ pub(crate) async fn seed(pool: &PgPool, claims: &[ClaimInstance]) {
         .await
         .expect("seed insert");
     }
+    crate::testing::accept_seeded_claims(pool).await.unwrap();
 }
 
 /// As a multiset, so a row fetched twice is a disagreement.

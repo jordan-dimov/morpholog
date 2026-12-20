@@ -1,22 +1,28 @@
-//! `morpholog provision indexes` - reconcile the indexes the programmes'
+//! What an operator gives a database for the programmes it serves.
+//!
+//! `morpholog provision indexes` reconciles the indexes the programmes'
 //! loads and compiled invariants can use. The compiler says what is needed
 //! and the adapter reconciles; this reports the plan it acted on and exits
 //! non-zero when a conflict needs an operator, or, with `--check`, when
 //! anything is outstanding.
+//!
+//! `morpholog provision baseline` has the rules in force say what the
+//! fields of the stored claims are.
 
 use std::io::Write;
 
 use anyhow::bail;
 use morpholog_postgres::{
-    HistoryIndexEntry, IndexAction, PgProgram, ProvisionReport, StatisticsAction,
-    check_named_programs, plan_history_index, plan_indexes, provision_history_index,
-    provision_indexes,
+    Baseline, HistoryIndexEntry, IndexAction, PgError, PgProgram, ProvisionReport,
+    StatisticsAction, check_named_programs, establish_baseline, plan_history_index, plan_indexes,
+    provision_history_index, provision_indexes,
 };
 
-use crate::ProvisionIndexesArgs;
 use crate::commands::{
-    AlreadyReported, connect_or_report, out, parse_or_report, prepare_or_report, print_json,
+    AlreadyReported, connect, connect_or_report, out, parse_or_report, prepare_or_report,
+    print_json,
 };
+use crate::{ProvisionBaselineArgs, ProvisionIndexesArgs};
 use morpholog_cli::envelopes;
 
 pub(crate) async fn indexes(args: ProvisionIndexesArgs) -> anyhow::Result<()> {
@@ -88,6 +94,63 @@ pub(crate) async fn indexes(args: ProvisionIndexesArgs) -> anyhow::Result<()> {
         return Err(AlreadyReported.into());
     }
     Ok(())
+}
+
+pub(crate) async fn baseline(args: ProvisionBaselineArgs) -> anyhow::Result<()> {
+    let mut waiting = Vec::with_capacity(args.files.len());
+    for file in &args.files {
+        waiting.push((file, prepare_or_report(&parse_or_report(file)?)?));
+    }
+    let pool = connect(&args.db.database_url).await?;
+    let baseline = match &args.declare {
+        Some(reason) => Baseline::Declared(reason),
+        None => Baseline::Recorded,
+    };
+    let mut out = out::stdout();
+    // The programme of the last commit goes first, wherever it was named,
+    // so one refused is asked again for as long as another is taken.
+    loop {
+        let mut refused = Vec::new();
+        let before = waiting.len();
+        for (file, prepared) in waiting {
+            match establish_baseline(&pool, &prepared, baseline).await {
+                Ok(unproven) => {
+                    writeln!(
+                        out,
+                        "baseline: {} ({})",
+                        prepared.program().name,
+                        prepared.model_hash()
+                    )?;
+                    for (predicate, by) in unproven {
+                        let by: Vec<&str> = by
+                            .iter()
+                            .map(|h| h.as_deref().unwrap_or("rules not recorded"))
+                            .collect();
+                        writeln!(
+                            out,
+                            "  `{predicate}` also holds claims admitted under {}; what its \
+                             fields meant to them is not known",
+                            by.join(", ")
+                        )?;
+                    }
+                }
+                Err(err @ PgError::ProgramDoesNotFit { .. }) => {
+                    refused.push((file, prepared, err));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        if refused.is_empty() {
+            return Ok(());
+        }
+        if refused.len() == before {
+            for (file, _, err) in &refused {
+                eprintln!("error: {}: {err}", file.display());
+            }
+            return Err(AlreadyReported.into());
+        }
+        waiting = refused.into_iter().map(|(f, p, _)| (f, p)).collect();
+    }
 }
 
 /// The plan for a person. Not a machine surface: `--json` is. A check or

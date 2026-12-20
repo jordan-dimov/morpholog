@@ -156,6 +156,37 @@ async fn legacy_uncertainty_survives_later_transitions() {
     );
 }
 
+/// A database with rows from before the order and rows after it: the
+/// rules in force at migration 42 are those of the last ordered commit,
+/// though a clock that ran fast dated an older row after it.
+#[tokio::test]
+async fn the_rules_in_force_at_the_upgrade_are_those_of_the_last_ordered_commit() {
+    let pool = test_pool().await;
+    common::drain_open_transactions(&pool).await;
+    testing::reset_before_activation(&pool).await.unwrap();
+    legacy(&pool, "admit_x", "a", "2099-01-01T00:00:00Z").await;
+    testing::activate(&pool).await.unwrap();
+    let pg = pg_program(program());
+    act(&pool, &pg, "admit_x", "b").await;
+
+    run_sql(&pool, common::UNDO_42).await;
+    run_sql(
+        &pool,
+        "DELETE FROM morpholog.schema_migrations WHERE version >= 42",
+    )
+    .await;
+    apply_migrations(&pool).await.unwrap();
+    let in_force: Vec<(String, String)> =
+        sqlx::query_as("SELECT model_hash, basis FROM morpholog.program_fit")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let hash = pg.prepared().model_hash().to_string();
+    assert_eq!(in_force, [(hash, "in_force".to_string())]);
+    act(&pool, &pg, "admit_x", "c").await;
+    reset_db(&pool).await;
+}
+
 /// The same overlap, then a later legacy admit the table did make: both
 /// sides hold the claim, but the replay says the no-op admitted it, so
 /// the history is still uncertain.
@@ -608,6 +639,7 @@ async fn writers_of_several_acts_do_not_conflict() {
          DELETE FROM morpholog.schema_migrations WHERE version >= 41",
     )
     .await;
+    run_sql(&pool, common::UNDO_42).await;
     assert_ne!(setting().await, installed);
     let report = apply_migrations(&pool).await.unwrap();
     assert!(report.applied.iter().any(|m| m.version == 41), "{report:?}");

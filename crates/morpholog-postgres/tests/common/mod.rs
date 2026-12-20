@@ -41,7 +41,18 @@ pub(crate) async fn seed_claims(pool: &PgPool, claims: &[ClaimInstance]) {
         .await
         .unwrap();
     }
+    morpholog_postgres::testing::accept_seeded_claims(pool)
+        .await
+        .unwrap();
 }
+
+/// Takes away what migration 42 adds, for a test that winds a database
+/// back past it and migrates again.
+pub(crate) const UNDO_42: &str = "DROP TRIGGER audit_program_fits ON morpholog.audit;
+    DROP FUNCTION morpholog.audit_program_fits(), morpholog.program_misfits(text, jsonb),
+        morpholog.fit_program(text, jsonb),
+        morpholog.settle_program_fit(text, jsonb, boolean, boolean, text);
+    DROP TABLE morpholog.program_fit, morpholog.claim_shape;";
 
 /// Connect to the integration-test database named by `DATABASE_URL`.
 /// These suites share one schema and TRUNCATE it on entry, so point
@@ -578,6 +589,7 @@ pub(crate) async fn recreate_gateway_roles(pool: &PgPool, roles: &[&str]) {
                 format!("CREATE ROLE {r} LOGIN"),
                 format!("GRANT USAGE ON SCHEMA morpholog TO {r}"),
                 format!("GRANT ALL ON ALL TABLES IN SCHEMA morpholog TO {r}"),
+                format!("GRANT EXECUTE ON FUNCTION morpholog.fit_program(text, jsonb) TO {r}"),
             ]
         })
         .collect();

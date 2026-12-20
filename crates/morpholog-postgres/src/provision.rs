@@ -988,6 +988,20 @@ fn least_privilege_sql(roles: &DeploymentRoles) -> String {
         "GRANT SELECT ON morpholog.deployment_roles TO {w}, {r};"
     );
     let _ = writeln!(out, "GRANT SELECT ON morpholog.deployment_identity TO {w};");
+    // A writer states what its programme declares and the database judges
+    // it; a reader may ask and record nothing.
+    let _ = writeln!(
+        out,
+        "GRANT SELECT ON morpholog.program_fit, morpholog.claim_shape TO {w};"
+    );
+    let _ = writeln!(
+        out,
+        "GRANT EXECUTE ON FUNCTION morpholog.fit_program(text, jsonb) TO {w};"
+    );
+    let _ = writeln!(
+        out,
+        "GRANT EXECUTE ON FUNCTION morpholog.program_misfits(text, jsonb) TO {w}, {r};"
+    );
     let _ = writeln!(out, "GRANT SELECT, INSERT ON morpholog.audit TO {w};");
     let _ = writeln!(out, "GRANT SELECT, INSERT ON morpholog.rejections TO {w};");
     // Grants add up, so the table-wide UPDATE an older floor granted is

@@ -1,5 +1,5 @@
 use crate::error::{PgError, classify, classify_checked_query};
-use morpholog_core::Subject;
+use morpholog_core::{PreparedProgram, Subject};
 use sqlx::{PgPool, Postgres, Transaction};
 
 /// The transaction isolation levels the adapter opens. A closed enum, so
@@ -46,6 +46,11 @@ pub(crate) async fn begin_isolated_tx(
 /// authenticated identity, and settle whether that identity may
 /// propose as this actor - before anything is loaded or evaluated.
 ///
+/// The programme must be one the database has checked against its claims:
+/// a rule that reads a claim's fields as they were not written answers
+/// wrongly, and a refusal would be as wrong as a commit. The first
+/// proposal of a programme has it checked, in a transaction of its own.
+///
 /// Every durable proposal path goes through here, traced or not, so the
 /// policy check cannot be skipped by asking for a trace.
 ///
@@ -63,8 +68,26 @@ pub(crate) async fn begin_isolated_tx(
 /// the two is decided as of its start against a later state.
 pub(crate) async fn begin_authorised_proposal_tx<'a>(
     pool: &'a PgPool,
+    prepared: &PreparedProgram,
     actor: &Subject,
 ) -> Result<(Transaction<'a, Postgres>, LoginRole, jiff::Timestamp), PgError> {
+    if let Some(begun) = begin_if_fitted(pool, prepared, actor).await? {
+        return Ok(begun);
+    }
+    crate::fit::fit_program(pool, prepared).await?;
+    // Retired again between the two: the caller retries, and is told why.
+    begin_if_fitted(pool, prepared, actor)
+        .await?
+        .ok_or(PgError::SerializationFailure)
+}
+
+/// [`begin_authorised_proposal_tx`], or `None` when the database has not
+/// checked the programme.
+async fn begin_if_fitted<'a>(
+    pool: &'a PgPool,
+    prepared: &PreparedProgram,
+    actor: &Subject,
+) -> Result<Option<(Transaction<'a, Postgres>, LoginRole, jiff::Timestamp)>, PgError> {
     let mut tx = begin_isolated_tx(pool, TxIsolation::Serializable).await?;
     // Name and OID in one statement. If the session's role was dropped,
     // or dropped and created again, `session_user` itself errors, so a
@@ -72,11 +95,19 @@ pub(crate) async fn begin_authorised_proposal_tx<'a>(
     let row = sqlx::query!(
         r#"SELECT session_user AS "name!",
                   (SELECT oid FROM pg_roles WHERE rolname = session_user) AS oid,
-                  transaction_timestamp() AS "decided_at!""#
+                  transaction_timestamp() AS "decided_at!",
+                  EXISTS (SELECT 1 FROM morpholog.program_fit f
+                           WHERE f.model_hash = $1 AND f.declares IS NOT NULL
+                             AND f.retired_by IS NULL) AS "fitted!""#,
+        prepared.model_hash(),
     )
     .fetch_one(&mut *tx)
     .await
     .map_err(classify_checked_query)?;
+    if !row.fitted {
+        tx.rollback().await.map_err(classify)?;
+        return Ok(None);
+    }
     let Some(oid) = row.oid else {
         return Err(PgError::InvalidState(format!(
             "the login role `{}` has no entry in pg_roles",
@@ -88,7 +119,7 @@ pub(crate) async fn begin_authorised_proposal_tx<'a>(
         oid: oid.0,
     };
     crate::actor_policy::authorise(&mut tx, actor, &login.name).await?;
-    Ok((tx, login, row.decided_at.into()))
+    Ok(Some((tx, login, row.decided_at.into())))
 }
 
 /// The role PostgreSQL authenticated the pool's connection as: the name

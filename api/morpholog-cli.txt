@@ -4,9 +4,12 @@ pub enum morpholog_cli::envelopes::CheckCode
 pub morpholog_cli::envelopes::CheckCode::AgainstDeclaresDifferently
 pub morpholog_cli::envelopes::CheckCode::AgainstItself
 pub morpholog_cli::envelopes::CheckCode::AgainstUnreadable
+pub morpholog_cli::envelopes::CheckCode::ProgrammeRetired
 pub morpholog_cli::envelopes::CheckCode::ReservedPredicateMisdeclared
 pub morpholog_cli::envelopes::CheckCode::StoredFieldCount
 pub morpholog_cli::envelopes::CheckCode::StoredFieldKind
+pub morpholog_cli::envelopes::CheckCode::StoredFieldMoved
+pub morpholog_cli::envelopes::CheckCode::StoredFieldsUnknown
 pub morpholog_cli::envelopes::CheckCode::StoredPredicateUndeclared
 pub morpholog_cli::envelopes::CheckCode::SyntaxError
 impl morpholog_cli::envelopes::CheckCode

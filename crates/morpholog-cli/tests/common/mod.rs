@@ -120,20 +120,21 @@ impl OwnDatabase {
             .expect("run on the cluster");
     }
 
-    /// Lock the claims table for as long as the transaction lives, and the
-    /// URL of connections that soon give up waiting for it: a database
-    /// that answers, at the right schema, whose claims cannot be read.
-    pub(crate) async fn with_claims_locked(
+    /// Lock the record of fitted programmes for as long as the transaction
+    /// lives, and the URL of connections that soon give up waiting for it:
+    /// a database that answers, at the right schema, but not on whether a
+    /// programme fits.
+    pub(crate) async fn with_fit_locked(
         &self,
     ) -> (sqlx::Transaction<'static, sqlx::Postgres>, String) {
         let pool = morpholog_postgres::PgPool::connect(&self.url)
             .await
             .expect("connect to the test's database");
         let mut holder = pool.begin().await.expect("begin");
-        sqlx::raw_sql("LOCK TABLE morpholog.claims IN ACCESS EXCLUSIVE MODE")
+        sqlx::raw_sql("LOCK TABLE morpholog.program_fit IN ACCESS EXCLUSIVE MODE")
             .execute(&mut *holder)
             .await
-            .expect("lock the claims");
+            .expect("lock the fitted programmes");
         let separator = if self.url.contains('?') { '&' } else { '?' };
         let url = format!("{}{separator}options=-c%20lock_timeout%3D100ms", self.url);
         (holder, url)

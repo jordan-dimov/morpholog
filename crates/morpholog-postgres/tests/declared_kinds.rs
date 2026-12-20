@@ -284,6 +284,9 @@ async fn a_sum_over_drifted_values_of_one_kind_decides_as_the_kernel_does() {
 
             reset_db(&pool).await;
             seed_claims(&pool, &history(cap.clone())).await;
+            morpholog_postgres::testing::accept_program(&pool, pg.prepared())
+                .await
+                .unwrap();
             let together =
                 match propose_all_against_pg(&pool, pg, &[open.clone(), Proposal::gateway(&drop)])
                     .await

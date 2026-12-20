@@ -483,6 +483,7 @@ async fn the_verifiers_hold_the_chronology_live_and_offline() {
     let p = ordered_row(&mut *batch, "p").await;
     ordered_row(&mut *batch, "q").await;
     batch.commit().await.unwrap();
+    testing::accept_seeded_claims(&pool).await.unwrap();
     let d = act(&pool, &pg, "d").await;
     assert!(live_faults(&pool).await.is_empty());
 

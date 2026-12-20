@@ -419,6 +419,7 @@ async fn a_history_view_begins_at_the_baseline() {
         .execute(&pool)
         .await
         .unwrap();
+    testing::accept_seeded_claims(&pool).await.unwrap();
     common::expect_committed(
         common::propose_pg_with_test_actor(
             &pool,

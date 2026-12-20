@@ -1909,3 +1909,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** the ledger's trial balance (#1039). It wrote "in force" three times, because naming the line once made the live view about five times slower. A test for the fix found a wrong figure (#1049): a live view counted claims that differ only in an argument a call hides with `_` as several, where the kernel counts them as one.
 
 **Landed:** under a sum, a live view keeps one match for each set of the arguments the call names, and no longer for each set of them all. Where those fix every field of the condition's claims, no two matches can be the same, so the claims are read directly, as if written there. A declared `unique by` is not taken as proof, since an inherited record may break it. The ledger names its line once.
+
+### Rules that cannot read the claims commit nothing
+
+**Forced by:** a rules file whose `Blocked` gained a field, after which an order for a blocked client committed (#576 had accepted the gap for one-shot calls). Swapping two fields of one kind in a declaration let a request its director had only asked for be paid, and nothing said so: the start check looked at kinds, a one-shot proposal and a compensation looked at nothing, and a process already running never looked again.
+
+**Landed:** migration 042. The database records what the fields of each predicate's claims are and which programmes were checked against that, and a trigger on the audit log refuses any other, whichever release is asking. The record is read in the proposal's own transaction, so a programme retired meanwhile cannot commit. After the upgrade the programme of the last commit names the fields; where it is lost, an operator declares one, with a reason, through `provision baseline --declare`. A scan at every start is gone. It is compatibility, not authority: choosing the rules stays with the deployment (#474).

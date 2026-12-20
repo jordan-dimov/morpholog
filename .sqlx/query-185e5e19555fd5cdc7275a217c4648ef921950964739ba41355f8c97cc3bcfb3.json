@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT morpholog.fit_program($1, $2) AS \"problems!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "problems!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "185e5e19555fd5cdc7275a217c4648ef921950964739ba41355f8c97cc3bcfb3"
+}

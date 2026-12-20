@@ -893,6 +893,41 @@ pub(crate) enum ProvisionCmd {
     /// their union, a conflict in one applies nothing for any, and
     /// `--prune` acts once, after all of them are recorded.
     Indexes(ProvisionIndexesArgs),
+    /// Say what the fields of the stored claims are, from the rules they
+    /// were admitted under.
+    ///
+    /// Claims carry no field names, so a commit is accepted only under
+    /// rules checked against what the claims' fields are. A new database
+    /// learns them as it goes, and one upgraded with its rules unchanged
+    /// learns them when those rules next run. This is for the other cases:
+    /// new rules on a database upgraded from before v0.0.25, several
+    /// programmes on one such database, and going back to rules that newer
+    /// ones replaced.
+    ///
+    /// Name every programme that is in force, as it last committed here.
+    /// Each must have committed on this database, and every stored claim is
+    /// checked against what it declares; a misfit is refused. Run as the
+    /// schema's owner.
+    Baseline(ProvisionBaselineArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct ProvisionBaselineArgs {
+    /// The programmes in force, each a `.morph` file or a `.parts` manifest.
+    #[arg(required = true, num_args = 1..)]
+    pub(crate) files: Vec<std::path::PathBuf>,
+
+    #[command(flatten)]
+    pub(crate) db: DatabaseArgs,
+
+    /// When the rules the claims were admitted under are lost: take these
+    /// instead, on your word. The reason, your login and the moment are
+    /// recorded, with the hashes of the rules nobody could show. It settles
+    /// how the claims are read from here on, not what they meant before,
+    /// and a claim that does not fit is refused all the same.
+    #[arg(long, value_name = "REASON",
+          value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub(crate) declare: Option<String>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -2047,6 +2082,7 @@ async fn run() -> anyhow::Result<()> {
         Command::Rehearse(args) => commands::rehearse::run(args).await,
         Command::Provision { what } => match what {
             ProvisionCmd::Indexes(args) => commands::provision::indexes(args).await,
+            ProvisionCmd::Baseline(args) => commands::provision::baseline(args).await,
         },
         Command::Audit { what } => match what {
             AuditCmd::Verify(args) => commands::verify::run(args).await,

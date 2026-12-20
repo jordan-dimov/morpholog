@@ -209,6 +209,16 @@ pub enum PgError {
     /// `morpholog check` reports it too, but callers need not run `check`.
     #[error("actor-assertion policy declaration is unusable: {}", findings.join("; "))]
     ActorPolicyDeclaration { findings: Vec<String> },
+    /// The programme reads the stored claims otherwise than they were
+    /// written, or nothing says how they were written. Nothing was
+    /// evaluated: its rules would miss claims or read one field as another.
+    #[error("programme `{program}` does not fit the claims this database holds, so its rules \
+             would miss or misread them; nothing was decided: {}",
+            misfits.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
+    ProgramDoesNotFit {
+        program: String,
+        misfits: Vec<crate::Misfit>,
+    },
     /// The connecting login role is not authorised to propose as the
     /// named actor: an `ActorAssertionRestricted` claim arms the actor
     /// and no `ActorAssertionAuthority` grants this role.

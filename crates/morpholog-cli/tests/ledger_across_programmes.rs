@@ -3,8 +3,9 @@
 //! programme now is. A new rule judges only the cases a change touches,
 //! and `evaluate` says beforehand which past commits it would have
 //! refused. A predicate whose fields change in place leaves its old claims
-//! where no pattern of the new shape matches them, and `check
-//! --database-url` refuses that programme before it is deployed.
+//! where no pattern of the new shape matches them, so that programme
+//! commits nothing, and `check --database-url` says so before it is
+//! deployed.
 
 #![expect(
     clippy::unwrap_used,
@@ -145,7 +146,7 @@ fn hash(file: &Path) -> String {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_ledger_outlives_a_programme_change_and_a_reshape_hides_old_claims() {
+async fn a_ledger_outlives_a_programme_change_and_refuses_a_reshape() {
     reset_db().await;
     let before = common::write_fixture("before", BEFORE);
     let new_rule = common::write_fixture("new_rule", NEW_RULE);
@@ -192,14 +193,17 @@ async fn a_ledger_outlives_a_programme_change_and_a_reshape_hides_old_claims() {
     admitted_under.dedup();
     assert_eq!(admitted_under, [hash(&before), hash(&new_rule)]);
 
-    // Limit gains a field in place. The stored two-field claims stay, the
-    // log still replays, and no three-field pattern matches them: book B
-    // has a limit on the ledger, and the gate refuses as if it had none.
-    refused_by(
-        &reshaped,
-        "book_position",
-        r#"{"book": "B", "qty": "1"}"#,
-        "has_limit",
+    // Limit gains a field in place. No three-field pattern matches the
+    // stored two-field claims, so the gate would not see book B's limit:
+    // the proposal is refused before anything is decided.
+    let outcome = propose(&reshaped, "book_position", r#"{"book": "B", "qty": "1"}"#);
+    assert_eq!(outcome["code"], "not_committed", "{outcome}");
+    assert!(
+        outcome["error"].as_str().unwrap().contains(
+            "predicate `Limit` declares 3 fields (book: Subject, cap: Decimal, \
+             currency: Subject), but 2 stored claims have 2"
+        ),
+        "{outcome}"
     );
     verify_passes();
     // A named read under the new shape says so rather than skip them.
@@ -262,6 +266,19 @@ async fn a_ledger_outlives_a_programme_change_and_a_reshape_hides_old_claims() {
     committed(&retire, "drop_limit", r#"{"book": "B", "cap": "10"}"#);
     let (ok, _, stderr) = run(&["check", reshaped.to_str().unwrap()]);
     assert!(ok && !stderr.contains("`Limit`"), "{stderr}");
+
+    // Once it has run, the rules that knew the old fields are retired.
+    committed(
+        &reshaped,
+        "set_limit",
+        r#"{"book": "C", "cap": "5", "currency": "GBP"}"#,
+    );
+    let outcome = propose(&new_rule, "add_note", r#"{"book": "C"}"#);
+    assert_eq!(outcome["code"], "not_committed", "{outcome}");
+    assert!(
+        outcome["error"].as_str().unwrap().contains("retired it"),
+        "{outcome}"
+    );
 }
 
 /// A field that keeps its arity but changes kind or unit is refused too;

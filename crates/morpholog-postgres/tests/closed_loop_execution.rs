@@ -38,8 +38,8 @@ use uuid::Uuid;
 
 mod common;
 use common::{
-    attested, drop_roles_if_present, expect_committed, pg_program, propose_pg_as, recreate_roles,
-    reset_db, session_is_superuser, session_user, test_pool,
+    attested, drop_roles_if_present, expect_committed, pg_program, propose_pg_as,
+    recreate_gateway_roles, reset_db, session_is_superuser, session_user, test_pool,
 };
 
 const OPERATOR: &str = "ops";
@@ -660,21 +660,6 @@ async fn gateway_pool(role: &str) -> PgPool {
         .connect(&url)
         .await
         .unwrap()
-}
-
-async fn recreate_gateway_roles(pool: &PgPool, roles: &[&str]) {
-    let statements: Vec<String> = roles
-        .iter()
-        .flat_map(|r| {
-            [
-                format!("CREATE ROLE {r} LOGIN"),
-                format!("GRANT USAGE ON SCHEMA morpholog TO {r}"),
-                format!("GRANT ALL ON ALL TABLES IN SCHEMA morpholog TO {r}"),
-            ]
-        })
-        .collect();
-    let borrowed: Vec<&str> = statements.iter().map(String::as_str).collect();
-    recreate_roles(pool, roles, &borrowed).await;
 }
 
 #[tokio::test]

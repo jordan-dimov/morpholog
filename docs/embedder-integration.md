@@ -302,15 +302,15 @@ The field is present even when the run fails on a promoted lint or an `--against
 
 ### `morpholog check --against`
 
-Two programmes deployed against one database share rows for any same-named predicate, and each escapes the other's gates: a guarded `register` in one file and an ungated registration in another are two write authorities over one persisted predicate. `check a.morph --against b.morph` (repeatable, one flag per deployed programme) reports every predicate `a.morph` admits or retracts that the other also admits or retracts, as a hint anchored on `a.morph`'s writing transformation, naming the other file, its writing transformations, and whether each carries a top-level admission gate (a gate inside a `for` is an iteration condition, not protection). Reads are never findings. A predicate both files declare with different fields is an error, anchored on `a.morph`'s declaration: claims are stored by name and position, so each programme would miss the claims the other admits. Field names may differ; the number of fields, and the kind and unit at each position, may not, and `Any` matches only `Any`. Each `--against` file must itself parse and validate (its own lints are not judged here; that is its own `check`); a failure there is an error naming that path, placed in that programme's file, which the finding's `file` names. The CI shape is `--strict` against every other programme in the deployment, which turns the hint into a failing exit. These checks are static and need no database, so they catch a conflict before any claim exists. The database, not the files, is the shared thing, and a census of which programme hashes have actually written a predicate waits on a deployment whose historic programme files are no longer all to hand.
+Two programmes deployed against one database share rows for any same-named predicate, and each escapes the other's gates: a guarded `register` in one file and an ungated registration in another are two write authorities over one persisted predicate. `check a.morph --against b.morph` (repeatable, one flag per deployed programme) reports every predicate `a.morph` admits or retracts that the other also admits or retracts, as a hint anchored on `a.morph`'s writing transformation, naming the other file, its writing transformations, and whether each carries a top-level admission gate (a gate inside a `for` is an iteration condition, not protection). Reads are never findings. A predicate both files declare with different fields is an error, anchored on `a.morph`'s declaration: claims are stored by name and position, so each programme would miss the claims the other admits. The number of fields, and the kind and unit at each position, must agree, and `Any` matches only `Any`. A field may have another name in each file, but not the name of another position: that is two fields exchanged, and each programme would read one as the other. Each `--against` file must itself parse and validate (its own lints are not judged here; that is its own `check`); a failure there is an error naming that path, placed in that programme's file, which the finding's `file` names. The CI shape is `--strict` against every other programme in the deployment, which turns the hint into a failing exit. These checks are static and need no database, so they catch a conflict before any claim exists. The database, not the files, is the shared thing, and a census of which programme hashes have actually written a predicate waits on a deployment whose historic programme files are no longer all to hand.
 
 ### `morpholog check --database-url`
 
-`check a.morph --database-url "$DATABASE_URL"` also checks the programme against the claims the database holds now. For each predicate the file declares, a stored claim with another number of fields, or with a field of another kind (a `Decimal[USD]` where `Decimal` is declared, or another unit), is an error anchored on the declaration, with the number of claims. No rule of the file could match such a claim. A field declared `Any` takes any kind, and a collection's elements are not looked at. A stored predicate that neither the file nor an `--against` file declares is a hint, and an error under `--strict`, so a strict run names every programme the database serves.
+`check a.morph --database-url "$DATABASE_URL"` also checks the programme against the claims the database holds now. For each predicate the file declares, a stored claim with another number of fields, or with a field of another kind (a `Decimal[USD]` where `Decimal` is declared, or another unit), is an error anchored on the declaration, with the number of claims. No rule of the file could match such a claim. It reports as well whatever a proposal would be refused for: a field name that belongs to another position, claims whose fields nobody has named, or a programme that has been retired ([a programme must fit to commit](#a-programme-must-fit-to-commit)). A field declared `Any` takes any kind, and a collection's elements are not looked at. A stored predicate that neither the file nor an `--against` file declares is a hint, and an error under `--strict`, so a strict run names every programme the database serves.
 
 It judges the claims, not the indexes. The read plan `check -v` prints is the programme's, and with a database it says that provisioning was not checked: `provision indexes --check` is the gate for that. The provisioning check takes the reconciliation lock and needs a permission the writer role does not have. Keeping it separate keeps `check` fast, and runnable by either role.
 
-It is a deployment preflight, and `session` and `serve` make the same check once when they start ([below](#the-resident-session-morpholog-session)). It judges the claims current when it runs: a claim retracted earlier is not judged, a writer can change the claims afterwards, and a process already running is not stopped. A one-shot `propose` or `transact` does not check. Nor does an outbox worker, which delivers what was already admitted; but a compensation is a new decision, so run the check with the compensating programme before you start a worker that has one. The URL is never read from `DATABASE_URL`, so a plain `check` stays offline. The cost is one scan of the claims table, grouped in the database, with one row back per distinct shape. Findings are ordinary `check --json` diagnostics, and the generated client's `check(with_database=True)` passes the client's own URL.
+It is a deployment preflight: it says before a deploy what every proposal would be told after it. It judges the claims current when it runs; a claim retracted earlier is not judged. The URL is never read from `DATABASE_URL`, so a plain `check` stays offline. The cost is one scan of the claims table, grouped in the database, with one row back per distinct shape. Findings are ordinary `check --json` diagnostics, and the generated client's `check(with_database=True)` passes the client's own URL.
 
 When the check cannot reach the database, or this binary cannot serve it, `check --json` prints a `preflight_error` on stdout instead of its report, and exits 1. `provision indexes --json` and `migrate` do the same. Its `code` says why:
 
@@ -379,9 +379,42 @@ Selection stops at predicate granularity. Picking one subject's claims out of th
 
 ### A predicate's shape, once there is history
 
-Do not add fields to a predicate that already has admitted claims. A claim keeps the arguments it was admitted with, and changing the declaration rewrites none of them; a `--named` read then reports the arity mismatch above rather than reading old rows under the new shape. Rules say nothing: no pattern of the new shape matches a claim with another number of fields, so a gate looking for one finds none where the ledger holds one. [`check --database-url`](#morpholog-check---database-url) refuses such a programme before it is deployed. When an `Entry(order, qty, price)` later needs a bid and an ask, declare a sibling `Quote(order, bid, ask)` keyed by the same order and join the two in the rule that needs both. Existing entries stay valid; an entry without a quote is refused only where a rule says one is required. The [syntax sheet](surface-syntax.md) shows the shape as a parsed programme. Optional fields with a default for old rows, and a migration of claims to a new shape, are not supported, and each would need its own language and runtime support before the guide could describe it.
+Do not add fields to a predicate that already has admitted claims. A claim keeps the arguments it was admitted with, and changing the declaration rewrites none of them. Rules of the new shape would not see the old claims: no pattern of the new shape matches a claim with another number of fields, so a gate looking for one finds none where the ledger holds one. So a programme that declares other fields [commits nothing](#a-programme-must-fit-to-commit). Exchanging two fields of one kind is refused too, though every pattern would still match: the rules would read the one who asked as the one who approved. Renaming a field is fine, and so is any change of the rules. When an `Entry(order, qty, price)` later needs a bid and an ask, declare a sibling `Quote(order, bid, ask)` keyed by the same order and join the two in the rule that needs both. Existing entries stay valid; an entry without a quote is refused only where a rule says one is required. The [syntax sheet](surface-syntax.md) shows the shape as a parsed programme. Optional fields with a default for old rows, and a migration of claims to a new shape, are not supported, and each would need its own language and runtime support before the guide could describe it.
+
+A predicate with no claims now may be given other fields, whatever the log holds. The programmes that knew the old fields are retired when one with the new fields is checked, so close the old claims through a transformation first, then deploy every programme that declares the predicate.
 
 Adding or dropping a discipline is not a reshape. `unique by` and its siblings change the rules, not the stored claims, so `check --database-url`, which holds each stored claim to its predicate's fields, accepts the programme. Drop a `unique by` and the rule it generated goes with it: duplicates are admissible from then on. An index only that rule needed is reported `stale`, which fails `provision indexes --check` until `provision indexes --prune` drops it. The predicate does not have to be closed and declared again; that is for a change of fields.
+
+### A programme must fit to commit
+
+Claims carry no field names, and rules read them by position. A programme that declares a predicate with other fields than its claims have would miss them or misread them, and say nothing. So the database keeps two records: what the fields of each predicate's claims are (`morpholog.claim_shape`), and which programmes were checked against that (`morpholog.program_fit`). A commit is refused unless its programme is in the second.
+
+The check runs by itself. The first proposal of a programme states its declarations, the database compares them with the claims and records the programme, and later proposals read that one row. Programmes new to a database that make their first proposals at the same moment conflict and are tried again: one is checked in about ten milliseconds, sixty-four at once took a third of a second, and on an empty database their writers stayed slower for the rest of a short run. Where many programmes share a database, start new ones one after another. Every route is held to it: a proposal, a batch, a traced one, a compensation, and a process of an older release that is still running, because the last word is a trigger on the audit log. A refusal is `not_committed`: no claim, no audit row and no intent was written. `explain` is refused the same way, since its answer would be about claims the rules cannot see.
+
+| The new programme | Outcome |
+|---|---|
+| changes a rule, an act or a derived claim, adds a predicate, renames a field | commits |
+| gives a predicate with claims more or fewer fields, or another kind or unit | refused |
+| uses a field's name at another position of the same predicate | refused |
+| gives a predicate without claims other fields | commits, and retires the programmes that knew the old ones |
+
+A retired programme is refused until `morpholog provision baseline old.morph` checks it again. A proposal in flight when its programme is retired aborts as a serialization failure, and the retry is told why.
+
+**After an upgrade from v0.0.24 or before.** Nothing recorded the fields until now. The programme of the last commit was in force, so it may name them, and it does so by running. Any other is refused until it has. Where several programmes share the database, name them all at once, as the role that ran `migrate`:
+
+```bash
+morpholog provision baseline a.morph b.morph --database-url "$DATABASE_URL"
+```
+
+Each must have committed here, and each is still checked against every claim. The output names the claims that other rules admitted: what their fields meant to those rules is not known.
+
+**When the rules in force are lost**, an operator can name another programme with `--declare <reason>`. The reason, the login and the time are recorded with the hashes of the programmes nobody could show, in `program_fit`. Recorded hashes are never changed, and a claim that does not fit is refused all the same. It settles how the claims are read from then on, not what they meant before.
+
+What this does not say:
+
+- It is not authorisation. A programme that fits may still be the wrong one: one without its gates fits as well as one with them. Hold a process to the rules you chose with `--expect-hash`.
+- It does not say that the record meets the new rules. `evaluate` and `rehearse` answer that.
+- It holds a login with the writer's role to the route, since that role can write neither table nor reach the operator's function. The database compares the declarations it is told, so a writer that sends raw SQL can state false ones, as it can write a false claim. The owner of the schema can do anything.
 
 ### `morpholog inspect audit` - the projector's tail
 
@@ -708,7 +741,7 @@ Rehearse when the pinned binary moves, not only when the programme does. The pro
 
 Two limits, which the report's `contract` line (`canonical_audit_prefix_v1`) names. The prefix state is each row's recorded operations applied in the one audit order, `(audit_order, act_ordinal)`. That order is the order of effects, taken when each transaction wrote its first audit row, not the order in which each decision saw the state: a proposal that read a claim, then committed after another that removed it, sorts after the removal, so re-deciding it against its prefix can find the claim gone. For a serial history the two coincide. `evaluate` reconstructs state the same way and carries the same limit, and its `--train-until <timestamp>` splits by each row's instant as its snapshot holds the log, settled or not. And it compares whole programmes: a candidate built on a newer baseline carries that baseline's other changes, and a refusal by one of them is a true answer about the candidate, not about the amendment you meant to measure. To measure one rule, build the candidate from the programme that admitted the rows plus that rule alone. The log holds admitted history only: a rehearsal says what the candidate would have refused, never what demand there was, and nothing about proposals it has not seen. A row admitted under another semantics version is still rehearsed under this binary's, which the report states beside each row's; that is the question asked, not a reproduction of the original decision.
 
-What a reshape breaks: see [a predicate's shape, once there is history](#a-predicates-shape-once-there-is-history). The stored claims stay and `audit verify` still passes, but rules of the new shape do not see them. `check --database-url` refuses that programme by name.
+A reshape is refused: see [a predicate's shape, once there is history](#a-predicates-shape-once-there-is-history). `check --database-url` says so before the deploy, and every proposal after it.
 
 Then run the deploy sequence below with the new programme. A new rule can need new indexes, and a generated client pinned to the old model hash refuses the new programme until it is regenerated.
 
@@ -720,7 +753,7 @@ A deployment that forgets a step still answers correctly, only slowly, so nothin
 
 `init` cannot provision indexes. It provisions Morpholog's own tables and knows no programme; which indexes are worth building depends on the rules you deploy. A database reset with `init --reset` has no indexes until `provision indexes` runs again.
 
-The `check` step is the exception. A programme that does not fit the stored claims answers wrongly, not slowly, so each programme must fit the claims stored now and agree with the others on every predicate they share.
+The `check` step is the exception. A programme that does not fit the stored claims [commits nothing](#a-programme-must-fit-to-commit), so each programme must fit the claims stored now and agree with the others on every predicate they share.
 
 Because a forgotten step fails nothing, gate on it where a step can be skipped: `migrate --check` exits non-zero while the schema is not current, and `provision indexes --check` (with the same programme files, and `--history` where history views are read) exits non-zero while anything is left to create or repair, anything is stale, or a conflict needs an operator. Both change nothing and print the same report as the step they check. `migrate --check` reports on any database a Morpholog release made, one below the baseline included. While the canonical-order migration is pending it also carries `activation_preflight`: how far its preparation has gone, the estimated preparation time and writer pause, and what refuses the cutover; `migrate --prepare` runs that preparation ahead of the window, so the pause is scheduled, not discovered (`docs/install.md`). A non-zero exit with no report means the state could not be reported: the connection failed, say, the `morpholog` schema is absent, or the migration record is inconsistent.
 
@@ -1506,21 +1539,19 @@ spawns the session itself still chooses the file; the flag holds a
 process a deployment starts, it does not hold the caller.
 
 **A runtime that does not fit does not start.** `session` and `serve`
-read the shapes of the stored claims once, before the ready line and
-before the socket exists, and refuse a programme that declares a
-stored predicate with other fields or other kinds. Its rules would
-miss those claims and say nothing: a period closed under the old
-declaration would read as open. Stderr names each field, the kind
-declared and the kind stored, and the exit is non-zero. A predicate
-the programme does not declare is left alone, since another programme
-may own it. If the claims cannot be read, the runtime does not start
-either, and says that instead. There is no flag to skip the check.
+ask once, before the ready line and before the socket exists, whether
+the programme [fits the claims](#a-programme-must-fit-to-commit), and
+refuse where a proposal would be refused. Stderr names each field, the
+kind declared and the kind stored, and the exit is non-zero. A
+predicate the programme does not declare is left alone, since another
+programme may own it. If the question cannot be answered, the runtime
+does not start either, and says that instead. There is no flag to skip
+the check.
 
-The check is one scan of the claims table, about 0.8 s at 150,000
-claims. A client's `timeout` also covers the wait for the ready line,
-so leave room for it on a large record. `serve` scans once, whatever
-number of presenters it has. The check holds for the moment of the
-start: another programme can still write claims this one does not fit.
+A programme already recorded is answered from its row. A new one costs
+a read of the claims of each predicate whose fields are not known yet,
+and the first start after an upgrade is the case to leave a client's
+`timeout` room for, since that also covers the wait for the ready line.
 
 When a start is refused, there are three ways on:
 

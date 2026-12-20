@@ -14,6 +14,8 @@ pub mod testing;
 #[cfg(test)]
 mod completeness_race;
 #[cfg(test)]
+mod fit_race;
+#[cfg(test)]
 mod independent_cases;
 #[cfg(test)]
 mod unique_key_race;
@@ -49,6 +51,7 @@ mod error;
 mod exact_oracle;
 #[cfg(test)]
 mod extremes_differential;
+mod fit;
 mod history;
 #[cfg(test)]
 mod history_differential;
@@ -124,6 +127,10 @@ pub use compiled::fetch_diagnostic;
 pub use compiled::{CompileReason, CompileRefusal};
 pub use derived::{RefreshSummary, list_derived, list_derived_at, refresh_derived};
 pub use error::PgError;
+pub use fit::{
+    Baseline, Misfit, MisfitKind, declared_fields, establish_baseline, program_misfits,
+    require_program_fits, shape_misfits,
+};
 pub use history::{ReplayConflict, RespeltClaim};
 pub use indexes::{
     HISTORY_INDEX, HistoryIndexEntry, IndexAction, IndexNeed, IndexPlanEntry, NeedKind,

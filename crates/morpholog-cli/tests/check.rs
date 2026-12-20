@@ -1207,7 +1207,24 @@ fn against_refuses_a_predicate_declared_with_other_fields() {
         "{stderr}"
     );
 
-    // Field names do not reach storage, so renaming one is no conflict.
+    // Two fields exchanged: the kinds agree, and each would read the
+    // other's approver as the one who asked.
+    let approvals = |fields: &str| {
+        temp_morph(&format!(
+            "program approvals\npredicate Approval(request: Subject, {fields})\n\
+             transformation approve(request, a, b):\n    admit Approval(request, a, b)\n"
+        ))
+    };
+    let one = approvals("approved_by: Subject, requested_by: Subject");
+    let other = approvals("requested_by: Subject, approved_by: Subject");
+    let out = check_against(one.path(), &[other.path()], &[]);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        !out.status.success() && stderr.contains("would read one field of the other's claims"),
+        "{stderr}"
+    );
+
+    // Another name for the same position is no conflict.
     let renamed = temp_morph(
         "program renamed\npredicate Limit(desk: Subject, ceiling: Decimal)\n\
          predicate Seen(desk: Subject)\n\

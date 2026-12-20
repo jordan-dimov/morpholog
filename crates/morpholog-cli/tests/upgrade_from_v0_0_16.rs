@@ -82,7 +82,11 @@ fn spawn(binary: &Path, url: &str, args: &[&str]) -> Child {
 /// The statement the v0.0.16 binary ran for one `admit_x(k)` commit, in
 /// an open transaction the test drives: a writer of the old release that
 /// a process the test runs could not hold mid-flight.
-async fn old_shape_admit(conn: &mut PgConnection, k: &str) -> Result<(), sqlx::Error> {
+async fn old_shape_admit(
+    conn: &mut PgConnection,
+    model_hash: &str,
+    k: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "WITH row AS (
             INSERT INTO morpholog.audit (
@@ -95,7 +99,7 @@ async fn old_shape_admit(conn: &mut PgConnection, k: &str) -> Result<(), sqlx::E
                 jsonb_build_array(jsonb_build_object('predicate', 'X', 'args',
                     jsonb_build_array(jsonb_build_object('type', 'subject', 'value', $1::text)))),
                 '[]', '[]', '{\"mode\": \"gateway\", \"authenticated_by\": \"w\"}', '[\"k\"]',
-                'sha256:' || repeat('d', 64), 1, '[]')
+                $2, 1, '[]')
             RETURNING transition_id)
          INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
          SELECT 'X', jsonb_build_array(jsonb_build_object('type', 'subject', 'value', $1::text)),
@@ -103,6 +107,7 @@ async fn old_shape_admit(conn: &mut PgConnection, k: &str) -> Result<(), sqlx::E
          FROM row",
     )
     .bind(k)
+    .bind(model_hash)
     .execute(conn)
     .await
     .map(|_| ())
@@ -186,6 +191,8 @@ async fn a_database_the_last_release_wrote_upgrades_and_verifies() {
     }
     let url = common::with_database(&base, &name);
     let file = common::write_fixture("upgrade", PROGRAMME);
+    let hashed = json(&run(new, &url, &["hash", file.to_str().unwrap()]));
+    let hash = hashed["hash"].as_str().unwrap().to_string();
     let pack = common::write_fixture("pack.ndjson", "");
 
     json(&run(&old, &url, &["init", "--database-url", &url]));
@@ -220,13 +227,13 @@ async fn a_database_the_last_release_wrote_upgrades_and_verifies() {
         String::from_utf8_lossy(&old_after_prepare.stderr)
     );
     let mut writer = PgConnection::connect(&url).await.unwrap();
-    old_shape_admit(&mut writer, "p").await.unwrap();
+    old_shape_admit(&mut writer, &hash, "p").await.unwrap();
     // B: a writer of the old shape has inserted and holds; the cutover
     // waits for it and counts its row. C: one that started before the
     // cutover and writes only after it.
     let mut holding = PgConnection::connect(&url).await.unwrap();
     sqlx::raw_sql("BEGIN").execute(&mut holding).await.unwrap();
-    old_shape_admit(&mut holding, "q").await.unwrap();
+    old_shape_admit(&mut holding, &hash, "q").await.unwrap();
     let mut late = PgConnection::connect(&url).await.unwrap();
     sqlx::raw_sql("BEGIN; SELECT 1")
         .execute(&mut late)
@@ -237,7 +244,7 @@ async fn a_database_the_last_release_wrote_upgrades_and_verifies() {
     wait_blocked(&mut watch, "%LOCK TABLE morpholog.claims, morpholog.audit%").await;
     sqlx::raw_sql("COMMIT").execute(&mut holding).await.unwrap();
     let migrated = json(&cutover.wait_with_output().unwrap());
-    let late_refused = old_shape_admit(&mut late, "r").await.unwrap_err();
+    let late_refused = old_shape_admit(&mut late, &hash, "r").await.unwrap_err();
     sqlx::raw_sql("ROLLBACK").execute(&mut late).await.unwrap();
     let verified = json(&run(new, &url, &["audit", "verify"]));
     let offline = json(&run(
