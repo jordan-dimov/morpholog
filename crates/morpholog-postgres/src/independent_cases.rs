@@ -128,7 +128,7 @@ fn three_bids() -> [Proposal; 3] {
 /// end. Then the second is let go, then the first. Their outcomes in that
 /// order.
 ///
-/// The compiled route writes before it checks, so two proposals alone
+/// A proposal writes before it checks, so two proposals alone
 /// link at most one way through a shared page: the later reader finds the
 /// earlier write already there. A third makes the chain: the second's
 /// write lands where the first read, the third's where the second read,

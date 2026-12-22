@@ -507,7 +507,7 @@ async fn the_loader_seeks_through_the_provisioned_indexes() {
         actor: morpholog_test_support::test_actor(),
         decided_at: None,
     };
-    for reads in [Reads::Body, Reads::BodyAndInvariants] {
+    for reads in [Reads::BODY, Reads::BodyAndInvariants] {
         let scope = compute_load_scope(
             post,
             Some(&transition),
@@ -574,7 +574,7 @@ async fn the_loader_seeks_a_bind_keyed_read_through_its_index() {
         Some(&transition),
         &program.invariants,
         &program.definitions,
-        Reads::Body,
+        Reads::BODY,
     );
     let (sql, binds) = load_sql(&scope).unwrap();
     assert!(
@@ -620,7 +620,7 @@ async fn the_loader_seeks_an_element_keyed_read_through_its_index_at_every_size(
             Some(&merge_transition("i1", &others)),
             &program.invariants,
             &program.definitions,
-            Reads::Body,
+            Reads::BODY,
         );
         let (sql, binds) = load_sql(&scope).unwrap();
         let plan = analyzed_plan(&pool, &sql, &binds).await;

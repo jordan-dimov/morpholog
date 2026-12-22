@@ -1,8 +1,8 @@
 use crate::attestation::{AuditAttestation, Proposal};
 use crate::audit::{Operation, OperationKind};
-use crate::compiled::{CompiledInvariantSet, DeltaStep, Run, Stage, disable_jit};
+use crate::compiled::{DeltaStep, Run, Stage};
 use crate::error::{PgError, classify, classify_checked_query, classify_commit};
-use crate::program::{PgProgram, Route};
+use crate::program::{ExecutionPlan, PgProgram};
 use crate::sql_quote::quote_literal;
 use crate::txn::{LoginRole, begin_authorised_proposal_tx};
 use morpholog_core::{
@@ -119,16 +119,12 @@ impl PgProposalOutcome {
 ///
 /// Opens one SERIALIZABLE transaction, loads the claims the proposal
 /// needs into an in-memory [`State`], and runs the body through the
-/// kernel. Then the invariants, as [`PgProgram::plan`] says: when every
-/// one compiles to SQL, only the body's reads are loaded, the delta is
-/// written into the transaction, and each invariant is checked in
-/// programme order against the claims table; when none does, the
-/// invariants' reads are loaded too and the interpreter checks them
-/// before anything is written; when some do, the delta is written and the
-/// invariants are walked in programme order, each through its evaluator,
-/// the interpreted ones over the loaded state and the delta the table
-/// reported. Whichever it is, claims, audit and outbox rows commit or roll
-/// back together; a rejection is then logged (see [`PgProposalOutcome`]).
+/// kernel. The delta is written into the transaction, and the invariants
+/// are checked in programme order, each by the evaluator
+/// [`PgProgram::plan`] gives it: SQL over the claims table, or the kernel
+/// over the loaded state and the delta the table reported. Claims, audit
+/// and outbox rows commit or roll back together; a rejection is then
+/// logged (see [`PgProposalOutcome`]).
 ///
 /// External side effects never run inside this transaction: outbox rows
 /// are delivered after commit by workers outside it.
@@ -146,7 +142,8 @@ pub async fn propose_against_pg(
     let transition = proposal.transition();
     let run = propose_against_pg_run(
         pool,
-        program.route(),
+        program.execution(),
+        program.execution().reads(),
         transformation,
         &transition,
         program.prepared(),
@@ -194,17 +191,19 @@ pub fn runtime_subjects() -> impl SubjectSource {
     std::iter::repeat_with(|| Subject::from(Uuid::now_v7().to_string()))
 }
 
-/// The interpreted propose primitive for compensation, under the whole
-/// programme the compensation spec owns.
+/// [`propose_against_pg`] for compensation, whose spec owns a prepared
+/// programme and no plan: the interpreter checks every invariant.
 pub(crate) async fn propose_against_pg_inner(
     pool: &PgPool,
     prepared: &PreparedProgram,
     transformation: &Transformation,
     transition: &Transition,
 ) -> Result<PgProposalOutcome, PgError> {
+    let plan = ExecutionPlan::interpreted(prepared.program().invariants.len());
     let run = propose_against_pg_run(
         pool,
-        Route::Interpreted,
+        &plan,
+        plan.reads(),
         transformation,
         transition,
         prepared,
@@ -225,7 +224,8 @@ pub async fn propose_against_pg_timed(
     let transition = proposal.transition();
     let run = propose_against_pg_run(
         pool,
-        program.route(),
+        program.execution(),
+        program.execution().reads(),
         transformation,
         &transition,
         program.prepared(),
@@ -333,15 +333,6 @@ fn drawing<T>(
     })
 }
 
-/// The interpreted act over `state`, drawing the runtime's subjects.
-fn propose_drawing(
-    prepared: &PreparedProgram,
-    transition: &Transition,
-    state: &State,
-) -> Result<Drawn<Outcome>, PgError> {
-    drawing(transition, |s| Ok(prepared.propose(transition, state, s)?))
-}
-
 /// The act's staged delta over `state`, drawing the runtime's subjects.
 fn stage_drawing(
     prepared: &PreparedProgram,
@@ -386,12 +377,9 @@ pub struct TimedProposalOutcome {
 /// Where one proposal's wall time went: opening the transaction, loading
 /// state, deciding, and persisting.
 ///
-/// Phases depend on the route. Interpreted: `kernel` is the body and the
-/// in-memory invariants, and `finalise` writes the delta and the record.
-/// Compiled: `kernel` is the body, the delta write and the SQL checks, and
-/// `finalise` the record alone. Mixed: as compiled, with the interpreted
-/// runs' in-memory checks inside `kernel` too. Compare routes by total
-/// time, never by phase.
+/// `kernel` is the body, the delta write and every invariant, and
+/// `finalise` the record alone. `load` grows with what the invariants the
+/// interpreter keeps read, so compare plans by total time.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProposalPhases {
     pub begin: std::time::Duration,
@@ -406,8 +394,8 @@ pub struct ProposalPhases {
 /// An explanation must describe the snapshot that refused; a separate
 /// explain call would read a second snapshot that may differ.
 ///
-/// Always the interpreted route: the explanation needs the invariants'
-/// state, which the compiled route never loads.
+/// The interpreter checks every invariant, over a state loaded whole
+/// enough for the explanation to replay the execution on it alone.
 pub async fn propose_against_pg_with_rejection_state(
     pool: &PgPool,
     program: &PgProgram,
@@ -415,9 +403,11 @@ pub async fn propose_against_pg_with_rejection_state(
 ) -> Result<RejectionStateOutcome, PgError> {
     let (transformation, _, _) = resolve(program.prepared(), &proposal.transformation_name)?;
     let transition = proposal.transition();
+    let plan = ExecutionPlan::interpreted(program.prepared().program().invariants.len());
     let run = propose_against_pg_run(
         pool,
-        Route::Interpreted,
+        &plan,
+        Reads::BodyAndInvariants,
         transformation,
         &transition,
         program.prepared(),
@@ -434,7 +424,8 @@ pub async fn propose_against_pg_with_rejection_state(
 
 pub(crate) async fn propose_against_pg_run(
     pool: &PgPool,
-    route: Route<'_>,
+    plan: &ExecutionPlan,
+    reads: Reads<'_>,
     transformation: &Transformation,
     transition: &Transition,
     prepared: &PreparedProgram,
@@ -442,7 +433,8 @@ pub(crate) async fn propose_against_pg_run(
 ) -> Result<ProposalRun, PgError> {
     propose_against_pg_run_pausing(
         pool,
-        route,
+        plan,
+        reads,
         transformation,
         transition,
         prepared,
@@ -454,8 +446,8 @@ pub(crate) async fn propose_against_pg_run(
 }
 
 /// [`propose_against_pg`] with a pause after the transaction has read the
-/// claims it decides on and before it decides or writes anything, the same
-/// point on every route, so a test can commit another proposal in between.
+/// claims it decides on and before it decides or writes anything,
+/// so a test can commit another proposal in between.
 #[cfg(test)]
 pub(crate) async fn propose_against_pg_pausing(
     pool: &PgPool,
@@ -467,7 +459,8 @@ pub(crate) async fn propose_against_pg_pausing(
     let transition = proposal.transition();
     let run = propose_against_pg_run_pausing(
         pool,
-        program.route(),
+        program.execution(),
+        program.execution().reads(),
         transformation,
         &transition,
         program.prepared(),
@@ -480,9 +473,9 @@ pub(crate) async fn propose_against_pg_pausing(
 }
 
 /// [`propose_against_pg`] held after it has decided and before it
-/// commits. On the compiled route the delta is written and every compiled
-/// check has read by then, so a test can let other proposals run against
-/// a transaction that has done all its reading and writing.
+/// commits. The delta is written and every check has read by then, so a
+/// test can let other proposals run against a transaction that has done
+/// all its reading and writing.
 #[cfg(test)]
 pub(crate) async fn propose_against_pg_holding(
     pool: &PgPool,
@@ -494,7 +487,8 @@ pub(crate) async fn propose_against_pg_holding(
     let transition = proposal.transition();
     let run = propose_against_pg_run_pausing(
         pool,
-        program.route(),
+        program.execution(),
+        program.execution().reads(),
         transformation,
         &transition,
         program.prepared(),
@@ -512,7 +506,8 @@ pub(crate) async fn propose_against_pg_holding(
 )]
 async fn propose_against_pg_run_pausing(
     pool: &PgPool,
-    route: Route<'_>,
+    plan: &ExecutionPlan,
+    reads: Reads<'_>,
     transformation: &Transformation,
     transition: &Transition,
     prepared: &PreparedProgram,
@@ -540,26 +535,15 @@ async fn propose_against_pg_run_pausing(
         Some(transition),
         invariants,
         definitions,
-        route.reads(),
+        reads,
     );
     let state = load_state(&mut tx, &scope).await?;
     let load = elapsed(clock) - begin;
     after_load().await;
 
-    if !matches!(route, Route::Interpreted) {
-        disable_jit(&mut tx).await?;
-    }
-    let Drawn { decided, draws } = decide_act(
-        &mut tx,
-        route,
-        prepared,
-        transition,
-        &state,
-        &mut Vec::new(),
-    )
-    .await?;
-    let rejection_state =
-        matches!(decided, Decided::Kernel(Outcome::Rejected { .. })).then_some(state);
+    let Drawn { decided, draws } =
+        decide_act(&mut tx, plan, prepared, transition, &state, &mut Vec::new()).await?;
+    let rejection_state = decided.is_err().then_some(state);
     let kernel = elapsed(clock) - begin - load;
     after_decide().await;
 
@@ -589,40 +573,73 @@ async fn propose_against_pg_run_pausing(
     })
 }
 
-/// Check a staged delta's invariants after its claims are written, in
-/// programme order: on the compiled route every invariant through SQL;
-/// on the mixed route each run of like kind through its evaluator, the
-/// compiled runs over the table and the interpreted runs in the kernel
-/// over the loaded state plus the staged lists, both classifying impact
-/// from the one effective delta the table reported. The first violation
-/// or error in programme order is the answer, as the kernel's would be.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a distinct input the caller already holds"
-)]
+/// A delta written into the open transaction, whose record is owed once
+/// its invariants are discharged.
+pub(crate) struct Written {
+    pub(crate) transition_id: Uuid,
+    pub(crate) asserted: Vec<ClaimInstance>,
+    pub(crate) retracted: Vec<ClaimInstance>,
+    pub(crate) emitted: Vec<IntentInstance>,
+    /// What the database says the delta changed.
+    effective: EffectiveDelta,
+    operations: Vec<Operation>,
+}
+
+impl Written {
+    pub(crate) fn new_claims(&self) -> usize {
+        self.effective.asserted.len()
+    }
+}
+
+async fn write_delta(
+    tx: &mut Transaction<'_, Postgres>,
+    transition: &Transition,
+    draws: &DrawRecord,
+    asserted: Vec<ClaimInstance>,
+    retracted: Vec<ClaimInstance>,
+    emitted: Vec<IntentInstance>,
+) -> Result<Written, PgError> {
+    let transition_id = Uuid::now_v7();
+    crate::actor_policy::authorise_policy_writes(
+        tx,
+        transition,
+        &draws.subjects(),
+        &asserted,
+        &retracted,
+    )
+    .await?;
+    let (effective, operations) =
+        write_claim_delta(tx, transition_id, &asserted, &retracted).await?;
+    Ok(Written {
+        transition_id,
+        asserted,
+        retracted,
+        emitted,
+        effective,
+        operations,
+    })
+}
+
+/// Check a written delta's invariants in programme order, each run of
+/// like kind through its evaluator: the compiled runs over the table, the
+/// interpreted runs in the kernel over the loaded state plus the staged
+/// lists, all judging impact from the one effective delta the table
+/// reported. The first violation or error is the answer, as the kernel's
+/// would be.
 async fn check_in_order(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    route: Route<'_>,
+    tx: &mut Transaction<'_, Postgres>,
+    plan: &ExecutionPlan,
     admission: &Admission<'_>,
     state: &State,
-    asserted: &[ClaimInstance],
-    retracted: &[ClaimInstance],
-    effective: &EffectiveDelta,
+    written: &Written,
     steps: &[DeltaStep],
 ) -> Result<Option<RejectionReason>, PgError> {
-    let whole;
-    let (set, runs): (&CompiledInvariantSet, &[Run]) = match route {
-        Route::Compiled(set) => {
-            whole = [Run::Compiled(0..set.invariants.len())];
-            (set, &whole)
-        }
-        Route::Mixed(execution) => (&execution.compiled, &execution.runs),
-        Route::Interpreted => unreachable!("the interpreted route checks before it writes"),
-    };
-    for run in runs {
+    let effective = &written.effective;
+    for run in &plan.runs {
         match run {
             Run::Compiled(range) => {
-                let violation = set
+                let violation = plan
+                    .compiled
                     .first_violation_in(
                         range.clone(),
                         tx,
@@ -642,8 +659,8 @@ async fn check_in_order(
             }
             Run::Interpreted(range) => {
                 let staged = StagedDelta::Staged {
-                    asserted: asserted.to_vec(),
-                    retracted: retracted.to_vec(),
+                    asserted: written.asserted.clone(),
+                    retracted: written.retracted.clone(),
                     emitted: Vec::new(),
                 };
                 let outcome = execution::finish_staged_delta_with_effective(
@@ -661,181 +678,36 @@ async fn check_in_order(
     Ok(None)
 }
 
-/// What deciding one act settled: a kernel outcome still to persist, a
-/// delta the checks admitted that owes only its record, or a delta the
-/// checks refused.
-pub(crate) enum Decided {
-    Kernel(Outcome),
-    Checked {
-        transition_id: Uuid,
-        asserted: Vec<ClaimInstance>,
-        new_claims: usize,
-        retracted: Vec<ClaimInstance>,
-        operations: Vec<Operation>,
-        emitted: Vec<IntentInstance>,
-    },
-    Violated(RejectionReason),
-}
-
-/// Decide one act inside the open transaction, committing nothing. Off
-/// the interpreted route the staged delta is written and checked, and
-/// joins `steps`, every delta the transaction has written in order.
+/// Decide one act inside the open transaction, committing nothing: run
+/// the body, write its delta, check it. The delta joins `steps`, every
+/// one the transaction has written in order.
 pub(crate) async fn decide_act(
     tx: &mut Transaction<'_, Postgres>,
-    route: Route<'_>,
+    plan: &ExecutionPlan,
     prepared: &PreparedProgram,
     transition: &Transition,
     state: &State,
     steps: &mut Vec<DeltaStep>,
-) -> Result<Drawn<Decided>, PgError> {
-    if matches!(route, Route::Interpreted) {
-        let Drawn { decided, draws } = propose_drawing(prepared, transition, state)?;
-        return Ok(Drawn {
-            decided: Decided::Kernel(decided),
-            draws,
-        });
-    }
+) -> Result<Drawn<Result<Written, RejectionReason>>, PgError> {
     let Drawn { decided, draws } = stage_drawing(prepared, transition, state)?;
     let decided = match decided {
-        StagedDelta::Rejected { reason } => Decided::Kernel(Outcome::Rejected { reason }),
+        StagedDelta::Rejected { reason } => Err(reason),
         StagedDelta::Staged {
             asserted,
             retracted,
             emitted,
         } => {
-            let transition_id = Uuid::now_v7();
-            crate::actor_policy::authorise_policy_writes(
-                tx,
-                transition,
-                &draws.subjects(),
-                &asserted,
-                &retracted,
-            )
-            .await?;
-            // Check only what the database says the delta changed.
-            let (effective, operations) =
-                write_claim_delta(tx, transition_id, &asserted, &retracted).await?;
+            let written = write_delta(tx, transition, &draws, asserted, retracted, emitted).await?;
             steps.push(DeltaStep {
-                transition_id,
-                asserted: asserted.clone(),
+                transition_id: written.transition_id,
+                asserted: written.asserted.clone(),
             });
-            let admission = prepared.admission();
-            let violation = check_in_order(
-                tx, route, &admission, state, &asserted, &retracted, &effective, steps,
-            )
-            .await?;
-            match violation {
-                Some(reason) => Decided::Violated(reason),
-                None => Decided::Checked {
-                    transition_id,
-                    asserted,
-                    new_claims: effective.asserted.len(),
-                    retracted,
-                    operations,
-                    emitted,
-                },
-            }
+            let refused =
+                check_in_order(tx, plan, &prepared.admission(), state, &written, steps).await?;
+            refused.map_or(Ok(written), Err)
         }
     };
     Ok(Drawn { decided, draws })
-}
-
-/// An act recorded inside the open transaction, not yet committed.
-pub(crate) struct Admitted {
-    pub(crate) transition_id: Uuid,
-    pub(crate) asserted: Vec<ClaimInstance>,
-    pub(crate) new_claims: usize,
-    pub(crate) retracted: Vec<ClaimInstance>,
-    pub(crate) emitted: Vec<IntentInstance>,
-    candidate: Option<State>,
-}
-
-impl Admitted {
-    /// Move `state` to what this act left, matching the claims table.
-    pub(crate) fn advance(&mut self, state: &mut State) {
-        match self.candidate.take() {
-            Some(candidate) => *state = candidate,
-            None => state.apply(&self.asserted, &self.retracted),
-        }
-    }
-}
-
-/// Write a decided act's record inside the open transaction (and on the
-/// interpreted route its claims first), or hand back its refusal.
-pub(crate) async fn record_act(
-    tx: &mut Transaction<'_, Postgres>,
-    transformation: &Transformation,
-    transition: &Transition,
-    prepared: &PreparedProgram,
-    decided: Decided,
-    draws: &DrawRecord,
-    login_role: &LoginRole,
-) -> Result<Result<Admitted, RejectionReason>, PgError> {
-    match decided {
-        Decided::Kernel(Outcome::Rejected { reason }) | Decided::Violated(reason) => {
-            Ok(Err(reason))
-        }
-        Decided::Kernel(Outcome::Accepted {
-            asserted_claims,
-            retracted_claims,
-            emitted_intents,
-            candidate_state,
-        }) => {
-            let transition_id = Uuid::now_v7();
-            let new_claims = write_accepted(
-                tx,
-                transition_id,
-                transformation,
-                transition,
-                prepared,
-                &asserted_claims,
-                &retracted_claims,
-                &emitted_intents,
-                draws,
-                login_role,
-            )
-            .await?;
-            Ok(Ok(Admitted {
-                transition_id,
-                asserted: asserted_claims,
-                new_claims,
-                retracted: retracted_claims,
-                emitted: emitted_intents,
-                candidate: Some(candidate_state),
-            }))
-        }
-        Decided::Checked {
-            transition_id,
-            asserted,
-            new_claims,
-            retracted,
-            operations,
-            emitted,
-        } => {
-            write_acceptance_record(
-                tx,
-                transition_id,
-                transformation,
-                transition,
-                prepared,
-                &asserted,
-                &retracted,
-                &operations,
-                &emitted,
-                draws,
-                login_role,
-            )
-            .await?;
-            Ok(Ok(Admitted {
-                transition_id,
-                asserted,
-                new_claims,
-                retracted,
-                emitted,
-                candidate: None,
-            }))
-        }
-    }
 }
 
 /// What [`propose_against_pg_with_trace`] returns for kernel-side results;
@@ -906,13 +778,30 @@ pub(crate) async fn propose_against_pg_with_trace_inner(
     } = trace_drawing(prepared, transition, &state)?;
     match traced {
         TracedProposal::Completed { outcome, trace } => {
+            let decided = match outcome {
+                Outcome::Rejected { reason } => Err(reason),
+                Outcome::Accepted {
+                    asserted_claims,
+                    retracted_claims,
+                    emitted_intents,
+                    candidate_state: _,
+                } => Ok(write_delta(
+                    &mut tx,
+                    transition,
+                    &draws,
+                    asserted_claims,
+                    retracted_claims,
+                    emitted_intents,
+                )
+                .await?),
+            };
             let outcome = finalise_outcome(
                 pool,
                 tx,
                 transformation,
                 transition,
                 prepared,
-                Decided::Kernel(outcome),
+                decided,
                 &draws,
                 &login_role,
             )
@@ -978,30 +867,31 @@ async fn finalise_outcome(
     transformation: &Transformation,
     transition: &Transition,
     prepared: &PreparedProgram,
-    decided: Decided,
+    decided: Result<Written, RejectionReason>,
     draws: &DrawRecord,
     login_role: &LoginRole,
 ) -> Result<PgProposalOutcome, PgError> {
-    let recorded = record_act(
-        &mut tx,
-        transformation,
-        transition,
-        prepared,
-        decided,
-        draws,
-        login_role,
-    )
-    .await?;
-    match recorded {
-        Ok(admitted) => {
+    match decided {
+        Ok(written) => {
+            write_acceptance_record(
+                &mut tx,
+                transformation,
+                transition,
+                prepared,
+                &written,
+                draws,
+                login_role,
+            )
+            .await?;
             tx.commit().await.map_err(classify_commit)?;
+            let new_claims = written.new_claims();
             Ok(PgProposalOutcome::Committed {
-                transition_id: admitted.transition_id,
+                transition_id: written.transition_id,
                 actor: transition.actor.clone(),
-                asserted_claims: admitted.asserted,
-                new_claims: admitted.new_claims,
-                retracted_claims: admitted.retracted,
-                emitted_intents: admitted.emitted,
+                asserted_claims: written.asserted,
+                new_claims,
+                retracted_claims: written.retracted,
+                emitted_intents: written.emitted,
                 drawn_subjects: draws.subjects(),
             })
         }
@@ -1335,18 +1225,19 @@ fn parameters_of(key: &Key) -> usize {
     }
 }
 
-/// What a loaded state must serve. `Body`: the compiled route, where the
-/// claims table serves the checks and reports the effective delta.
-/// `BodyAndInvariants`: the interpreter, which evaluates invariants and
-/// computes the effective delta from the state it holds. `BodyAndSome`:
-/// a mixed execution, where the interpreter evaluates the invariants at
-/// these indices over the effective delta the table reports, so it needs
-/// their reads and nothing for the admits.
+/// What a loaded state must serve. `BodyAnd`: a proposal, where the
+/// interpreter evaluates the invariants at these indices and the claims
+/// table says what the delta changed. `BodyAndInvariants`: the kernel
+/// alone, which evaluates every invariant and works out what the delta
+/// changed from the state it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reads<'a> {
-    Body,
+    BodyAnd(&'a [usize]),
     BodyAndInvariants,
-    BodyAndSome(&'a [usize]),
+}
+
+impl Reads<'_> {
+    pub(crate) const BODY: Self = Reads::BodyAnd(&[]);
 }
 
 /// How much of one predicate a load fetches: every row, or the rows
@@ -1625,14 +1516,13 @@ pub(crate) fn compute_load_scope(
         scope.add(predicate.clone(), resolve(filter));
     }
     let interpreted: Vec<&Invariant> = match reads {
-        Reads::Body => Vec::new(),
         Reads::BodyAndInvariants => {
             for (predicate, filter) in &plan.admits {
                 scope.add(predicate.clone(), resolve(filter));
             }
             invariants.iter().collect()
         }
-        Reads::BodyAndSome(indices) => indices.iter().map(|i| &invariants[*i]).collect(),
+        Reads::BodyAnd(indices) => indices.iter().map(|i| &invariants[*i]).collect(),
     };
     let mut referenced = std::collections::BTreeSet::new();
     for inv in interpreted {
@@ -1758,8 +1648,7 @@ pub(crate) async fn write_rejection(
 }
 
 /// Apply a delta to the claims table: deletes, then inserts. Split from
-/// [`write_accepted`] so the compiled route can make the table the
-/// candidate state before checking.
+/// [`write_delta`] so the differentials can write one alone.
 ///
 /// Returns the effective delta, with the table answering membership: a
 /// delete that removed a row, or an insert that changed nothing, found
@@ -1848,70 +1737,16 @@ pub(crate) async fn write_claim_delta(
     Ok((effective, operations))
 }
 
-/// Persist an accepted outcome whole: the claim delta, then the
-/// acceptance record. The interpreted paths call this; the compiled
-/// route writes the delta first, checks, then records.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a distinct input the caller already holds"
-)]
-async fn write_accepted(
-    tx: &mut Transaction<'_, Postgres>,
-    transition_id: Uuid,
-    transformation: &Transformation,
-    transition: &Transition,
-    prepared: &PreparedProgram,
-    asserted_claims: &[ClaimInstance],
-    retracted_claims: &[ClaimInstance],
-    emitted_intents: &[IntentInstance],
-    draws: &DrawRecord,
-    login_role: &LoginRole,
-) -> Result<usize, PgError> {
-    crate::actor_policy::authorise_policy_writes(
-        tx,
-        transition,
-        &draws.subjects(),
-        asserted_claims,
-        retracted_claims,
-    )
-    .await?;
-    let (effective, operations) =
-        write_claim_delta(tx, transition_id, asserted_claims, retracted_claims).await?;
-    write_acceptance_record(
-        tx,
-        transition_id,
-        transformation,
-        transition,
-        prepared,
-        asserted_claims,
-        retracted_claims,
-        &operations,
-        emitted_intents,
-        draws,
-        login_role,
-    )
-    .await?;
-    Ok(effective.asserted.len())
-}
-
 /// The record of an admitted transition: the audit row and one outbox row
 /// per emitted intent, written after every invariant is discharged.
-/// `invariants_checked` lists all of the programme's invariants on either
-/// route, so the audit leaf does not depend on the route.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a distinct input the caller already holds"
-)]
-async fn write_acceptance_record(
+/// `invariants_checked` lists all of the programme's invariants, so the
+/// audit leaf does not depend on the plan.
+pub(crate) async fn write_acceptance_record(
     tx: &mut Transaction<'_, Postgres>,
-    transition_id: Uuid,
     transformation: &Transformation,
     transition: &Transition,
     prepared: &PreparedProgram,
-    asserted_claims: &[ClaimInstance],
-    retracted_claims: &[ClaimInstance],
-    operations: &[Operation],
-    emitted_intents: &[IntentInstance],
+    written: &Written,
     draws: &DrawRecord,
     login_role: &LoginRole,
 ) -> Result<(), PgError> {
@@ -1940,15 +1775,15 @@ async fn write_acceptance_record(
             asserted_claims, retracted_claims, emitted_intents, attestation,
             parameters, model_hash, semantics_version, drawn_subjects, operations
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
-        transition_id,
+        written.transition_id,
         transformation.name.as_str(),
         serde_json::to_value(&transition.args)?,
         serde_json::to_value(EvalValue::Subject(transition.actor.clone()))?,
         1_i32,
         serde_json::to_value(&checked)?,
-        serde_json::to_value(asserted_claims)?,
-        serde_json::to_value(retracted_claims)?,
-        serde_json::to_value(emitted_intents)?,
+        serde_json::to_value(&written.asserted)?,
+        serde_json::to_value(&written.retracted)?,
+        serde_json::to_value(&written.emitted)?,
         serde_json::to_value(&attestation)?,
         serde_json::to_value(
             transformation
@@ -1961,22 +1796,22 @@ async fn write_acceptance_record(
         // The kernel linked into this binary decided the row.
         i64::from(morpholog_core::SEMANTICS_VERSION),
         serde_json::to_value(&draws.0)?,
-        serde_json::to_value(operations)?,
+        serde_json::to_value(&written.operations)?,
     )
     .execute(&mut **tx)
     .await
     .map_err(classify_checked_query)?;
 
-    for intent in emitted_intents {
+    for intent in &written.emitted {
         let intent_id = Uuid::now_v7();
-        let idempotency_key = compute_idempotency_key(transition_id, intent)?;
+        let idempotency_key = compute_idempotency_key(written.transition_id, intent)?;
         let args_json: serde_json::Value = serde_json::to_value(&intent.args)?;
         sqlx::query!(
             "INSERT INTO morpholog.outbox (
                 intent_id, transition_id, intent_type, arguments, idempotency_key
              ) VALUES ($1, $2, $3, $4, $5)",
             intent_id,
-            transition_id,
+            written.transition_id,
             intent.name.as_str(),
             args_json,
             idempotency_key,

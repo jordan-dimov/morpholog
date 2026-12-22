@@ -72,7 +72,14 @@ pub(crate) async fn begin_authorised_proposal_tx<'a>(
     prepared: &PreparedProgram,
     actor: &Subject,
 ) -> Result<(Transaction<'a, Postgres>, LoginRole, jiff::Timestamp), PgError> {
-    let mut tx = begin_isolated_tx(pool, TxIsolation::Serializable).await?;
+    let mut tx = pool.begin().await.map_err(classify)?;
+    // One round trip. JIT is off for the whole proposal: a check's
+    // correlated subqueries push its estimated cost past the threshold,
+    // and compiling then costs over 100ms for a sub-millisecond plan.
+    sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL jit = off")
+        .execute(&mut *tx)
+        .await
+        .map_err(classify)?;
     // Name and OID in one statement. If the session's role was dropped,
     // or dropped and created again, `session_user` itself errors, so a
     // session never records its successor's OID.

@@ -1921,3 +1921,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** merging two rules into one. "Every item is in a box" and "every item was entered by someone allowed to" became one rule whose conclusion names both. The verdicts were the same, but the compiled check put the box and the entry in one `EXISTS`, and PostgreSQL could pair every box with every entry before it found a match. Barring someone who had entered nothing took 18 seconds at 2,000 items, against 25 milliseconds for the two rules.
 
 **Landed:** each group of claims that no condition connects is its own `EXISTS`. A claim read by a call's lateral join counts as connected to what the call reads. The merged rule now costs what the two rules cost.
+
+### One lifecycle for every proposal
+
+**Forced by:** the subtraction milestone (#1031). A proposal took one of three routes, by whether all, none or some of its invariants compile, and loading, deciding, recording and batching each matched on the route again. All and none are the mixed route with one side empty.
+
+**Landed:** the plan says which evaluator checks each invariant, and nothing else depends on it. A proposal writes its change and then checks it, so the claims table alone says what the change was. A programme checked wholly in memory used to check first; its refusals now write and roll back, which costs about a tenth more for an act of eight claims and nothing measurable for one. An act that both breaks an invariant and changes actor policy without the authority to now gets the authority error whatever the plan; it used to depend on the plan. Explanations and traces still run the kernel alone. The sequence differential holds both plans to the kernel, since the two no longer check each other's writes.

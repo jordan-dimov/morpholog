@@ -26,9 +26,9 @@ use common::{
     expect_committed, gateway_pool, pg_program, propose_pg_as, reset_db, session_is_superuser,
     subj, test_pool,
 };
-use morpholog_core::{EvalValue, Subject, Transition};
+use morpholog_core::{EvalValue, PreparedProgram, Subject, Transition};
 use morpholog_postgres::{
-    PgError, PgPool, PgProgram, PgProposalOutcome, Proposal, close_deployment,
+    PgError, PgPool, PgProgram, PgProposalOutcome, Proposal, close_deployment, propose_against_pg,
     propose_all_against_pg,
 };
 
@@ -84,6 +84,13 @@ transformation sign_up_twice(email, first, second):
 
 transformation note(text):
     admit Note(text, actor)
+
+transformation classify_and_note(person, kind, text):
+    admit ActorKind(person, kind)
+    admit Note(text, actor)
+
+invariant nothing_forbidden_is_noted:
+    not Note(#forbidden, _)
 ";
 
 fn program() -> PgProgram {
@@ -328,6 +335,35 @@ async fn a_kind_the_root_changes_mid_batch_reaches_the_actor_s_later_act() {
             Err(PgError::ActorAssertionUnauthorised { actor, .. }) if actor.as_str() == ana
         ));
         committed(&root, "note", &["still a user"], &ana).await;
+    })
+    .await;
+}
+
+/// Who may write policy is settled before the rules are, whichever
+/// evaluator checks them: an act that breaks a rule too is told of the
+/// authority it lacks, and one with the authority is told of the rule.
+#[tokio::test]
+async fn authority_over_policy_is_settled_before_the_rules() {
+    with_logins("order", |admin, root, host, _service, logins| async move {
+        deploy(&admin, &root, &logins).await;
+        let prepared = || PreparedProgram::new(program().prepared().program().clone()).unwrap();
+        let smuggle =
+            |actor| transition("classify_and_note", &[SERVICE, "user", "forbidden"], actor);
+        for plan in [
+            PgProgram::new(prepared()),
+            PgProgram::interpreted(prepared()),
+        ] {
+            let unauthorised =
+                propose_against_pg(&host, &plan, &Proposal::gateway(&smuggle(HOST))).await;
+            assert!(policy_refused(&unauthorised), "{unauthorised:?}");
+            let authorised =
+                propose_against_pg(&root, &plan, &Proposal::gateway(&smuggle(ROOT))).await;
+            assert!(
+                matches!(&authorised, Ok(PgProposalOutcome::Rejected { rule: Some(rule), .. })
+                    if rule == "nothing_forbidden_is_noted"),
+                "{authorised:?}"
+            );
+        }
     })
     .await;
 }

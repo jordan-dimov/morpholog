@@ -33,6 +33,30 @@ pub(crate) struct ExecutionPlan {
 }
 
 impl ExecutionPlan {
+    /// Every one of `count` invariants with the interpreter.
+    pub(crate) fn interpreted(count: usize) -> Self {
+        let runs = if count == 0 {
+            Vec::new()
+        } else {
+            vec![Run::Interpreted(0..count)]
+        };
+        Self {
+            compiled: CompiledInvariantSet {
+                invariants: Vec::new(),
+            },
+            refusals: Vec::new(),
+            interpreted: Self::interpreted_indices(&runs),
+            runs,
+        }
+    }
+
+    /// What to load: the body's reads, and what the invariants the
+    /// interpreter keeps read. The compiled checks read the claims table,
+    /// which also says what the delta changed.
+    pub(crate) fn reads(&self) -> Reads<'_> {
+        Reads::BodyAnd(&self.interpreted)
+    }
+
     fn interpreted_indices(runs: &[Run]) -> Vec<usize> {
         runs.iter()
             .filter_map(|run| match run {
@@ -62,32 +86,6 @@ pub enum InvariantPlan<'a> {
     },
 }
 
-/// Which evaluator one execution runs its invariants through.
-#[derive(Clone, Copy)]
-pub(crate) enum Route<'a> {
-    Compiled(&'a CompiledInvariantSet),
-    Interpreted,
-    /// Both, in programme order, each run of like kind through its
-    /// evaluator, over one effective delta the claims table reports.
-    Mixed(&'a ExecutionPlan),
-}
-
-impl<'a> Route<'a> {
-    /// What to load on this route. The compiled checks read the candidate
-    /// from the claims table, so they need only the body's reads; the
-    /// interpreter also needs what the invariants read, and, when it
-    /// decides the effective delta itself, what the body admits. A mixed
-    /// execution takes the effective delta from the table, so it needs the
-    /// interpreted invariants' reads and nothing for the admits.
-    pub(crate) fn reads(self) -> Reads<'a> {
-        match self {
-            Route::Compiled(_) => Reads::Body,
-            Route::Interpreted => Reads::BodyAndInvariants,
-            Route::Mixed(execution) => Reads::BodyAndSome(&execution.interpreted),
-        }
-    }
-}
-
 impl PgProgram {
     pub fn new(prepared: PreparedProgram) -> Self {
         let compilation = compile_each(&prepared.validated());
@@ -108,22 +106,10 @@ impl PgProgram {
     /// evaluators; not a knob for embedders, since both decide the same.
     #[doc(hidden)]
     pub fn interpreted(prepared: PreparedProgram) -> Self {
-        let count = prepared.program().invariants.len();
-        let runs = if count == 0 {
-            Vec::new()
-        } else {
-            vec![Run::Interpreted(0..count)]
-        };
+        let execution = ExecutionPlan::interpreted(prepared.program().invariants.len());
         Self {
             prepared,
-            execution: ExecutionPlan {
-                compiled: CompiledInvariantSet {
-                    invariants: Vec::new(),
-                },
-                refusals: Vec::new(),
-                interpreted: ExecutionPlan::interpreted_indices(&runs),
-                runs,
-            },
+            execution,
         }
     }
 
@@ -131,27 +117,17 @@ impl PgProgram {
         &self.prepared
     }
 
-    /// The route a production proposal takes. Diagnostics (trace,
-    /// explain-on-reject) always take the interpreted route.
-    pub(crate) fn route(&self) -> Route<'_> {
-        let execution = &self.execution;
-        let compiled = execution.compiled.invariants.len();
-        if execution.interpreted.is_empty() {
-            Route::Compiled(&execution.compiled)
-        } else if compiled == 0 {
-            Route::Interpreted
-        } else {
-            Route::Mixed(execution)
-        }
+    pub(crate) fn execution(&self) -> &ExecutionPlan {
+        &self.execution
     }
 
-    /// What one execution of `transformation` must load on `route`, for
-    /// both evaluators, keyed by the transition's values.
+    /// What one execution of `transformation` must load to serve `reads`,
+    /// keyed by the transition's values.
     pub(crate) fn load_scope(
         &self,
         transformation: &Transformation,
         transition: &Transition,
-        route: Route<'_>,
+        reads: Reads<'_>,
     ) -> LoadScope {
         let program = self.prepared.program();
         compute_load_scope(
@@ -159,7 +135,7 @@ impl PgProgram {
             Some(transition),
             &program.invariants,
             &program.definitions,
-            route.reads(),
+            reads,
         )
     }
 
@@ -170,9 +146,8 @@ impl PgProgram {
     }
 
     /// The indexes this programme's executions seek on, each with what
-    /// needs it: every position a transformation's reads key and one per
-    /// keyed admit, on either route, and the compiled checks' own when the
-    /// programme compiles.
+    /// needs it: every position a transformation's reads key, one per keyed
+    /// admit, and the compiled checks' own.
     /// What `provision indexes` reconciles; an interpreted programme has
     /// the same physical contract as a compiled one for its loads.
     pub(crate) fn index_needs(&self) -> BTreeMap<IndexSpec, BTreeSet<(NeedKind, String)>> {
@@ -226,17 +201,15 @@ impl PgProgram {
 mod tests {
     use super::*;
 
-    /// The compiled route loads the body's reads alone; the interpreted
-    /// route adds what the invariants read. On the ledger the balance
+    /// A programme that compiles loads the body's reads alone; the
+    /// interpreter adds what the invariants read. On the ledger the balance
     /// invariant reads lines a posting never consults.
     #[test]
-    fn the_compiled_route_loads_less_than_the_interpreter() {
+    fn a_compiled_programme_loads_less_than_an_interpreted_one() {
         let prepared = PreparedProgram::new(morpholog_examples::double_entry_ledger::program())
             .expect("ledger is valid");
         let program = PgProgram::new(prepared);
-        let Route::Compiled(_) = program.route() else {
-            panic!("the ledger is whole-in-fragment");
-        };
+        assert!(matches!(program.plan(), InvariantPlan::Compiled));
         let post = program
             .prepared()
             .transformation(&"post_simple_entry".into())
@@ -254,11 +227,14 @@ mod tests {
             actor: morpholog_test_support::test_actor(),
             decided_at: None,
         };
+        let pinned = PgProgram::interpreted(
+            PreparedProgram::new(morpholog_examples::double_entry_ledger::program()).unwrap(),
+        );
         let compiled = program
-            .load_scope(&post, &transition, program.route())
+            .load_scope(&post, &transition, program.execution().reads())
             .predicates();
         let interpreted = program
-            .load_scope(&post, &transition, Route::Interpreted)
+            .load_scope(&post, &transition, pinned.execution().reads())
             .predicates();
         assert!(compiled.iter().all(|p| interpreted.contains(p)));
         assert!(
@@ -266,10 +242,6 @@ mod tests {
                 && !compiled.contains(&"JournalLine".into()),
             "compiled {compiled:?}, interpreted {interpreted:?}"
         );
-        let pinned = PgProgram::interpreted(
-            PreparedProgram::new(morpholog_examples::double_entry_ledger::program()).unwrap(),
-        );
-        assert!(matches!(pinned.route(), Route::Interpreted));
         assert!(
             matches!(pinned.plan(), InvariantPlan::Interpreted { refusals } if refusals.is_empty())
         );

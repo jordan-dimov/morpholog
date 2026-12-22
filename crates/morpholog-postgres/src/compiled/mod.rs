@@ -366,17 +366,6 @@ impl KernelFallback<'_> {
     }
 }
 
-/// Turn off JIT for the rest of this transaction. Correlated-subquery
-/// estimates push planned cost past the JIT threshold, costing ~118ms of
-/// compilation for a sub-millisecond plan (measured at 100k claims).
-pub(crate) async fn disable_jit(tx: &mut Transaction<'_, Postgres>) -> Result<(), PgError> {
-    sqlx::raw_sql("SET LOCAL jit = off")
-        .execute(&mut **tx)
-        .await
-        .map_err(classify)?;
-    Ok(())
-}
-
 impl CompiledInvariantSet {
     /// The same checks with no extremes to narrow them, and how many had
     /// any: what the differential holds the narrowed ones to.
