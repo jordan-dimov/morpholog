@@ -184,8 +184,7 @@ impl PreparedProgram {
             &mut trace,
             subjects,
         )?;
-        crate::propose::decide_staged(staged, pre_state, &self.admission(), None, &mut trace)
-            .map(Some)
+        crate::propose::decide_staged(staged, pre_state, &self.admission(), &mut trace).map(Some)
     }
 
     /// [`Self::propose`], recording the execution trace. `None` when no

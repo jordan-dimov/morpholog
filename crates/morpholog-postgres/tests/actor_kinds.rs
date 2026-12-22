@@ -29,7 +29,7 @@ use common::{
 use morpholog_core::{EvalValue, PreparedProgram, Subject, Transition};
 use morpholog_postgres::{
     PgError, PgPool, PgProgram, PgProposalOutcome, Proposal, close_deployment, propose_against_pg,
-    propose_all_against_pg,
+    propose_against_pg_with_rejection_state, propose_against_pg_with_trace, propose_all_against_pg,
 };
 
 const ROOT: &str = "root_admin";
@@ -356,6 +356,23 @@ async fn authority_over_policy_is_settled_before_the_rules() {
             let unauthorised =
                 propose_against_pg(&host, &plan, &Proposal::gateway(&smuggle(HOST))).await;
             assert!(policy_refused(&unauthorised), "{unauthorised:?}");
+            let traced =
+                propose_against_pg_with_trace(&host, &plan, &Proposal::gateway(&smuggle(HOST)))
+                    .await;
+            assert!(
+                matches!(traced, Err(PgError::PolicyWriteUnauthorised { .. })),
+                "a trace changes no outcome: {traced:?}"
+            );
+            let explained = propose_against_pg_with_rejection_state(
+                &host,
+                &plan,
+                &Proposal::gateway(&smuggle(HOST)),
+            )
+            .await;
+            assert!(
+                matches!(explained, Err(PgError::PolicyWriteUnauthorised { .. })),
+                "nor does an explanation"
+            );
             let authorised =
                 propose_against_pg(&root, &plan, &Proposal::gateway(&smuggle(ROOT))).await;
             assert!(
@@ -364,6 +381,11 @@ async fn authority_over_policy_is_settled_before_the_rules() {
                 "{authorised:?}"
             );
         }
+        let logged: i64 = sqlx::query_scalar("SELECT count(*) FROM morpholog.rejections")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+        assert_eq!(logged, 2, "only the root's two refusals are a rule's");
     })
     .await;
 }

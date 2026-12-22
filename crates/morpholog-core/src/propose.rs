@@ -728,7 +728,7 @@ pub(crate) fn propose_inner(
         trace,
         subjects,
     )?;
-    finish_staged_inner(staged, pre_state, admission, None, trace)
+    finish_staged_inner(staged, pre_state, admission, trace)
 }
 
 /// [`propose`] with impact plans built ahead of time (see
@@ -751,7 +751,7 @@ pub(crate) fn propose_with(
         &mut trace,
         subjects,
     )?;
-    finish_staged_inner(staged, pre_state, admission, None, &mut trace)
+    finish_staged_inner(staged, pre_state, admission, &mut trace)
 }
 
 /// Where `new Subject()` gets its subjects: an input to execution, like
@@ -831,7 +831,7 @@ pub fn finish_staged_delta_with(
     pre_state: &State,
     admission: &Admission<'_>,
 ) -> Result<Outcome, EvalError> {
-    finish_staged_inner(staged, pre_state, admission, None, &mut TraceSink::Off)
+    finish_staged_inner(staged, pre_state, admission, &mut TraceSink::Off)
 }
 
 pub(crate) fn stage_delta_inner(
@@ -978,7 +978,7 @@ pub enum Decided {
 /// The invariants over the cases an effective change could affect, read
 /// through `view`: the candidate as the caller holds it, owned or a view
 /// over the pre-state and the delta. The first refusal, or none.
-fn judge_invariants(
+pub(crate) fn judge_invariants(
     view: StateRef<'_>,
     pre_state: &State,
     admission: &Admission<'_>,
@@ -1055,7 +1055,7 @@ pub fn decide_staged_delta_with(
     pre_state: &State,
     admission: &Admission<'_>,
 ) -> Result<Decided, EvalError> {
-    decide_staged(staged, pre_state, admission, None, &mut TraceSink::Off)
+    decide_staged(staged, pre_state, admission, &mut TraceSink::Off)
 }
 
 /// Judge a staged delta without building its candidate: the invariants
@@ -1066,7 +1066,6 @@ pub(crate) fn decide_staged(
     staged: StagedDelta,
     pre_state: &State,
     admission: &Admission<'_>,
-    established: Option<&EffectiveDelta>,
     trace: &mut TraceSink<'_>,
 ) -> Result<Decided, EvalError> {
     let (asserted, retracted, emitted) = match staged {
@@ -1077,10 +1076,7 @@ pub(crate) fn decide_staged(
             emitted,
         } => (asserted, retracted, emitted),
     };
-    let effective = match established {
-        Some(effective) => effective.clone(),
-        None => effective_delta(pre_state, &asserted, &retracted),
-    };
+    let effective = effective_delta(pre_state, &asserted, &retracted);
     let candidate = Candidate::new(pre_state, &asserted, &retracted);
     let view = StateRef::Candidate(&candidate);
     if let Some(reason) = judge_invariants(view, pre_state, admission, &effective, trace)? {
@@ -1102,7 +1098,6 @@ pub(crate) fn finish_staged_inner(
     staged: StagedDelta,
     pre_state: &State,
     admission: &Admission<'_>,
-    established: Option<&EffectiveDelta>,
     trace: &mut TraceSink<'_>,
 ) -> Result<Outcome, EvalError> {
     let (asserted, retracted, emitted) = match staged {
@@ -1113,20 +1108,13 @@ pub(crate) fn finish_staged_inner(
             emitted,
         } => (asserted, retracted, emitted),
     };
-    let computed;
-    let effective = match established {
-        Some(effective) => effective,
-        None => {
-            computed = effective_delta(pre_state, &asserted, &retracted);
-            &computed
-        }
-    };
+    let effective = effective_delta(pre_state, &asserted, &retracted);
     let view = Candidate::new(pre_state, &asserted, &retracted);
     if let Some(reason) = judge_invariants(
         StateRef::Candidate(&view),
         pre_state,
         admission,
-        effective,
+        &effective,
         trace,
     )? {
         return Ok(Outcome::Rejected { reason });

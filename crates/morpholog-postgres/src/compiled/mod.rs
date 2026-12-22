@@ -69,7 +69,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 
-use morpholog_core::{Admission, EffectiveDelta, Outcome, StagedDelta, State, execution};
+use morpholog_core::{Admission, EffectiveDelta, State, execution};
 use morpholog_core::{
     ClaimInstance, CompareOp, Compared, Definition, DefinitionName, EvalError, EvalValue, Impact,
     ImpactPlan, Invariant, InvariantName, InvariantOrigin, OrderedDomain, PredicateArgKind,
@@ -262,37 +262,30 @@ impl KernelFallback<'_> {
             &mut predicates,
         );
         let pre = self.pre_state(tx, &predicates, steps).await?;
-        let staged = StagedDelta::Staged {
-            asserted: self.effective.asserted.clone(),
-            retracted: self.effective.retracted.clone(),
-            emitted: Vec::new(),
-        };
-        let outcome = execution::finish_staged_delta_with_effective(
-            staged,
+        let refusal = execution::refusal_under_effective_delta(
+            &self.effective.asserted,
+            &self.effective.retracted,
             &pre,
             &execution::admission_range(self.admission, index..index + 1),
             self.effective,
         )
         .map_err(PgError::Kernel)?;
-        match outcome {
-            Outcome::Accepted { .. } => Ok(None),
-            Outcome::Rejected {
-                reason:
-                    RejectionReason::Invariant {
-                        name,
-                        version,
-                        witness,
-                        compared,
-                        compared_branches,
-                    },
-            } => Ok(Some(SqlViolation {
+        match refusal {
+            None => Ok(None),
+            Some(RejectionReason::Invariant {
+                name,
+                version,
+                witness,
+                compared,
+                compared_branches,
+            }) => Ok(Some(SqlViolation {
                 name,
                 version,
                 witness,
                 compared,
                 compared_branches,
             })),
-            Outcome::Rejected { reason } => Err(PgError::InvalidState(format!(
+            Some(reason) => Err(PgError::InvalidState(format!(
                 "an invariant check refused by another rule: {reason}"
             ))),
         }

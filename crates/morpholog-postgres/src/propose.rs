@@ -7,10 +7,9 @@ use crate::sql_quote::quote_literal;
 use crate::txn::{LoginRole, begin_authorised_proposal_tx};
 use morpholog_core::{
     Admission, ClaimInstance, Compared, Definition, EffectiveDelta, EvalError, EvalValue,
-    IntentInstance, Invariant, InvariantName, Key, Outcome, PredicateName, PreparedProgram,
-    ReadFilter, ReadPlan, RejectionReason, RuleName, StagedDelta, State, Subject, SubjectSource,
-    TraceEntry, TracedProposal, Transformation, TransformationName, Transition, WitnessBinding,
-    execution,
+    IntentInstance, Invariant, InvariantName, Key, PredicateName, PreparedProgram, ReadFilter,
+    ReadPlan, RejectionReason, RuleName, StagedDelta, State, Subject, SubjectSource, TraceEntry,
+    TracedProposal, Transformation, TransformationName, Transition, WitnessBinding, execution,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -320,10 +319,11 @@ pub(crate) struct Drawn<T> {
 
 fn drawing<T>(
     transition: &Transition,
+    source: impl SubjectSource,
     run: impl FnOnce(&mut dyn SubjectSource) -> Result<Option<T>, PgError>,
 ) -> Result<Drawn<T>, PgError> {
     let mut subjects = Recorder {
-        inner: runtime_subjects(),
+        inner: source,
         drawn: Vec::new(),
     };
     let decided = named(run(&mut subjects)?, transition)?;
@@ -333,25 +333,26 @@ fn drawing<T>(
     })
 }
 
-/// The act's staged delta over `state`, drawing the runtime's subjects.
+/// The act's staged delta over `state`, drawing from `source`.
 fn stage_drawing(
     prepared: &PreparedProgram,
     transition: &Transition,
     state: &State,
+    source: impl SubjectSource,
 ) -> Result<Drawn<StagedDelta>, PgError> {
-    drawing(transition, |s| {
+    drawing(transition, source, |s| {
         Ok(prepared.stage_delta(transition, state, s)?)
     })
 }
 
-/// The interpreted act over `state` with its trace, drawing the runtime's
+/// The kernel's trace of the act over `state`, drawing the runtime's
 /// subjects.
 fn trace_drawing(
     prepared: &PreparedProgram,
     transition: &Transition,
     state: &State,
 ) -> Result<Drawn<TracedProposal>, PgError> {
-    drawing(transition, |s| {
+    drawing(transition, runtime_subjects(), |s| {
         Ok(prepared.propose_with_trace(transition, state, s))
     })
 }
@@ -541,8 +542,16 @@ async fn propose_against_pg_run_pausing(
     let load = elapsed(clock) - begin;
     after_load().await;
 
-    let Drawn { decided, draws } =
-        decide_act(&mut tx, plan, prepared, transition, &state, &mut Vec::new()).await?;
+    let Drawn { decided, draws } = decide_act(
+        &mut tx,
+        plan,
+        prepared,
+        transition,
+        &state,
+        runtime_subjects(),
+        &mut Vec::new(),
+    )
+    .await?;
     let rejection_state = decided.is_err().then_some(state);
     let kernel = elapsed(clock) - begin - load;
     after_decide().await;
@@ -658,19 +667,15 @@ async fn check_in_order(
                 }
             }
             Run::Interpreted(range) => {
-                let staged = StagedDelta::Staged {
-                    asserted: written.asserted.clone(),
-                    retracted: written.retracted.clone(),
-                    emitted: Vec::new(),
-                };
-                let outcome = execution::finish_staged_delta_with_effective(
-                    staged,
+                let refusal = execution::refusal_under_effective_delta(
+                    &written.asserted,
+                    &written.retracted,
                     state,
                     &execution::admission_range(admission, range.clone()),
                     effective,
                 )?;
-                if let Outcome::Rejected { reason } = outcome {
-                    return Ok(Some(reason));
+                if refusal.is_some() {
+                    return Ok(refusal);
                 }
             }
         }
@@ -687,9 +692,10 @@ pub(crate) async fn decide_act(
     prepared: &PreparedProgram,
     transition: &Transition,
     state: &State,
+    source: impl SubjectSource,
     steps: &mut Vec<DeltaStep>,
 ) -> Result<Drawn<Result<Written, RejectionReason>>, PgError> {
-    let Drawn { decided, draws } = stage_drawing(prepared, transition, state)?;
+    let Drawn { decided, draws } = stage_drawing(prepared, transition, state, source)?;
     let decided = match decided {
         StagedDelta::Rejected { reason } => Err(reason),
         StagedDelta::Staged {
@@ -772,48 +778,45 @@ pub(crate) async fn propose_against_pg_with_trace_inner(
         Reads::BodyAndInvariants,
     );
     let state = load_state(&mut tx, &scope).await?;
+    // The trace only describes. The act is then decided as any other is,
+    // over the same state and the same draws, so asking for a trace cannot
+    // change what is decided or recorded.
     let Drawn {
         decided: traced,
         draws,
     } = trace_drawing(prepared, transition, &state)?;
-    match traced {
-        TracedProposal::Completed { outcome, trace } => {
-            let decided = match outcome {
-                Outcome::Rejected { reason } => Err(reason),
-                Outcome::Accepted {
-                    asserted_claims,
-                    retracted_claims,
-                    emitted_intents,
-                    candidate_state: _,
-                } => Ok(write_delta(
-                    &mut tx,
-                    transition,
-                    &draws,
-                    asserted_claims,
-                    retracted_claims,
-                    emitted_intents,
-                )
-                .await?),
-            };
-            let outcome = finalise_outcome(
-                pool,
-                tx,
-                transformation,
-                transition,
-                prepared,
-                decided,
-                &draws,
-                &login_role,
-            )
-            .await?;
-            Ok(PgTracedOutcome::Outcome { outcome, trace })
-        }
-        TracedProposal::Errored { error, trace } => {
+    let (TracedProposal::Completed { trace, .. } | TracedProposal::Errored { trace, .. }) = traced;
+    let decided = decide_act(
+        &mut tx,
+        &ExecutionPlan::interpreted(invariants.len()),
+        prepared,
+        transition,
+        &state,
+        draws.into_subjects().into_iter(),
+        &mut Vec::new(),
+    )
+    .await;
+    let Drawn { decided, draws } = match decided {
+        Ok(drawn) => drawn,
+        Err(PgError::Kernel(error)) => {
             // Explicit, so a rollback failure surfaces as an error.
             tx.rollback().await.map_err(classify)?;
-            Ok(PgTracedOutcome::KernelErrored { error, trace })
+            return Ok(PgTracedOutcome::KernelErrored { error, trace });
         }
-    }
+        Err(other) => return Err(other),
+    };
+    let outcome = finalise_outcome(
+        pool,
+        tx,
+        transformation,
+        transition,
+        prepared,
+        decided,
+        &draws,
+        &login_role,
+    )
+    .await?;
+    Ok(PgTracedOutcome::Outcome { outcome, trace })
 }
 
 /// A refusal as a caller reports it.

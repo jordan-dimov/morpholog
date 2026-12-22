@@ -19,8 +19,8 @@
 
 use crate::admission::{Admission, EffectiveDelta};
 use crate::eval::EvalError;
-use crate::propose::{Outcome, StagedDelta, TraceSink, finish_staged_inner};
-use crate::state::State;
+use crate::propose::{RejectionReason, TraceSink, judge_invariants};
+use crate::state::{Candidate, ClaimInstance, State, StateRef};
 
 /// The admission for one contiguous run of `admission`'s invariants, with
 /// their impact plans: the part an execution layer that checks the other
@@ -41,10 +41,11 @@ pub fn admission_range<'a>(
     admission.range(run)
 }
 
-/// [`finish_staged_delta_with`](crate::finish_staged_delta_with) under an
-/// effective delta the execution layer established itself, so every
-/// evaluator in one transaction classifies impact from one delta. The
-/// candidate state is still `pre_state` plus the staged lists.
+/// The first of `admission`'s invariants a staged change breaks, or none,
+/// under an effective delta the execution layer established itself, so
+/// every evaluator in one transaction classifies impact from one delta.
+/// The candidate state is a view of `pre_state` with the staged lists
+/// over it, and nothing is copied.
 ///
 /// The caller owes the true change in the admitted set: the staged admits
 /// that were absent and the staged retracts that were present and not
@@ -53,17 +54,18 @@ pub fn admission_range<'a>(
 /// and nothing else, so an understated delta can leave a touched
 /// obligation unchecked, and an overstated one can evaluate an untouched
 /// obligation and reject or error on history the proposal never reached.
-pub fn finish_staged_delta_with_effective(
-    staged: StagedDelta,
+pub fn refusal_under_effective_delta(
+    asserted: &[ClaimInstance],
+    retracted: &[ClaimInstance],
     pre_state: &State,
     admission: &Admission<'_>,
     effective: &EffectiveDelta,
-) -> Result<Outcome, EvalError> {
-    finish_staged_inner(
-        staged,
+) -> Result<Option<RejectionReason>, EvalError> {
+    judge_invariants(
+        StateRef::Candidate(&Candidate::new(pre_state, asserted, retracted)),
         pre_state,
         admission,
-        Some(effective),
+        effective,
         &mut TraceSink::Off,
     )
 }

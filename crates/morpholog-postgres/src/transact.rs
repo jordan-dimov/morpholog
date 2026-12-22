@@ -143,8 +143,16 @@ pub async fn propose_all_against_pg(
             authorised.insert(&transition.actor);
         }
         // Each act draws on its own, so its row records its own draws.
-        let Drawn { decided, draws } =
-            decide_act(&mut tx, plan, prepared, transition, &state, &mut steps).await?;
+        let Drawn { decided, draws } = decide_act(
+            &mut tx,
+            plan,
+            prepared,
+            transition,
+            &state,
+            crate::runtime_subjects(),
+            &mut steps,
+        )
+        .await?;
         let written = match decided {
             Ok(written) => written,
             Err(reason) => return refuse(pool, tx, transformation, transition, reason, row).await,
