@@ -1221,6 +1221,47 @@ transformation t(k, q):
     );
 }
 
+/// A name every branch of an `or` binds before `implies` is one the
+/// consequent may read, and the SQL test cannot pass it on: refused. A
+/// name only one branch uses stays inside it and compiles.
+#[test]
+fn an_or_before_implies_compiles_only_where_it_passes_no_name_on() {
+    let under = |condition: &str| {
+        morpholog_surface::parse_program(&format!(
+            "program or_before_implies
+predicate Cap(k: Subject, cap: Decimal)
+predicate Line(k: Subject, l: Subject)
+predicate Held(l: Subject, y: Subject)
+predicate Queried(l: Subject, y: Subject)
+predicate Mark(l: Subject)
+predicate Released(y: Subject)
+define clear(l):
+    {condition}
+invariant capped:
+    Cap(k, cap) implies sum(1 | Line(k, l) and clear(l)) <= cap
+transformation t(l):
+    admit Mark(l)
+"
+        ))
+        .expect("fragment parses")
+    };
+    for hides in [
+        "(Held(l, y) or Queried(l, y)) implies Released(y)",
+        "((Mark(l) and (Held(l, y) or Queried(l, y))) or Queried(l, y)) implies Released(y)",
+        "forall y in (Held(l, y) or Queried(l, y)): Released(y)",
+    ] {
+        assert_eq!(
+            refusals(&under(hides))[0].reason,
+            CompileReason::DisjunctionShape {
+                detail: "an `or` before `implies` that binds a name"
+            },
+            "{hides}"
+        );
+    }
+    compiled(&under("(Held(l, y) or Mark(l)) implies Queried(l, _)"));
+    compiled(&under("(Mark(l) or Released(l)) implies Queried(l, _)"));
+}
+
 /// The same literal twice holds twice for one value, and the kernel
 /// counts it twice: refused by name rather than rendered as one test.
 #[test]

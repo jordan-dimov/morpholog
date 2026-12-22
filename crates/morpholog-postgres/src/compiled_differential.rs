@@ -3468,6 +3468,54 @@ transformation enable(flag):
     }
 }
 
+/// Both branches of an antecedent's `or` bind the name its consequent
+/// reads, inside a condition a sum only tests. The consequent is about
+/// that value: a release of another does not clear the line.
+#[tokio::test]
+async fn a_name_an_or_binds_before_implies_is_the_one_its_consequent_reads() {
+    const SOURCE: &str = "program names_from_an_or
+predicate Order(o: Subject)
+predicate Line(l: Subject, o: Subject)
+predicate Held(l: Subject, y: Subject)
+predicate Queried(l: Subject, y: Subject)
+predicate Released(y: Subject)
+define clear(l):
+    (Held(l, y) or Queried(l, y)) implies Released(y)
+invariant every_line_clear:
+    Order(o) implies sum(1 | Line(l, o)) = sum(1 | Line(l, o) and clear(l))
+transformation release(y):
+    admit Released(y)
+transformation hold(o, l, y):
+    admit Order(o)
+    admit Line(l, o)
+    admit Held(l, y)
+";
+    let program = morpholog_surface::parse_program(SOURCE).expect("parses");
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let pg = PgProgram::new(PreparedProgram::new(program).expect("valid"));
+    let act = |name: &str, args: &[&str]| Transition {
+        transformation_name: name.into(),
+        args: args.iter().map(|a| subj(a)).collect(),
+        actor: test_actor(),
+        decided_at: None,
+    };
+    for (transition, commits) in [
+        (act("release", &["y1"]), true),
+        (act("hold", &["o1", "l1", "y1"]), true),
+        (act("hold", &["o2", "l2", "y2"]), false),
+    ] {
+        let outcome = propose_against_pg(&pool, &pg, &Proposal::gateway(&transition))
+            .await
+            .expect("decides");
+        assert_eq!(
+            matches!(outcome, PgProposalOutcome::Committed { .. }),
+            commits,
+            "{transition:?}: {outcome:?}"
+        );
+    }
+}
+
 /// The same condition, reached through a change inside it (#802): an
 /// allocation the sum in the condition's third branch reads makes a line
 /// ready while its `Line` claim is untouched. The full and the

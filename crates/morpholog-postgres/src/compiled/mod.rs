@@ -2298,6 +2298,11 @@ struct Rendered {
     /// follow it in the scope and a call through it may bind no
     /// parameter.
     disjoins: bool,
+    /// The names that `or` binds in every branch. The kernel goes on with
+    /// each branch's value; the SQL test keeps them inside, so nothing
+    /// that follows may read one. A name only some branches bind the
+    /// checker lets nobody read.
+    hidden: BTreeSet<Var>,
     /// How many `from` items and conjuncts each conjunct of a
     /// conjunction had contributed by its end, so a later reader can
     /// take the prefix through the conjunct that bound a variable.
@@ -3173,6 +3178,7 @@ fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, Com
                 acc.env = r.env;
                 acc.closes_scope = r.closes_scope;
                 acc.disjoins = r.disjoins;
+                acc.hidden = r.hidden;
                 acc.stages.push((acc.from.len(), acc.where_.len()));
             }
             Ok(acc)
@@ -3211,6 +3217,11 @@ fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, Com
             let l = nested_scope(outside_consequent(ctx, |ctx| {
                 render_prop(left, env.clone(), ctx)
             })?)?;
+            if !l.hidden.is_empty() {
+                return Err(CompileReason::DisjunctionShape {
+                    detail: "an `or` before `implies` that binds a name",
+                });
+            }
             let r = nested_scope(outside_consequent(ctx, |ctx| {
                 render_prop(right, l.env.clone(), ctx)
             })?)?;
@@ -3285,8 +3296,15 @@ fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, Com
             // raising scopes lift, in branch order.
             let mut tests = Vec::new();
             let mut drafts = Vec::new();
+            let mut hidden: Option<BTreeSet<Var>> = None;
             for branch in branches {
                 let r = render_prop(branch, env.clone(), ctx)?;
+                let bound = r.env.keys().filter(|v| !env.contains_key(*v));
+                let bound: BTreeSet<Var> = bound.chain(&r.hidden).cloned().collect();
+                hidden = Some(match hidden {
+                    Some(earlier) => &earlier & &bound,
+                    None => bound,
+                });
                 // In a truth call a branch may compare a sum, whose
                 // lateral its own test must carry.
                 let r = if ctx.in_truth_call {
@@ -3308,6 +3326,7 @@ fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, Com
                 probes: lifted_scopes(&drafts),
                 env,
                 disjoins: true,
+                hidden: hidden.unwrap_or_default(),
                 ..Rendered::default()
             })
         }
@@ -3604,6 +3623,9 @@ fn render_inlined(
         env,
         closes_scope: truth.closes_scope,
         disjoins: truth.disjoins,
+        // The body's own names end with it, and one that is a parameter
+        // still to be bound was refused above.
+        hidden: BTreeSet::new(),
         stages: Vec::new(),
     })
 }
