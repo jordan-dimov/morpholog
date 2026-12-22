@@ -1331,3 +1331,25 @@ ORDER BY (morpholog.value_key_v1(t0.arguments -> 1))::text, (morpholog.value_key
 LIMIT 1"#
     );
 }
+
+/// An `EXISTS` is true or false and never null, and a rule asks for its
+/// negation, so a null condition set beside the split must not make the
+/// whole null.
+#[test]
+fn a_condition_beside_the_split_is_never_null() {
+    let claim = |alias: &str| {
+        let item = format!("morpholog.claims {alias}");
+        (alias.to_string(), PredicateName::from("Box"), item)
+    };
+    let split = Rendered {
+        from: vec![claim("t1"), claim("t2")],
+        where_: ["t0.a <= 1", "t1.b", "t2.c"].map(String::from).to_vec(),
+        ..Rendered::default()
+    };
+    assert_eq!(
+        split.exists_sql(),
+        "((t0.a <= 1) IS TRUE \
+         AND EXISTS (SELECT 1 FROM morpholog.claims t1 WHERE t1.b) \
+         AND EXISTS (SELECT 1 FROM morpholog.claims t2 WHERE t2.c))"
+    );
+}

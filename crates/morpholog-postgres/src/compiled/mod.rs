@@ -2334,7 +2334,8 @@ impl Rendered {
     /// `EXISTS`-shaped rendering of this match, usable inside a WHERE:
     /// one `EXISTS` for each group of claims that no condition connects.
     /// In one `EXISTS` PostgreSQL may pair every row of one group with
-    /// every row of another before it finds a match.
+    /// every row of another before it finds a match. A condition on no
+    /// claim here stands beside them, and null is no match there either.
     fn exists_sql(&self) -> String {
         if self.from.is_empty() && self.laterals.is_empty() {
             return format!("({})", self.conjunction());
@@ -2351,7 +2352,7 @@ impl Rendered {
             .where_
             .iter()
             .filter(|w| self.first_alias_in(w).is_none())
-            .cloned()
+            .map(|w| format!("({w}) IS TRUE"))
             .collect();
         for group in groups {
             let part = Rendered {
