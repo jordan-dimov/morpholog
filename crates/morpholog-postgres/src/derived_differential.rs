@@ -510,13 +510,15 @@ transformation stock(item, part, quantity):
 /// Named conditions under a sum: one whose arguments are its claim's own,
 /// called with every one named and with one hidden, one that leaves the
 /// line's number out, so two lines can be one match, one that calls that
-/// one, and one that joins two claims.
+/// one, one that joins two claims, and one that reads the claim beside it
+/// under an `exists`.
 const NAMED: &str = "program named_conditions
 predicate Account(account: Subject)
 predicate Line(entry: Subject, number: Decimal, account: Subject, debit: Decimal, credit: Decimal)
 predicate Superseded(entry: Subject)
 predicate Share(entry: Subject, holder: Subject, part: Decimal)
-predicate Balance(account: Subject, net: Decimal, debits: Decimal, hidden: Decimal, unnumbered: Decimal, nested: Decimal, joined: Decimal)
+predicate Desk(holder: Subject, city: Subject, floor: Decimal)
+predicate Balance(account: Subject, net: Decimal, debits: Decimal, hidden: Decimal, unnumbered: Decimal, nested: Decimal, joined: Decimal, seated: Decimal)
 define current_line(entry, number, account, d, c):
     Line(entry, number, account, d, c) and not Superseded(entry)
 define current_debit(entry, account, d):
@@ -525,6 +527,8 @@ define large_debit(entry, account, d):
     current_debit(entry, account, d) and d > 60
 define shared_line(entry, number, account, d, c, holder, part):
     Line(entry, number, account, d, c) and Share(entry, holder, part)
+define sits_in(holder, city):
+    Desk(holder, city, _)
 derived Balance(account):
     over Account(account)
     value net = sum(d - c | current_line(e, n, account, d, c))
@@ -533,6 +537,7 @@ derived Balance(account):
     value unnumbered = sum(d | current_debit(e, account, d))
     value nested = sum(d | large_debit(e, account, d))
     value joined = sum(d * p | shared_line(e, n, account, d, c, h, p))
+    value seated = sum(d | Line(e, n, account, d, _) and (exists city: Share(e, h, _) and sits_in(h, city)))
 transformation post(entry, number, account, d, c):
     admit Line(entry, number, account, d, c)
 ";
@@ -971,7 +976,8 @@ async fn live_views_agree_on_built_edge_states() {
 /// that differ only in what a call hides, or in what its condition leaves
 /// out, are one match there, and two where every argument is named. A
 /// condition that calls another keeps the other's count, and one that joins
-/// two claims counts each pair.
+/// two claims counts each pair. Under an `exists`, a call that reads the
+/// claim beside it stays with that claim.
 #[tokio::test]
 async fn a_named_condition_counts_what_its_call_names() {
     let pool = test_pool().await;
@@ -1001,16 +1007,18 @@ async fn a_named_condition_counts_what_its_call_names() {
         claim_instance("Share", &[subj("e1"), subj("ann"), dec(2)]),
         claim_instance("Share", &[subj("e1"), subj("bob"), dec(2)]),
         claim_instance("Share", &[subj("e2"), subj("ann"), dec(3)]),
+        claim_instance("Desk", &[subj("bob"), subj("leeds"), dec(1)]),
+        claim_instance("Desk", &[subj("bob"), subj("leeds"), dec(2)]),
     ]);
     assert_eq!(agree(&pool, &v, &state, "named conditions").await, 1);
     let mut rows = live_rows(&pool, &v, "Balance").await;
     rows.sort();
-    let row = |cells: [&str; 7]| (cells.map(str::to_string).to_vec(), None);
+    let row = |cells: [&str; 8]| (cells.map(str::to_string).to_vec(), None);
     assert_eq!(
         rows,
         [
-            row(["cash", "297", "300", "250", "150", "100", "1100"]),
-            row(["idle", "0", "0", "0", "0", "0", "0"]),
+            row(["cash", "297", "300", "250", "150", "100", "1100", "200"]),
+            row(["idle", "0", "0", "0", "0", "0", "0", "0"]),
         ]
     );
 }
