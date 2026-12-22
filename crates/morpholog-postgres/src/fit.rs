@@ -11,7 +11,7 @@ use morpholog_core::{
 };
 use serde::Deserialize;
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One way a programme does not fit the claims a database holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +30,8 @@ pub enum MisfitKind {
     /// A field of another name: renamed, or exchanged with another, and
     /// nothing here can tell which.
     FieldName,
-    /// Nothing says what the fields of the stored claims are.
+    /// Nothing says what the fields of the stored claims are. One misfit
+    /// speaks for every such predicate and carries the first of them.
     FieldsUnknown,
 }
 
@@ -116,11 +117,14 @@ pub async fn program_misfits(
 ///
 /// `reason` is needed where claims exist that nothing proves were written
 /// this way. A claim that holds other kinds is refused all the same.
+/// Returns what was taken on that word alone: the hashes that admitted
+/// such claims and were not among `programs`, `None` for claims whose
+/// rules the record does not name.
 pub async fn declare_fields(
     pool: &PgPool,
     programs: &[PreparedProgram],
     reason: Option<&str>,
-) -> Result<(), PgError> {
+) -> Result<Vec<Option<String>>, PgError> {
     let mut together = Program::default();
     for prepared in programs {
         for decl in stored(prepared.program()) {
@@ -142,13 +146,18 @@ pub async fn declare_fields(
                     kind,
                     message,
                 };
-                return none_of(prepared.program(), vec![misfit]);
+                return Err(PgError::ProgramDoesNotFit {
+                    program: prepared.program().name.to_string(),
+                    misfits: vec![misfit],
+                });
             }
         }
     }
     together.name = programs
         .iter()
         .map(|p| p.program().name.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect::<Vec<_>>()
         .join(", ");
     let hashes: Vec<String> = programs.iter().map(|p| p.model_hash().into()).collect();
@@ -164,7 +173,17 @@ pub async fn declare_fields(
     .await
     .map_err(classify_checked_query)?;
     none_of(&together, misfits_of(&together, answer)?)?;
-    tx.commit().await.map_err(classify)
+    let unproven = sqlx::query_scalar!(
+        r#"SELECT DISTINCT h AS "hash?"
+             FROM morpholog.claim_fields s, jsonb_array_elements_text(s.unproven) h
+            WHERE s.replaced_at IS NULL AND s.set_at = now()
+            ORDER BY 1"#,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(classify_checked_query)?;
+    tx.commit().await.map_err(classify)?;
+    Ok(unproven)
 }
 
 fn none_of(program: &Program, misfits: Vec<Misfit>) -> Result<(), PgError> {
@@ -244,6 +263,8 @@ fn misfits_of(program: &Program, answer: serde_json::Value) -> Result<Vec<Misfit
     let problems: Vec<Problem> = serde_json::from_value(answer)?;
     let mut shapes = Vec::new();
     let mut found = Vec::new();
+    let mut unknown: Vec<PredicateName> = Vec::new();
+    let mut admitted = BTreeSet::new();
     for problem in problems {
         let (predicate, kind, message) = match problem {
             Problem::StoredShape {
@@ -281,17 +302,9 @@ fn misfits_of(program: &Program, answer: serde_json::Value) -> Result<Vec<Misfit
                 predicate,
                 admitted_by,
             } => {
-                let by: Vec<&str> = admitted_by
-                    .iter()
-                    .map(|h| h.as_deref().unwrap_or("rules the record does not name"))
-                    .collect();
-                let message = format!(
-                    "nothing says what the fields of the stored `{predicate}` claims are: some \
-                     were admitted under {}. Name every programme that admitted them with \
-                     `morpholog provision baseline`",
-                    by.join(", "),
-                );
-                (predicate, MisfitKind::FieldsUnknown, message)
+                unknown.push(predicate.into());
+                admitted.extend(admitted_by);
+                continue;
             }
         };
         found.push(Misfit {
@@ -301,13 +314,38 @@ fn misfits_of(program: &Program, answer: serde_json::Value) -> Result<Vec<Misfit
         });
     }
     found.extend(shape_misfits(program, &shapes));
-    found.sort_by_key(|m| {
-        program
-            .predicates
-            .iter()
-            .position(|d| d.name == m.predicate)
-    });
+    let position = |name: &PredicateName| program.predicates.iter().position(|d| d.name == *name);
+    unknown.sort_by_key(position);
+    if let Some(first) = unknown.first() {
+        found.push(Misfit {
+            predicate: first.clone(),
+            kind: MisfitKind::FieldsUnknown,
+            message: fields_unknown(&unknown, &admitted),
+        });
+    }
+    found.sort_by_key(|m| position(&m.predicate));
     Ok(found)
+}
+
+/// Whose fields nobody has named, and what settles it: the programmes that
+/// admitted the claims, or the owner's word where the record names none.
+fn fields_unknown(predicates: &[PredicateName], admitted: &BTreeSet<Option<String>>) -> String {
+    let names: Vec<String> = predicates.iter().map(|p| format!("`{p}`")).collect();
+    let hashes: Vec<&str> = admitted.iter().flatten().map(String::as_str).collect();
+    let mut message = format!(
+        "nothing says what the fields of the stored {} claims are.",
+        names.join(", ")
+    );
+    if !hashes.is_empty() {
+        message += &format!(" Some were admitted under {}.", hashes.join(", "));
+    }
+    message += if admitted.contains(&None) {
+        " For some the record does not name the rules, so files alone cannot settle it: run \
+         `morpholog provision baseline` with every version you have, and `--declare <reason>`"
+    } else {
+        " Name every programme that admitted them with `morpholog provision baseline`"
+    };
+    message
 }
 
 /// The fields a database keeps for a predicate, as a declaration.

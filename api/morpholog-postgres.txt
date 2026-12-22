@@ -3315,7 +3315,7 @@ pub fn morpholog_postgres::compute_idempotency_key(uuid::Uuid, &morpholog_core::
 pub async fn morpholog_postgres::coverage_replay(&sqlx_postgres::PgPool, &morpholog_core::validate::ValidatedProgram<'_>) -> core::result::Result<morpholog_core::coverage::CoverageReport, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::create_checkpoint(&sqlx_postgres::PgPool, core::option::Option<&morpholog_postgres::CheckpointSigner>, core::option::Option<uuid::Uuid>) -> core::result::Result<morpholog_postgres::CheckpointOutcome, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::databases_also_reached(&sqlx_postgres::PgPool, &morpholog_postgres::DeploymentRoles) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, morpholog_postgres::PgError>
-pub async fn morpholog_postgres::declare_fields(&sqlx_postgres::PgPool, &[morpholog_core::prepared::PreparedProgram], core::option::Option<&str>) -> core::result::Result<(), morpholog_postgres::PgError>
+pub async fn morpholog_postgres::declare_fields(&sqlx_postgres::PgPool, &[morpholog_core::prepared::PreparedProgram], core::option::Option<&str>) -> core::result::Result<alloc::vec::Vec<core::option::Option<alloc::string::String>>, morpholog_postgres::PgError>
 pub fn morpholog_postgres::declared_fields(&morpholog_core::ir::PredicateDecl) -> alloc::string::String
 pub async fn morpholog_postgres::deployment_identity(&sqlx_postgres::PgPool) -> core::result::Result<morpholog_postgres::DeploymentIdentity, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::deployment_roles(&sqlx_postgres::PgPool) -> core::result::Result<core::option::Option<morpholog_postgres::DeploymentRoles>, morpholog_postgres::PgError>

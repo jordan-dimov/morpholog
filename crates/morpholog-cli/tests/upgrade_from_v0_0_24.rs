@@ -293,6 +293,11 @@ async fn the_exchanged_file_pays_nothing_more(old: &Path, it_committed_last: boo
     let reason = ["--declare", "the exchanged file was a mistake"];
     let declared = db.new_run(&[&["provision", "baseline", right_file], &reason[..]].concat());
     assert!(declared.status.success(), "{}", stderr(&declared));
+    assert!(
+        stderr(&declared).contains("warning: taken on your word"),
+        "the other file admitted claims too, and it was not shown: {}",
+        stderr(&declared)
+    );
     refused_for(&right_session.act("approve", asked("r4")), NOT_CHECKED);
     let approved = db.new_act(&right, "approve", &asked("r4"));
     assert_eq!(approved["status"], "committed", "{approved}");

@@ -103,13 +103,24 @@ pub(crate) async fn baseline(args: ProvisionBaselineArgs) -> anyhow::Result<()> 
         .map(|file| prepare_or_report(&parse_or_report(file)?))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let pool = connect(&args.db.database_url).await?;
-    match declare_fields(&pool, &programs, args.declare.as_deref()).await {
-        Ok(()) => {}
+    let unproven = match declare_fields(&pool, &programs, args.declare.as_deref()).await {
+        Ok(unproven) => unproven,
         Err(err @ PgError::ProgramDoesNotFit { .. }) => {
             eprintln!("error: {err}");
             return Err(AlreadyReported.into());
         }
         Err(err) => return Err(err.into()),
+    };
+    if !unproven.is_empty() {
+        let shown: Vec<&str> = unproven
+            .iter()
+            .map(|h| h.as_deref().unwrap_or("rules the record does not name"))
+            .collect();
+        eprintln!(
+            "warning: taken on your word, since some claims were admitted under rules not shown \
+             here: {}. If you have the file of one, name it too: a file that disagrees is refused",
+            shown.join(", ")
+        );
     }
     let mut out = out::stdout();
     for prepared in &programs {

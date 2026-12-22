@@ -559,7 +559,7 @@ async fn declare(
     pool: &PgPool,
     programs: &[&PgProgram],
     reason: Option<&str>,
-) -> Result<(), PgError> {
+) -> Result<Vec<Option<String>>, PgError> {
     let programs: Vec<_> = programs.iter().map(|p| p.prepared().clone()).collect();
     declare_fields(pool, &programs, reason).await
 }
@@ -576,8 +576,8 @@ async fn claims_nobody_named_are_read_only_by_the_rules_that_admitted_them() {
     let refused = propose_against_pg(&pool, &edited, &place("o2", "other")).await;
     assert_eq!(
         kinds(&refused.unwrap_err()),
-        [MisfitKind::FieldsUnknown; 4],
-        "other rules, the same declarations"
+        [MisfitKind::FieldsUnknown],
+        "other rules, the same declarations, said once for all four"
     );
     commit(&pool, &program, &place("o2", "other")).await;
 
@@ -587,7 +587,8 @@ async fn claims_nobody_named_are_read_only_by_the_rules_that_admitted_them() {
     for asking in [&program, &edited] {
         let refused = propose_against_pg(&pool, asking, &place("o4", "other")).await;
         let message = refused.unwrap_err().to_string();
-        assert!(message.contains("stored `Order` claims"), "{message}");
+        assert!(message.contains("`Order` claims"), "{message}");
+        assert!(!message.contains("--declare"), "files settle it: {message}");
     }
     // Both files together account for every claim.
     for alone in [&program, &edited] {
@@ -597,7 +598,8 @@ async fn claims_nobody_named_are_read_only_by_the_rules_that_admitted_them() {
             "{refused}"
         );
     }
-    declare(&pool, &[&program, &edited], None).await.unwrap();
+    let unproven = declare(&pool, &[&program, &edited], None).await.unwrap();
+    assert!(unproven.is_empty(), "{unproven:?}");
     let (reasons,): (i64,) =
         sqlx::query_as("SELECT count(reason) + count(unproven) FROM morpholog.claim_fields")
             .fetch_one(&pool)
@@ -635,9 +637,15 @@ async fn what_is_taken_on_the_owners_word_stays_on_record() {
     // `Blocked` holds a claim no row of the log accounts for.
     let refused = declare(&pool, &[&program], None).await.unwrap_err();
     assert_eq!(kinds(&refused), [MisfitKind::FieldsUnknown]);
-    declare(&pool, &[&program], Some("files lost"))
+    let message = refused.to_string();
+    assert!(
+        message.contains("--declare <reason>") && !message.contains("admitted under"),
+        "no file can settle it, and it says what does: {message}"
+    );
+    let unproven = declare(&pool, &[&program], Some("files lost"))
         .await
         .unwrap();
+    assert_eq!(unproven, [None], "what the word was taken for");
 
     let renamed = clients(&[("Blocked(client: Subject)", "Blocked(customer: Subject)")]);
     let refused = declare(&pool, &[&renamed], None).await.unwrap_err();

@@ -114,7 +114,8 @@ The binary moves, the programmes do not. The full account is
     admitted claims the database still holds, old versions included. A
     database that only ever had one version of one programme can skip
     this. Otherwise proposals are refused until it is done, and the
-    refusal names the missing hashes
+    refusal names the missing hashes, and says when the record is older
+    than the hashes and it takes `--declare <reason>` as well
     ([a programme must fit to commit](embedder-integration.md#a-programme-must-fit-to-commit)).
 14. Start every process on the new binary.
 
