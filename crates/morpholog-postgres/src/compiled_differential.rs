@@ -620,6 +620,26 @@ transformation hold(x, y):
 transformation validate(y):
     admit Valid(y)
 ",
+    // A consequent naming two claims that share only the antecedent's row,
+    // and a test of that row alone: each claim is checked apart, and the
+    // test must still be asked.
+    "program consequent_apart
+predicate Item(item: Subject, box: Subject, weight: Decimal)
+predicate Box(box: Subject)
+predicate Entered(item: Subject)
+invariant boxed_entered_and_weighed:
+    Item(i, b, w) implies (Box(b) and Entered(i) and 0 <= w)
+transformation make_box(box):
+    admit Box(box)
+transformation enter(item):
+    admit Entered(item)
+transformation put(item, box, weight):
+    admit Item(item, box, weight)
+transformation put_whole(item, box, weight):
+    admit Box(box)
+    admit Entered(item)
+    admit Item(item, box, weight)
+",
     // A date ordering: the civil-date coordinate agrees with the
     // kernel's order, and its errors with the kernel's.
     "program date_order

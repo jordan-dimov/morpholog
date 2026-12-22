@@ -2331,17 +2331,99 @@ impl Rendered {
         joined(&self.where_)
     }
 
-    /// `EXISTS`-shaped rendering of this match, usable inside a WHERE.
+    /// `EXISTS`-shaped rendering of this match, usable inside a WHERE:
+    /// one `EXISTS` for each group of claims that no condition connects.
+    /// In one `EXISTS` PostgreSQL may pair every row of one group with
+    /// every row of another before it finds a match. A condition on no
+    /// claim here stands beside them, and null is no match there either.
     fn exists_sql(&self) -> String {
         if self.from.is_empty() && self.laterals.is_empty() {
-            format!("({})", self.conjunction())
-        } else {
-            format!(
+            return format!("({})", self.conjunction());
+        }
+        let groups = self.unconnected_groups();
+        if groups.len() < 2 {
+            return format!(
                 "EXISTS (SELECT 1 FROM {} WHERE {})",
                 from_list(self),
                 self.conjunction()
-            )
+            );
         }
+        let mut parts: Vec<String> = self
+            .where_
+            .iter()
+            .filter(|w| self.first_alias_in(w).is_none())
+            .map(|w| format!("({w}) IS TRUE"))
+            .collect();
+        for group in groups {
+            let part = Rendered {
+                from: group.iter().map(|&i| self.from[i].clone()).collect(),
+                where_: self
+                    .where_
+                    .iter()
+                    .filter(|w| self.first_alias_in(w).is_some_and(|i| group.contains(&i)))
+                    .cloned()
+                    .collect(),
+                ..Rendered::default()
+            };
+            parts.push(format!(
+                "EXISTS (SELECT 1 FROM {} WHERE {})",
+                from_list(&part),
+                part.conjunction()
+            ));
+        }
+        format!("({})", parts.join(" AND "))
+    }
+
+    /// The claims of `from` in groups no condition or lateral item
+    /// connects, each in its `from` order. Empty with a sum, whose lateral
+    /// reads the whole scope. A mention is found in the text, so a
+    /// literal that looks like an alias can only join two groups.
+    fn unconnected_groups(&self) -> Vec<Vec<usize>> {
+        if !self.laterals.is_empty() {
+            return Vec::new();
+        }
+        let mut group: Vec<usize> = (0..self.from.len()).collect();
+        let mut join = |named: Vec<usize>| {
+            if let Some((&first, rest)) = named.split_first() {
+                for &other in rest {
+                    let (keep, gone) = (group[first], group[other]);
+                    for g in &mut group {
+                        if *g == gone {
+                            *g = keep;
+                        }
+                    }
+                }
+            }
+        };
+        for (i, (_, _, item)) in self.from.iter().enumerate() {
+            join(std::iter::once(i).chain(self.aliases_in(item)).collect());
+        }
+        for w in &self.where_ {
+            join(self.aliases_in(w));
+        }
+        let mut ids = group.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
+            .map(|id| (0..self.from.len()).filter(|&i| group[i] == id).collect())
+            .collect()
+    }
+
+    /// The `from` positions whose alias `text` names.
+    fn aliases_in(&self, text: &str) -> Vec<usize> {
+        let names = |alias: &str| {
+            let qualified = format!("{alias}.");
+            text.match_indices(&qualified).any(|(at, _)| {
+                !text[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            })
+        };
+        (0..self.from.len())
+            .filter(|&i| names(&self.from[i].0))
+            .collect()
+    }
+
+    fn first_alias_in(&self, text: &str) -> Option<usize> {
+        self.aliases_in(text).first().copied()
     }
 
     fn aliases(&self) -> Vec<(String, PredicateName)> {

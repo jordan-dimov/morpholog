@@ -1170,6 +1170,72 @@ transformation rest(order, contract, side, price):
     );
 }
 
+/// Two rules merged into one: "every item is in a box" and "someone allowed
+/// to entered it". With both in one `EXISTS`, PostgreSQL paired every box
+/// with every entry, 18 seconds at 2,000 items. The merged rule handles
+/// each item a few times, as the two rules do.
+#[tokio::test]
+async fn a_rule_that_names_two_claims_apart_handles_items_not_pairs() {
+    const BOXES: &str = "program boxes
+predicate Item(item: Subject, box: Subject)
+    unique by (item)
+predicate Box(box: Subject, place: Subject)
+    unique by (box)
+predicate Entered(id: Subject, by: Subject)
+    unique by (id)
+predicate MayEnter(who: Subject, role: Subject)
+    unique by (who)
+predicate Barred(who: Subject, reason: Subject)
+    unique by (who)
+define entered_properly(id):
+    Entered(id, by) and MayEnter(by, _) and not Barred(by, _)
+invariant boxed_and_entered_properly:
+    Item(i, b) implies Box(b, _) and entered_properly(i)
+transformation bar(who):
+    admit Barred(who, #left)
+";
+    const HELD: i64 = 1000;
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let program = morpholog_surface::parse_program(BOXES).expect("parses");
+    let pg = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+    provision_indexes(&pool, &[&pg], false).await.unwrap();
+    sqlx::query(
+        "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+         SELECT p, jsonb_build_array(jsonb_build_object('type', 'subject', 'value', a),
+                                     jsonb_build_object('type', 'subject', 'value', b)),
+                gen_random_uuid()
+         FROM generate_series(1, $1) i,
+              LATERAL (VALUES ('Item', 'i' || i, 'b' || i), ('Box', 'b' || i, 'shed'),
+                              ('Entered', 'i' || i, 'ann')) v(p, a, b)
+         UNION ALL
+         SELECT 'MayEnter', '[{\"type\":\"subject\",\"value\":\"ann\"},
+                              {\"type\":\"subject\",\"value\":\"clerk\"}]', gen_random_uuid()",
+    )
+    .bind(HELD)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("ANALYZE morpholog.claims")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let set = compiled_set(&program);
+    let inv = set
+        .invariants
+        .iter()
+        .find(|i| i.name.as_str() == "boxed_and_entered_properly")
+        .unwrap();
+    let handled = rows_handled(&pool, &inv.violation_sql(None)).await;
+    #[expect(clippy::cast_precision_loss, reason = "a small count")]
+    let held = HELD as f64;
+    assert!(
+        handled < 20.0 * held,
+        "{handled} rows handled for {held} items"
+    );
+}
+
 /// A view over a condition's name read every desk's orders to show one
 /// desk's, to ask whether any could not be decided (#1013). Named or
 /// written out, the condition is the same work.

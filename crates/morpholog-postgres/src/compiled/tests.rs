@@ -1297,3 +1297,59 @@ transformation bid(c, x):
         assert_eq!(narrowed == 1, expected, "{rule}");
     }
 }
+
+/// Two claims in a conclusion that share only the antecedent's row are
+/// two `EXISTS`, so the planner never pairs every box with every entry.
+#[test]
+fn claims_no_condition_connects_are_separate_exists() {
+    let program = morpholog_surface::parse_program(
+        "program boxes
+predicate Item(item: Subject, box: Subject)
+predicate Box(box: Subject, place: Subject)
+predicate Entered(id: Subject, by: Subject)
+predicate MayEnter(who: Subject, role: Subject)
+
+invariant an_item_is_in_a_box_and_was_entered_properly:
+    Item(i, b) implies Box(b, _) and Entered(i, by) and MayEnter(by, _)
+
+transformation put(item, box, who):
+    admit Box(box, #shed)
+    admit Item(item, box)
+    admit Entered(item, who)
+",
+    )
+    .expect("parses");
+    let sql = compiled(&program).invariants[0].violation_sql(None);
+    assert_eq!(
+        sql,
+        r#"/* morpholog compiled invariant an_item_is_in_a_box_and_was_entered_properly v1 stage1 */
+SELECT 1 AS "w"
+FROM morpholog.claims t0
+WHERE t0.predicate_name = 'Item'
+  AND NOT (EXISTS (SELECT 1 FROM morpholog.claims t1 WHERE t1.predicate_name = 'Box' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 1))) = (morpholog.claim_digest(morpholog.value_key_v1(t1.arguments -> 0)))) AND EXISTS (SELECT 1 FROM morpholog.claims t2, morpholog.claims t3 WHERE t2.predicate_name = 'Entered' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t2.arguments -> 0))) AND t3.predicate_name = 'MayEnter' AND (morpholog.claim_digest(morpholog.value_key_v1(t2.arguments -> 1))) = (morpholog.claim_digest(morpholog.value_key_v1(t3.arguments -> 0)))))
+ORDER BY (morpholog.value_key_v1(t0.arguments -> 1))::text, (morpholog.value_key_v1(t0.arguments -> 0))::text
+LIMIT 1"#
+    );
+}
+
+/// An `EXISTS` is true or false and never null, and a rule asks for its
+/// negation, so a null condition set beside the split must not make the
+/// whole null.
+#[test]
+fn a_condition_beside_the_split_is_never_null() {
+    let claim = |alias: &str| {
+        let item = format!("morpholog.claims {alias}");
+        (alias.to_string(), PredicateName::from("Box"), item)
+    };
+    let split = Rendered {
+        from: vec![claim("t1"), claim("t2")],
+        where_: ["t0.a <= 1", "t1.b", "t2.c"].map(String::from).to_vec(),
+        ..Rendered::default()
+    };
+    assert_eq!(
+        split.exists_sql(),
+        "((t0.a <= 1) IS TRUE \
+         AND EXISTS (SELECT 1 FROM morpholog.claims t1 WHERE t1.b) \
+         AND EXISTS (SELECT 1 FROM morpholog.claims t2 WHERE t2.c))"
+    );
+}
