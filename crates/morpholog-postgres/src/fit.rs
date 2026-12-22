@@ -135,7 +135,8 @@ pub async fn declare_fields(
             if let Some(kind) = difference(decl, known) {
                 let message = format!(
                     "predicate `{}` is declared ({}) here and ({}) in another of the \
-                     programmes named",
+                     programmes named. Name only those that have it right, with \
+                     `--declare <reason>` for the claims the others admitted",
                     decl.name,
                     declared_fields(decl),
                     declared_fields(known),

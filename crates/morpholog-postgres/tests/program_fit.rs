@@ -707,7 +707,11 @@ async fn programmes_that_cannot_stand_together_are_not_declared() {
         for reason in [None, Some("both are ours")] {
             let refused = declare(&pool, &files, reason).await.unwrap_err();
             assert_eq!(kinds(&refused), [MisfitKind::FieldCount]);
-            assert!(refused.to_string().contains("in another of the programmes"));
+            let message = refused.to_string();
+            assert!(
+                message.contains("Name only those that have it right"),
+                "{message}"
+            );
             assert_eq!(written(&pool).await, held);
         }
     }

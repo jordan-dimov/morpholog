@@ -906,7 +906,9 @@ pub(crate) enum ProvisionCmd {
     /// Name every programme file that admitted the claims, old versions
     /// included. They are read for what they declare, not approved to run.
     /// They must agree on each predicate they share, and all of it is
-    /// recorded or none. A claim that holds other kinds is always refused.
+    /// recorded or none. Where two do not, leave out the one that is wrong
+    /// or out of date and give a reason with `--declare`. A claim that
+    /// holds other kinds is always refused.
     Baseline(ProvisionBaselineArgs),
 }
 
