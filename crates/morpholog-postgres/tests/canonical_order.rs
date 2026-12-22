@@ -608,6 +608,7 @@ async fn writers_of_several_acts_do_not_conflict() {
          DELETE FROM morpholog.schema_migrations WHERE version >= 41",
     )
     .await;
+    run_sql(&pool, common::UNDO_42).await;
     assert_ne!(setting().await, installed);
     let report = apply_migrations(&pool).await.unwrap();
     assert!(report.applied.iter().any(|m| m.version == 41), "{report:?}");

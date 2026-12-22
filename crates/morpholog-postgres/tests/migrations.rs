@@ -656,6 +656,7 @@ async fn a_view_that_divided_before_the_migration_fails_naming_the_fix() {
     .execute(&pool)
     .await
     .unwrap();
+    common::run_sql(&pool, common::UNDO_42).await;
     before_the_claim_key(&pool).await;
     sqlx::raw_sql(include_str!("../sql/migrations/026_decimal_arithmetic.sql"))
         .execute(&pool)
@@ -1539,6 +1540,7 @@ async fn migration_040_counts_leases_from_zero_on_a_row_with_attempts() {
     .execute(&pool)
     .await
     .unwrap();
+    common::run_sql(&pool, common::UNDO_42).await;
 
     morpholog_postgres::apply_migrations(&pool).await.unwrap();
     let rows: Vec<(i32, i32)> =

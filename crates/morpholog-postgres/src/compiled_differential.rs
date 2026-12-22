@@ -113,9 +113,13 @@ pub(crate) async fn judge(
         crate::propose::resolve(prepared, &transition.transformation_name)
             .map_err(ProbeFailure::Pg)?;
 
-    let (mut tx, _login_role, decided_at) = begin_authorised_proposal_tx(pool, &transition.actor)
+    crate::testing::accept_seeded_claims(pool)
         .await
         .map_err(ProbeFailure::Pg)?;
+    let (mut tx, _login_role, decided_at) =
+        begin_authorised_proposal_tx(pool, prepared, &transition.actor)
+            .await
+            .map_err(ProbeFailure::Pg)?;
     transition.decided_at = Some(decided_at);
     // The kernel judges this probe too, so its invariants' reads load.
     let scope = compute_load_scope(

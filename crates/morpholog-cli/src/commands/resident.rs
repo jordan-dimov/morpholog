@@ -191,10 +191,10 @@ impl Resident {
     }
 
     /// Refuse a database whose claims the programme does not fit. Not part
-    /// of [`Resident::new`], which a service runs for every presenter: each
-    /// check scans the claims table, and every login reads the same claims.
+    /// of [`Resident::new`], which a service runs for every presenter: every
+    /// login reads the same claims.
     pub(crate) async fn require_fit(&self) -> anyhow::Result<()> {
-        crate::commands::fit::require_fit(self.prepared().program(), &self.pool).await
+        crate::commands::fit::require_fit(self.prepared(), &self.pool).await
     }
 
     /// The ready line: the identity this runtime serves.

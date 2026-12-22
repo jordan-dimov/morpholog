@@ -832,25 +832,31 @@ where
                 transformation,
                 &compensation_transition,
             )
-            .await?;
-            match outcome {
-                PgProposalOutcome::Committed { transition_id, .. } => {
-                    match complete_compensation(pool, intent_id, worker_id, transition_id).await? {
+            .await;
+            let refused = match outcome {
+                Ok(PgProposalOutcome::Committed { transition_id, .. }) => {
+                    return match complete_compensation(pool, intent_id, worker_id, transition_id)
+                        .await?
+                    {
                         OutboxUpdate::Applied => Ok(ProcessOutcome::Compensated {
                             intent_id,
                             compensation_transition_id: transition_id,
                         }),
                         OutboxUpdate::LeaseLost => Ok(ProcessOutcome::LeaseLost { intent_id }),
-                    }
+                    };
                 }
-                PgProposalOutcome::Rejected { reason, .. } => {
-                    match mark_compensation_failed(pool, intent_id, worker_id, &reason).await? {
-                        OutboxUpdate::Applied => {
-                            Ok(ProcessOutcome::CompensationFailed { intent_id, reason })
-                        }
-                        OutboxUpdate::LeaseLost => Ok(ProcessOutcome::LeaseLost { intent_id }),
-                    }
-                }
+                Ok(PgProposalOutcome::Rejected { reason, .. }) => reason,
+                // Certain to have written nothing, so the row does not stay
+                // in progress, which says that it may have.
+                Err(misfit @ PgError::ProgramDoesNotFit { .. }) => misfit.to_string(),
+                Err(other) => return Err(other),
+            };
+            match mark_compensation_failed(pool, intent_id, worker_id, &refused).await? {
+                OutboxUpdate::Applied => Ok(ProcessOutcome::CompensationFailed {
+                    intent_id,
+                    reason: refused,
+                }),
+                OutboxUpdate::LeaseLost => Ok(ProcessOutcome::LeaseLost { intent_id }),
             }
         }
     }

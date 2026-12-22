@@ -528,7 +528,7 @@ async fn propose_against_pg_run_pausing(
         clock.map_or(std::time::Duration::ZERO, |c| c.elapsed())
     };
     let (mut tx, login_role, decided_at) =
-        begin_authorised_proposal_tx(pool, &transition.actor).await?;
+        begin_authorised_proposal_tx(pool, prepared, &transition.actor).await?;
     let transition = &Transition {
         decided_at: Some(decided_at),
         ..transition.clone()
@@ -885,7 +885,7 @@ pub(crate) async fn propose_against_pg_with_trace_inner(
     let invariants = &prepared.program().invariants;
     let definitions = &prepared.program().definitions;
     let (mut tx, login_role, decided_at) =
-        begin_authorised_proposal_tx(pool, &transition.actor).await?;
+        begin_authorised_proposal_tx(pool, prepared, &transition.actor).await?;
     let transition = &Transition {
         decided_at: Some(decided_at),
         ..transition.clone()

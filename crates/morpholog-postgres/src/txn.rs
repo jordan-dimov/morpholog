@@ -1,5 +1,5 @@
 use crate::error::{PgError, classify, classify_checked_query};
-use morpholog_core::Subject;
+use morpholog_core::{PreparedProgram, Subject};
 use sqlx::{PgPool, Postgres, Transaction};
 
 /// The transaction isolation levels the adapter opens. A closed enum, so
@@ -46,6 +46,12 @@ pub(crate) async fn begin_isolated_tx(
 /// authenticated identity, and settle whether that identity may
 /// propose as this actor - before anything is loaded or evaluated.
 ///
+/// The programme must be one the database has checked against its claims:
+/// a rule that reads a claim's fields as they were not written answers
+/// wrongly, and a refusal would be as wrong as a commit. One that has not
+/// committed here is checked now, in this transaction and after the actor,
+/// so a proposal that is refused leaves no trace of the check.
+///
 /// Every durable proposal path goes through here, traced or not, so the
 /// policy check cannot be skipped by asking for a trace.
 ///
@@ -63,6 +69,7 @@ pub(crate) async fn begin_isolated_tx(
 /// the two is decided as of its start against a later state.
 pub(crate) async fn begin_authorised_proposal_tx<'a>(
     pool: &'a PgPool,
+    prepared: &PreparedProgram,
     actor: &Subject,
 ) -> Result<(Transaction<'a, Postgres>, LoginRole, jiff::Timestamp), PgError> {
     let mut tx = begin_isolated_tx(pool, TxIsolation::Serializable).await?;
@@ -72,7 +79,10 @@ pub(crate) async fn begin_authorised_proposal_tx<'a>(
     let row = sqlx::query!(
         r#"SELECT session_user AS "name!",
                   (SELECT oid FROM pg_roles WHERE rolname = session_user) AS oid,
-                  transaction_timestamp() AS "decided_at!""#
+                  transaction_timestamp() AS "decided_at!",
+                  EXISTS (SELECT 1 FROM morpholog.program_fit f
+                           WHERE f.model_hash = $1) AS "fitted!""#,
+        prepared.model_hash(),
     )
     .fetch_one(&mut *tx)
     .await
@@ -88,6 +98,9 @@ pub(crate) async fn begin_authorised_proposal_tx<'a>(
         oid: oid.0,
     };
     crate::actor_policy::authorise(&mut tx, actor, &login.name).await?;
+    if !row.fitted {
+        crate::fit::fit_program(&mut tx, prepared).await?;
+    }
     Ok((tx, login, row.decided_at.into()))
 }
 

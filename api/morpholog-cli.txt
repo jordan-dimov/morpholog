@@ -7,6 +7,8 @@ pub morpholog_cli::envelopes::CheckCode::AgainstUnreadable
 pub morpholog_cli::envelopes::CheckCode::ReservedPredicateMisdeclared
 pub morpholog_cli::envelopes::CheckCode::StoredFieldCount
 pub morpholog_cli::envelopes::CheckCode::StoredFieldKind
+pub morpholog_cli::envelopes::CheckCode::StoredFieldName
+pub morpholog_cli::envelopes::CheckCode::StoredFieldsUnknown
 pub morpholog_cli::envelopes::CheckCode::StoredPredicateUndeclared
 pub morpholog_cli::envelopes::CheckCode::SyntaxError
 impl morpholog_cli::envelopes::CheckCode

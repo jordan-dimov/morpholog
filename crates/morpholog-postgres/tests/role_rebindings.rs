@@ -34,6 +34,7 @@ async fn create_gateway(pool: &PgPool, role: &str) {
             &format!("CREATE ROLE {role} LOGIN"),
             &format!("GRANT USAGE ON SCHEMA morpholog TO {role}"),
             &format!("GRANT ALL ON ALL TABLES IN SCHEMA morpholog TO {role}"),
+            &format!("GRANT EXECUTE ON FUNCTION morpholog.fit_program(text, jsonb) TO {role}"),
         ],
     )
     .await;

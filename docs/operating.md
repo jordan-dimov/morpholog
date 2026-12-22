@@ -21,7 +21,7 @@ The binary moves, the programmes do not. The full account is
    from the database's host: anyone who can rewrite the database could
    rewrite a copy kept next to it.
 3. Try the release on a copy first: `createdb -T live trial`, run steps
-   4 to 12 on it with the new binary, then drop it. Only then run those
+   4 to 13 on it with the new binary, then drop it. Only then run those
    steps on the live database
    ([why the copy warns about roles](install.md#upgrading-an-existing-database)).
    Optional for a large record, to time the migration. Required when the
@@ -108,7 +108,16 @@ The binary moves, the programmes do not. The full account is
     refresh on the new binary too. A derived claim that now errs fails
     the refresh, and the rows the old binary computed stay in place until
     the programme is fixed and the refresh succeeds.
-13. Start every process on the new binary.
+13. On the upgrade from v0.0.24 or before, once, as the role that ran
+    `migrate`: `morpholog provision baseline old.morph a.morph b.morph
+    --database-url "$DATABASE_URL"`, with every programme file that
+    admitted claims the database still holds, old versions included. A
+    database that only ever had one version of one programme can skip
+    this. Otherwise proposals are refused until it is done, and the
+    refusal names the missing hashes, and says when the record is older
+    than the hashes and it takes `--declare <reason>` as well
+    ([a programme must fit to commit](embedder-integration.md#a-programme-must-fit-to-commit)).
+14. Start every process on the new binary.
 
 ## Deploying a changed programme
 
@@ -153,8 +162,10 @@ stays](embedder-integration.md#when-the-programme-changes-and-the-ledger-stays).
    Both refuse to start on claims the new programme does not fit, which
    step 2 finds while the old one is still serving
    ([the ways on](embedder-integration.md#the-resident-session-morpholog-session)).
-   A worker does not check, so if it compensates, run step 2 for the
-   compensating programme too.
+   A worker does not ask at start. A compensation by a programme that
+   does not fit is refused when it is proposed, and its row becomes
+   `compensation_failed` and waits for you, so if a worker compensates,
+   run step 2 for the compensating programme too.
 
 ## Closing a day
 

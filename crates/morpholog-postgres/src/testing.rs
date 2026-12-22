@@ -22,7 +22,7 @@ pub async fn reset_database(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
 }
 
 /// [`reset_database`] as a database stood before the canonical order:
-/// the ordering trigger off, so a test can write the rows an older binary
+/// the ordering and fit triggers off, so a test can write the rows an older binary
 /// wrote, and claims keyed by their text, which the baseline's order
 /// follows. [`activate`] then does what the migration does.
 pub async fn reset_before_activation(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
@@ -32,15 +32,38 @@ pub async fn reset_before_activation(pool: &sqlx::PgPool) -> Result<(), crate::P
         .execute(&mut *tx)
         .await
         .map_err(classify)?;
-    sqlx::raw_sql("ALTER TABLE morpholog.audit DISABLE TRIGGER audit_order")
-        .execute(&mut *tx)
-        .await
-        .map_err(classify)?;
+    sqlx::raw_sql(
+        "ALTER TABLE morpholog.audit DISABLE TRIGGER audit_order;
+         ALTER TABLE morpholog.audit DISABLE TRIGGER audit_program_fits;",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(classify)?;
     sqlx::raw_sql(KEYED_BY_TEXT)
         .execute(&mut *tx)
         .await
         .map_err(classify)?;
     tx.commit().await.map_err(classify)
+}
+
+/// Until the next reset, let any programme commit whatever the claims
+/// hold: for claims a test wrote by hand, which nothing proves the fields
+/// of, and which its programme may not even have admitted.
+pub async fn accept_seeded_claims(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
+    sqlx::raw_sql(
+        "DO $$ BEGIN
+             IF to_regprocedure('morpholog.compare_fields_aside(jsonb, text[])') IS NULL THEN
+                 ALTER FUNCTION morpholog.compare_fields(jsonb, text[])
+                     RENAME TO compare_fields_aside;
+                 CREATE FUNCTION morpholog.compare_fields(jsonb, text[]) RETURNS jsonb
+                     LANGUAGE sql AS 'SELECT ''[]''::jsonb';
+             END IF;
+         END $$",
+    )
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(crate::error::classify)
 }
 
 /// Key the claims table by the arguments' text until the next reset, as
@@ -55,11 +78,17 @@ pub async fn key_claims_by_text(pool: &sqlx::PgPool) -> Result<(), crate::PgErro
 }
 
 /// Turn the ordering trigger back on and write the activation over
-/// the rows already in the log, as migration 27 does, then key claims by
-/// value, as migration 38 does.
+/// the rows already in the log, as migration 27 does, key claims by value,
+/// as migration 38 does, then check programmes, as migration 42 does, with
+/// the claims of the rows taken as they are.
 pub async fn activate(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
     activate_in_chunks_of(pool, crate::activation::CHUNK_CLAIMS).await?;
-    key_claims_by_value(pool).await
+    key_claims_by_value(pool).await?;
+    sqlx::raw_sql("ALTER TABLE morpholog.audit ENABLE TRIGGER audit_program_fits")
+        .execute(pool)
+        .await
+        .map_err(crate::error::classify)?;
+    accept_seeded_claims(pool).await
 }
 
 /// What migration 27 does, the baseline in chunks of `claims`.
@@ -113,10 +142,19 @@ BEGIN
     TRUNCATE morpholog.outbox, morpholog.claims, morpholog.audit,
         morpholog.audit_checkpoints, morpholog.rejections, morpholog.index_requirement,
         morpholog.managed_index, morpholog.audit_order_txn, morpholog.state_snapshots,
-        morpholog.state_snapshot_claims CASCADE;
+        morpholog.state_snapshot_claims, morpholog.program_fit, morpholog.claim_fields CASCADE;
     ALTER SEQUENCE morpholog.audit_order_seq RESTART;
     ALTER SEQUENCE morpholog.audit_ordered_at_us RESTART;
     ALTER TABLE morpholog.audit ENABLE TRIGGER audit_order;
+    ALTER TABLE morpholog.audit ENABLE TRIGGER audit_program_fits;
+    -- The programmes of the audit rows a test writes by hand.
+    INSERT INTO morpholog.program_fit (model_hash)
+    SELECT 'sha256:' || repeat(digit, 64) FROM unnest(ARRAY['0', '1', 'd']) digit;
+    -- A test may have set the comparison aside.
+    IF to_regprocedure('morpholog.compare_fields_aside(jsonb, text[])') IS NOT NULL THEN
+        DROP FUNCTION morpholog.compare_fields(jsonb, text[]);
+        ALTER FUNCTION morpholog.compare_fields_aside(jsonb, text[]) RENAME TO compare_fields;
+    END IF;
     -- A test may have put the key back as it was before migration 38.
     IF NOT EXISTS (SELECT 1 FROM pg_attrdef d JOIN pg_attribute a
                      ON a.attrelid = d.adrelid AND a.attnum = d.adnum

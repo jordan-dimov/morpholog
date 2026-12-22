@@ -893,6 +893,43 @@ pub(crate) enum ProvisionCmd {
     /// their union, a conflict in one applies nothing for any, and
     /// `--prune` acts once, after all of them are recorded.
     Indexes(ProvisionIndexesArgs),
+    /// Say what the fields of the stored claims are, or change them.
+    ///
+    /// Claims carry no field names, so a commit is accepted only under
+    /// rules that declare the fields this database knows. It learns them
+    /// from the first programme to commit a predicate, and no proposal
+    /// changes them. This does, and only the schema's owner can run it:
+    /// after an upgrade from before v0.0.25, when claims were admitted
+    /// under more than one version of the rules; and to rename the fields
+    /// of a predicate or, while it has no claims, to give it others.
+    ///
+    /// Name every programme file that admitted the claims, old versions
+    /// included. They are read for what they declare, not approved to run.
+    /// They must agree on each predicate they share, and all of it is
+    /// recorded or none. Where two do not, leave out the one that is wrong
+    /// or out of date and give a reason with `--declare`. A claim that
+    /// holds other kinds is always refused.
+    Baseline(ProvisionBaselineArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct ProvisionBaselineArgs {
+    /// The programmes to read the fields from, each a `.morph` file or a
+    /// `.parts` manifest.
+    #[arg(required = true, num_args = 1..)]
+    pub(crate) files: Vec<std::path::PathBuf>,
+
+    #[command(flatten)]
+    pub(crate) db: DatabaseArgs,
+
+    /// Take these fields on your word, where claims exist and nothing
+    /// proves they were written this way: a rename, or rules that are lost
+    /// or do not agree. The reason, your login and the moment are recorded,
+    /// with the hashes of the rules nobody showed. It settles how the
+    /// claims are read from here on, not what they meant before.
+    #[arg(long, value_name = "REASON",
+          value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub(crate) declare: Option<String>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -2047,6 +2084,7 @@ async fn run() -> anyhow::Result<()> {
         Command::Rehearse(args) => commands::rehearse::run(args).await,
         Command::Provision { what } => match what {
             ProvisionCmd::Indexes(args) => commands::provision::indexes(args).await,
+            ProvisionCmd::Baseline(args) => commands::provision::baseline(args).await,
         },
         Command::Audit { what } => match what {
             AuditCmd::Verify(args) => commands::verify::run(args).await,

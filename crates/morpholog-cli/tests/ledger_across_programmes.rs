@@ -3,8 +3,9 @@
 //! programme now is. A new rule judges only the cases a change touches,
 //! and `evaluate` says beforehand which past commits it would have
 //! refused. A predicate whose fields change in place leaves its old claims
-//! where no pattern of the new shape matches them, and `check
-//! --database-url` refuses that programme before it is deployed.
+//! where no pattern of the new shape matches them, so that programme
+//! commits nothing, and `check --database-url` says so before it is
+//! deployed.
 
 #![expect(
     clippy::unwrap_used,
@@ -145,7 +146,7 @@ fn hash(file: &Path) -> String {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_ledger_outlives_a_programme_change_and_a_reshape_hides_old_claims() {
+async fn a_ledger_outlives_a_programme_change_and_refuses_a_reshape() {
     reset_db().await;
     let before = common::write_fixture("before", BEFORE);
     let new_rule = common::write_fixture("new_rule", NEW_RULE);
@@ -192,14 +193,17 @@ async fn a_ledger_outlives_a_programme_change_and_a_reshape_hides_old_claims() {
     admitted_under.dedup();
     assert_eq!(admitted_under, [hash(&before), hash(&new_rule)]);
 
-    // Limit gains a field in place. The stored two-field claims stay, the
-    // log still replays, and no three-field pattern matches them: book B
-    // has a limit on the ledger, and the gate refuses as if it had none.
-    refused_by(
-        &reshaped,
-        "book_position",
-        r#"{"book": "B", "qty": "1"}"#,
-        "has_limit",
+    // Limit gains a field in place. No three-field pattern matches the
+    // stored two-field claims, so the gate would not see book B's limit:
+    // the proposal is refused before anything is decided.
+    let outcome = propose(&reshaped, "book_position", r#"{"book": "B", "qty": "1"}"#);
+    assert_eq!(outcome["code"], "not_committed", "{outcome}");
+    assert!(
+        outcome["error"].as_str().unwrap().contains(
+            "predicate `Limit` declares 3 fields (book: Subject, cap: Decimal, \
+             currency: Subject), but 2 stored claims have 2"
+        ),
+        "{outcome}"
     );
     verify_passes();
     // A named read under the new shape says so rather than skip them.
@@ -256,16 +260,49 @@ async fn a_ledger_outlives_a_programme_change_and_a_reshape_hides_old_claims() {
     );
 
     // Only current claims are judged: once the old limits are retracted,
-    // the reshape fits, though the log still holds them.
+    // no claim is in the way, though the log still holds them. The fields
+    // are still what they were until the owner says otherwise.
     let retire = common::write_fixture("retire", RETIRE);
     committed(&retire, "drop_limit", r#"{"book": "A", "cap": "10"}"#);
     committed(&retire, "drop_limit", r#"{"book": "B", "cap": "10"}"#);
     let (ok, _, stderr) = run(&["check", reshaped.to_str().unwrap()]);
+    assert!(
+        !ok && stderr.contains("but its fields here are (book: Subject, cap: Decimal)"),
+        "{stderr}"
+    );
+    let declared = Command::new(common::bin())
+        .args(["provision", "baseline", reshaped.to_str().unwrap()])
+        .args(["--database-url", &database_url()])
+        .output()
+        .unwrap();
+    let said = String::from_utf8(declared.stdout).unwrap();
+    assert!(
+        declared.status.success() && said.starts_with("baseline: "),
+        "{}",
+        String::from_utf8_lossy(&declared.stderr)
+    );
+    let (ok, _, stderr) = run(&["check", reshaped.to_str().unwrap()]);
     assert!(ok && !stderr.contains("`Limit`"), "{stderr}");
+
+    // From then on the rules that knew the old fields are refused.
+    committed(
+        &reshaped,
+        "set_limit",
+        r#"{"book": "C", "cap": "5", "currency": "GBP"}"#,
+    );
+    let outcome = propose(&new_rule, "add_note", r#"{"book": "C"}"#);
+    assert_eq!(outcome["code"], "not_committed", "{outcome}");
+    assert!(
+        outcome["error"]
+            .as_str()
+            .unwrap()
+            .contains("but 1 stored claim has 3"),
+        "{outcome}"
+    );
 }
 
-/// A field that keeps its arity but changes kind or unit is refused too;
-/// a field declared `Any` takes whatever is stored.
+/// A field that keeps its arity but changes kind or unit is refused too,
+/// and so is one widened to `Any`, which would let other kinds in.
 #[tokio::test(flavor = "current_thread")]
 async fn check_refuses_a_field_whose_stored_kind_or_unit_differs() {
     reset_db().await;
@@ -290,8 +327,11 @@ async fn check_refuses_a_field_whose_stored_kind_or_unit_differs() {
             "{stderr}"
         );
     }
-    for declared in ["Decimal[USD]", "Any"] {
-        let (ok, _, stderr) = check(declared);
-        assert!(ok && findings(&stderr).is_empty(), "{declared}: {stderr}");
-    }
+    let (ok, _, stderr) = check("Any");
+    assert!(
+        !ok && stderr.contains("its fields here are (item: Subject, amount: Decimal[USD])"),
+        "{stderr}"
+    );
+    let (ok, _, stderr) = check("Decimal[USD]");
+    assert!(ok && findings(&stderr).is_empty(), "{stderr}");
 }

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT h AS \"hash?\"\n             FROM morpholog.claim_fields s, jsonb_array_elements_text(s.unproven) h\n            WHERE s.replaced_at IS NULL AND s.set_at = now()\n            ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "hash?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "93f5a461113adb5ca3e51b6bfb1220a11754d5da272808b7791bf5d121b43c34"
+}

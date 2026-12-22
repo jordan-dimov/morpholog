@@ -3204,6 +3204,7 @@ async fn insert_n_synthetic(pool: &PgPool, n: usize, periods: usize) -> Result<(
         .await
         .context("prepopulate synthetic predicate")?;
     }
+    morpholog_postgres::testing::accept_seeded_claims(pool).await?;
     Ok(())
 }
 
@@ -3399,6 +3400,7 @@ async fn insert_wide_rows(pool: &PgPool, n: usize, arity: usize) -> Result<()> {
         .execute(pool)
         .await
         .context("insert wide fixture rows")?;
+    morpholog_postgres::testing::accept_seeded_claims(pool).await?;
     Ok(())
 }
 
@@ -3773,7 +3775,7 @@ async fn insert_n_entries(pool: &PgPool, n: usize, k: usize) -> Result<()> {
     .execute(pool)
     .await
     .context("insert JournalLine credit-side fixture rows")?;
-
+    morpholog_postgres::testing::accept_seeded_claims(pool).await?;
     Ok(())
 }
 

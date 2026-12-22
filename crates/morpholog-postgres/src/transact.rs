@@ -114,7 +114,7 @@ pub async fn propose_all_against_pg(
     let route = program.route();
 
     let (mut tx, login_role, decided_at) =
-        begin_authorised_proposal_tx(pool, &acts[0].1.actor).await?;
+        begin_authorised_proposal_tx(pool, prepared, &acts[0].1.actor).await?;
     // One transaction, one decision time, for every act.
     for (_, transition) in &mut acts {
         transition.decided_at = Some(decided_at);
@@ -240,6 +240,7 @@ pub async fn explain_acts_against_pg(
         .fetch_one(&mut *tx)
         .await
         .map_err(classify_checked_query)?;
+    crate::fit::require_program_fits(&mut *tx, program.prepared()).await?;
     let state = load_state(&mut tx, &batch_scope(program, &acts, Route::Interpreted)).await?;
     tx.rollback().await.map_err(classify)?;
     for (_, transition) in &mut acts {

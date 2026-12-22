@@ -1,22 +1,28 @@
-//! `morpholog provision indexes` - reconcile the indexes the programmes'
+//! What an operator gives a database for the programmes it serves.
+//!
+//! `morpholog provision indexes` reconciles the indexes the programmes'
 //! loads and compiled invariants can use. The compiler says what is needed
 //! and the adapter reconciles; this reports the plan it acted on and exits
 //! non-zero when a conflict needs an operator, or, with `--check`, when
 //! anything is outstanding.
+//!
+//! `morpholog provision baseline` has the rules in force say what the
+//! fields of the stored claims are.
 
 use std::io::Write;
 
 use anyhow::bail;
 use morpholog_postgres::{
-    HistoryIndexEntry, IndexAction, PgProgram, ProvisionReport, StatisticsAction,
-    check_named_programs, plan_history_index, plan_indexes, provision_history_index,
-    provision_indexes,
+    HistoryIndexEntry, IndexAction, PgError, PgProgram, ProvisionReport, StatisticsAction,
+    check_named_programs, declare_fields, plan_history_index, plan_indexes,
+    provision_history_index, provision_indexes,
 };
 
-use crate::ProvisionIndexesArgs;
 use crate::commands::{
-    AlreadyReported, connect_or_report, out, parse_or_report, prepare_or_report, print_json,
+    AlreadyReported, connect, connect_or_report, out, parse_or_report, prepare_or_report,
+    print_json,
 };
+use crate::{ProvisionBaselineArgs, ProvisionIndexesArgs};
 use morpholog_cli::envelopes;
 
 pub(crate) async fn indexes(args: ProvisionIndexesArgs) -> anyhow::Result<()> {
@@ -86,6 +92,44 @@ pub(crate) async fn indexes(args: ProvisionIndexesArgs) -> anyhow::Result<()> {
         // outstanding.
         eprintln!("error: the indexes are not provisioned for these programmes");
         return Err(AlreadyReported.into());
+    }
+    Ok(())
+}
+
+pub(crate) async fn baseline(args: ProvisionBaselineArgs) -> anyhow::Result<()> {
+    let programs = args
+        .files
+        .iter()
+        .map(|file| prepare_or_report(&parse_or_report(file)?))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let pool = connect(&args.db.database_url).await?;
+    let unproven = match declare_fields(&pool, &programs, args.declare.as_deref()).await {
+        Ok(unproven) => unproven,
+        Err(err @ PgError::ProgramDoesNotFit { .. }) => {
+            eprintln!("error: {err}");
+            return Err(AlreadyReported.into());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    if !unproven.is_empty() {
+        let shown: Vec<&str> = unproven
+            .iter()
+            .map(|h| h.as_deref().unwrap_or("rules the record does not name"))
+            .collect();
+        eprintln!(
+            "warning: taken on your word, since some claims were admitted under rules not shown \
+             here: {}. If you have the file of one, name it too: a file that disagrees is refused",
+            shown.join(", ")
+        );
+    }
+    let mut out = out::stdout();
+    for prepared in &programs {
+        writeln!(
+            out,
+            "baseline: {} ({})",
+            prepared.program().name,
+            prepared.model_hash()
+        )?;
     }
     Ok(())
 }

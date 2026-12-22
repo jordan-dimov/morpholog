@@ -217,7 +217,11 @@ run DDL, so `migrate` connects as the role that owns the tables - the one
 that ran `init`. `--check` only reads, and every deployment role is granted
 `SELECT` on the record, so a readiness step can ask without holding the privileges
 to act. `migrate` re-applies the privilege floor on every run, since a `GRANT`
-cannot reach a table that did not exist when it ran.
+cannot reach a table that did not exist when it ran. A role whose grants you
+made by hand is not in that floor: from migration 042, one that proposes needs
+`SELECT` on `morpholog.program_fit` and `EXECUTE` on
+`morpholog.fit_program(text, jsonb)`, and one that proposes, explains or runs
+`session` or `serve` needs `EXECUTE` on `morpholog.program_misfits(text, jsonb)`.
 
 ### Running the migration to the canonical order
 

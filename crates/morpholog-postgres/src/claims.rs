@@ -103,7 +103,7 @@ pub async fn stored_claim_shapes(pool: &PgPool) -> Result<Vec<StoredShape>, PgEr
 }
 
 /// The declarable kind a stored value's tag stands for.
-fn stored_kind(
+pub(crate) fn stored_kind(
     predicate: &str,
     tag: Option<&str>,
     unit: Option<String>,
@@ -334,6 +334,7 @@ pub async fn load_explanation_state(
         .fetch_one(&mut *tx)
         .await
         .map_err(classify_checked_query)?;
+    crate::fit::require_program_fits(&mut *tx, prepared).await?;
     let claims = claims_of(claim_reads_in(&mut *tx, &scope).await?);
     tx.rollback().await.map_err(crate::error::classify)?;
     Ok(Some((State::from_claims(claims), decided_at.into())))

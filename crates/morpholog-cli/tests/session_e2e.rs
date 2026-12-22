@@ -1611,19 +1611,22 @@ async fn a_refusal_to_start_lists_twenty_misfits_and_counts_the_rest() {
     assert!(stderr.contains("and 3 more"), "{stderr}");
 }
 
-/// When the claims cannot be read, nobody knows whether the programme
+/// When the question cannot be asked, nobody knows whether the programme
 /// fits, so the session does not start, and it does not say that the
 /// programme is at fault.
 #[tokio::test]
-async fn a_session_that_cannot_read_the_claims_does_not_start() {
+async fn a_session_that_cannot_ask_whether_it_fits_does_not_start() {
     let db = OwnDatabase::new("fit_unknown").await;
     let fixture = common::write_fixture("session_fixture", FIXTURE);
-    let (_holder, url) = db.with_claims_locked().await;
+    let (_holder, url) = db.with_fit_locked().await;
     let stderr = refused_session(&fixture, &url, r#"{"op":"ping"}"#);
     let client = client_refusal(&fixture, &url);
     db.drop_it().await;
     for said in [&stderr, &client] {
-        assert!(said.contains("could not read the stored claims"), "{said}");
+        assert!(
+            said.contains("could not compare the programme with the stored claims"),
+            "{said}"
+        );
         assert!(said.contains("lock timeout"), "{said}");
         assert!(!said.contains("does not fit"), "{said}");
     }

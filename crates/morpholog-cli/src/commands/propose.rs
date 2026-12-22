@@ -406,6 +406,7 @@ pub(crate) fn classify_pg_error(err: morpholog_postgres::PgError) -> RowError {
         | PgError::NoTransitionAtOrBefore(_)
         | PgError::InstantNotSettled(_)
         | PgError::ActorPolicyDeclaration { .. }
+        | PgError::ProgramDoesNotFit { .. }
         | PgError::DeploymentIdentityMissing
         | PgError::ActorKindAmbiguous { .. }
         | PgError::RootLoginMissing(_)

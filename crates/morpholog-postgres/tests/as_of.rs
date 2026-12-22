@@ -313,19 +313,18 @@ async fn list_derived_at_ignores_unrelated_predicates_under_noise() {
     .unwrap()
     .expect("the programme derives it");
 
-    // An IndependentlyVerifiedRevenue claim, which the trial balance
-    // does not read.
+    // Another programme's claim, which the trial balance does not read.
+    let notes = morpholog_surface::parse_program(
+        "program notes\npredicate Note(text: Subject)\n\
+         transformation note(text):\n    admit Note(text)\n",
+    )
+    .unwrap();
     let new_tid = expect_committed(
         common::propose_pg_with_test_actor(
             &pool,
-            &common::pg_program(verified_revenue::program()),
-            &verified_revenue::admit_independent_verification(),
-            vec![
-                subj("noise_asset"),
-                subj("p_noise"),
-                dec(7),
-                subj("noise_ver"),
-            ],
+            &common::pg_program(notes.clone()),
+            &notes.transformations[0],
+            vec![subj("noise")],
         )
         .await
         .unwrap(),

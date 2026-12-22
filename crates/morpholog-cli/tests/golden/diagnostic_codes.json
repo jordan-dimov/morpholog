@@ -77,6 +77,8 @@
   "shared_writer",
   "stored_field_count",
   "stored_field_kind",
+  "stored_field_name",
+  "stored_fields_unknown",
   "stored_predicate_undeclared",
   "sum_seed_not_faithful",
   "superseded_without_pointer",
