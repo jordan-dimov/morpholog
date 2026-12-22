@@ -112,13 +112,21 @@ REVOKE ALL ON FUNCTION morpholog.program_misfits(text, jsonb) FROM PUBLIC;
 -- The same question inside a writer's first proposal. Where nothing
 -- differs, the programme is recorded with the proposal and not without it,
 -- and so are the fields of predicates this database has not seen. It
--- changes nothing that is known already.
+-- changes nothing that is known already. It believes the caller that
+-- `hash` declares `declares`: the check is for honest processes, and a
+-- login that sends SQL of its own can record a hash that does not fit.
+-- Two programmes that name one new predicate differently are only kept
+-- apart by serializable isolation, so it asks for that.
 CREATE FUNCTION morpholog.fit_program(hash text, declares jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = morpholog, pg_temp AS $$
 #variable_conflict use_variable
 DECLARE
     problems jsonb := program_misfits(hash, declares);
 BEGIN
+    IF current_setting('transaction_isolation') <> 'serializable' THEN
+        RAISE EXCEPTION 'fields are recorded in a serializable transaction only, and this one is %',
+            current_setting('transaction_isolation') USING ERRCODE = '25000';
+    END IF;
     IF problems = '[]' THEN
         INSERT INTO claim_fields (predicate_name, fields, declared_in)
         SELECT d.key, d.value, ARRAY[hash] FROM jsonb_each(declares) d
@@ -144,6 +152,10 @@ DECLARE
     refused  jsonb;
     changed  text[];
 BEGIN
+    IF current_setting('transaction_isolation') <> 'serializable' THEN
+        RAISE EXCEPTION 'fields are recorded in a serializable transaction only, and this one is %',
+            current_setting('transaction_isolation') USING ERRCODE = '25000';
+    END IF;
     refused := (SELECT jsonb_agg(f.v ORDER BY f.i)
                   FROM jsonb_array_elements(found) WITH ORDINALITY f(v, i)
                  WHERE f.v ->> 'problem' = 'stored_shape'

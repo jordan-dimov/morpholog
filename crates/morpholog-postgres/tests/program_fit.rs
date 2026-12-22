@@ -1,11 +1,10 @@
 //! A programme that would miss or misread the stored claims commits
-//! nothing, by any route, and the database holds to it whatever the
-//! process that asks does.
+//! nothing, by any route a Morpholog process takes.
 //!
 //! The attacker modelled is none for most of these: an honest deployment
-//! of the wrong file, by a process of this release or an older one. The
-//! privilege test models a login that holds the writer's role and wants
-//! its own programme accepted.
+//! of the wrong file, by a process of this release or an older one. Two
+//! model a login that holds the writer's role and sends SQL of its own:
+//! one says what that role cannot reach, the other what it can still do.
 //! `DATABASE_URL`-gated.
 
 #![expect(
@@ -737,11 +736,11 @@ async fn the_first_proposals_of_new_rules_do_not_get_in_each_others_way() {
     commit(&pool, &before, &place("after", "other")).await;
 }
 
-/// A login with the writer's role runs rules and cannot have other rules
-/// accepted: it can neither write the record, nor reach the function that
-/// names claims' fields, nor take the trigger away.
+/// A login with the writer's role can neither write the record of fields
+/// and programmes, nor reach the owner's function, nor take the trigger
+/// away. What it can still do is the next test.
 #[tokio::test]
-async fn a_writer_cannot_accept_its_own_rules() {
+async fn a_writer_cannot_write_the_record_or_take_the_trigger_away() {
     let d = Deployment::new(&format!("morpholog_ci_fit_{}", std::process::id())).await;
     provision_least_privilege(&d.pool, &d.roles).await.unwrap();
     let writer = d.acting_as(d.roles.writer()).await;
@@ -822,4 +821,135 @@ async fn a_writer_cannot_accept_its_own_rules() {
     d.finish().await;
     assert!(allowed.is_empty(), "not refused: {allowed:?}");
     assert!(by_reader.is_err(), "a reader records nothing");
+}
+
+/// The limit of the check, held here so that nobody takes it for more: the
+/// database believes the caller about what a programme declares. A writer
+/// that sends its own SQL records a programme that does not fit, known
+/// fields or not, and an honest process then runs those rules unrefused.
+#[tokio::test]
+async fn a_writer_that_sends_its_own_sql_can_record_rules_that_do_not_fit() {
+    let d = Deployment::new(&format!("morpholog_ci_fit_{}", std::process::id())).await;
+    provision_least_privilege(&d.pool, &d.roles).await.unwrap();
+    let writer = d.acting_as(d.roles.writer()).await;
+    commit(&writer, &clients(&[]), &act("block", vec![subj("acme")])).await;
+    let reshaped = with_a_reason();
+    let order = place("o1", "acme");
+    let honest = propose_against_pg(&writer, &reshaped, &order).await;
+
+    let mut tx = writer.begin().await.unwrap();
+    run_in(&mut tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").await;
+    let told: serde_json::Value = sqlx::query_scalar("SELECT morpholog.fit_program($1, '{}')")
+        .bind(reshaped.prepared().model_hash())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let after = propose_against_pg(&writer, &reshaped, &order).await;
+    writer.close().await;
+    d.finish().await;
+
+    assert_eq!(kinds(&honest.unwrap_err()), [MisfitKind::FieldCount]);
+    assert_eq!(
+        told,
+        serde_json::json!([]),
+        "nothing declared, nothing differs"
+    );
+    assert!(
+        matches!(after, Ok(PgProposalOutcome::Committed { .. })),
+        "a blocked client's order goes through: {after:?}"
+    );
+}
+
+async fn run_in(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, sql: &'static str) {
+    sqlx::raw_sql(sql).execute(&mut **tx).await.unwrap();
+}
+
+/// Two new programmes that name one unseen predicate differently, each
+/// checked before the other commits. One is recorded; the other aborts and
+/// is refused when it tries again.
+#[tokio::test]
+async fn two_new_programmes_cannot_both_name_an_unseen_predicate() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let (first, second) = (clients(&[]), with_a_reason());
+    let fit = "SELECT morpholog.fit_program($1, $2)";
+    let mut held = pool.begin().await.unwrap();
+    run_in(&mut held, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").await;
+    let told: serde_json::Value = sqlx::query_scalar(fit)
+        .bind(first.prepared().model_hash())
+        .bind(blocked_as(&["client"]))
+        .fetch_one(&mut *held)
+        .await
+        .unwrap();
+    assert_eq!(told, serde_json::json!([]));
+
+    let mut late = pool.begin().await.unwrap();
+    run_in(&mut late, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").await;
+    // Its snapshot is taken before the first commits.
+    run_in(&mut late, "SELECT count(*) FROM morpholog.claim_fields").await;
+    held.commit().await.unwrap();
+    let aborted = sqlx::query(fit)
+        .bind(second.prepared().model_hash())
+        .bind(blocked_as(&["client", "reason"]))
+        .execute(&mut *late)
+        .await
+        .unwrap_err();
+    assert_eq!(code(&aborted).as_deref(), Some("40001"), "{aborted}");
+    drop(late);
+
+    let again = propose_against_pg(&pool, &second, &place("o1", "acme")).await;
+    assert_eq!(kinds(&again.unwrap_err()), [MisfitKind::FieldCount]);
+    let hashes = [&first, &second].map(|p| p.prepared().model_hash().to_string());
+    let recorded: Vec<String> = sqlx::query_scalar(
+        "SELECT model_hash FROM morpholog.program_fit WHERE model_hash = ANY($1)",
+    )
+    .bind(&hashes[..])
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(recorded, hashes[..1]);
+}
+
+/// `Blocked` with these fields, as a programme declares it to the database.
+fn blocked_as(fields: &[&str]) -> serde_json::Value {
+    let fields: Vec<_> = fields
+        .iter()
+        .map(|name| serde_json::json!({"name": name, "kind": ["subject", null]}))
+        .collect();
+    serde_json::json!({ "Blocked": fields })
+}
+
+fn code(e: &sqlx::Error) -> Option<String> {
+    e.as_database_error()?.code().map(|c| c.to_string())
+}
+
+/// Below serializable the two above would both be recorded, so neither
+/// function that records fields runs there.
+#[tokio::test]
+async fn fields_are_recorded_in_a_serializable_transaction_only() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let hash = clients(&[]).prepared().model_hash().to_string();
+    for level in ["READ COMMITTED", "REPEATABLE READ"] {
+        for call in [
+            "SELECT morpholog.fit_program($1, $2)",
+            "SELECT morpholog.declare_fields($2, ARRAY[$1], 'mine')",
+        ] {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "SET TRANSACTION ISOLATION LEVEL {level}"
+            )))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let refused = sqlx::query(call)
+                .bind(&hash)
+                .bind(blocked_as(&["client"]))
+                .execute(&mut *tx)
+                .await
+                .unwrap_err();
+            assert_eq!(code(&refused).as_deref(), Some("25000"), "{level}: {call}");
+        }
+    }
 }

@@ -417,7 +417,7 @@ What this does not say:
 
 - It is not authorisation. A programme that fits may still be the wrong one: one without its gates fits as well as one with them. Hold a process to the rules you chose with `--expect-hash`.
 - It does not say that the record meets the new rules. `evaluate` and `rehearse` answer that.
-- It holds a login with the writer's role to the route, since that role can write neither table nor reach the operator's function. The database compares the declarations it is told, so a writer that sends raw SQL can state false ones for a predicate whose fields are not known yet, as it can write a false claim. After an upgrade that is every predicate, so if you do not trust a writer that far, run `provision baseline` before you start it. The owner of the schema can do anything.
+- It protects against a mistake, not against a hostile login. The database believes what a process says its programme declares, and Morpholog says it truly. A login with the writer's role that sends its own SQL can record a programme that does not fit, whether or not the fields are known, as it can write a false claim. It cannot write either table, change known fields or remove the trigger. So give the writer's role only to Morpholog processes. The owner of the schema can do anything.
 
 ### `morpholog inspect audit` - the projector's tail
 
