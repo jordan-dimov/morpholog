@@ -2127,7 +2127,7 @@ impl<'a> Ctx<'a> {
             in_domain: false,
             live: false,
             materialise: false,
-            in_truth_call: false,
+            in_truth_test: false,
             counter: 0,
             required: BTreeSet::new(),
             pending: Vec::new(),
@@ -2171,14 +2171,16 @@ struct Ctx<'a> {
     /// kept as the decimal that holds it, or the row names its failure.
     /// Cleared inside a comparison and for a sum inside arithmetic.
     materialise: bool,
-    /// Rendering the body of a fully bound call under a sum, which the
-    /// sum reads as a truth test: whether the body holds, never how many
-    /// ways. An `or` there is a truth test too, and a sum may close a
-    /// scope inside it, since its probes lift into a correlated scope of
-    /// their own. Cleared again inside a sum's body, where multiplicity
-    /// counts: a raw `or` there would count a witness once per holding
-    /// branch, which a truth test does not reproduce.
-    in_truth_call: bool,
+    /// Rendering where only whether the body holds is read, never how many
+    /// ways: a fully bound call under a sum, the test of an `if`, and in a
+    /// live view its domain, whose keys are each kept once, and whatever
+    /// sits under `not`, `exists` or `implies`. An `or` there is a truth
+    /// test too, and a sum may close a scope inside it, since its probes
+    /// lift into a correlated scope of their own. Cleared again inside a
+    /// sum's body, where multiplicity counts: a raw `or` there would count
+    /// a witness once per holding branch, which a truth test does not
+    /// reproduce.
+    in_truth_test: bool,
     counter: usize,
     /// Every (predicate, position) the SQL seeks on, collected where the
     /// seek is emitted: the index specification.
@@ -2294,9 +2296,9 @@ struct Rendered {
     /// and it cannot sit under a nested scope: the sum fragment's
     /// boundary, until a forcing example moves it.
     closes_scope: bool,
-    /// An `or` ended this scope: it exported no binding, so nothing may
-    /// follow it in the scope and a call through it may bind no
-    /// parameter.
+    /// An `or` ended this scope: it exported no binding. In a rule's check
+    /// nothing may follow it in the scope and a call through it may bind
+    /// no parameter; in a live view only a name in `hidden` stops either.
     disjoins: bool,
     /// The names that `or` binds in every branch. The kernel goes on with
     /// each branch's value; the SQL test keeps them inside, so nothing
@@ -3152,9 +3154,13 @@ fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, Com
                         detail: "a sum comparison must be the last conjunct of its scope",
                     });
                 }
-                if acc.disjoins {
+                if acc.disjoins && (!ctx.live || !acc.hidden.is_empty()) {
                     return Err(CompileReason::DisjunctionShape {
-                        detail: "a conjunct after an `or` in its scope",
+                        detail: if ctx.live {
+                            "a condition after an `or` that binds a name"
+                        } else {
+                            "a conjunct after an `or` in its scope"
+                        },
                     });
                 }
                 let mut r = render_prop(p, acc.env.clone(), ctx)?;
@@ -3184,7 +3190,7 @@ fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, Com
             Ok(acc)
         }
         Prop::Not(inner) => {
-            let r = nested_scope(outside_consequent(ctx, |ctx| {
+            let r = nested_scope(nested_test(ctx, |ctx| {
                 render_prop(inner, env.clone(), ctx)
             })?)?;
             let clause = if r.from.is_empty() {
@@ -3200,9 +3206,7 @@ fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, Com
             })
         }
         Prop::Exists { binding: _, body } => {
-            let r = nested_scope(outside_consequent(ctx, |ctx| {
-                render_prop(body, env.clone(), ctx)
-            })?)?;
+            let r = nested_scope(nested_test(ctx, |ctx| render_prop(body, env.clone(), ctx))?)?;
             Ok(Rendered {
                 where_: vec![r.exists_sql()],
                 probes: lifted_scopes(&r.probes),
@@ -3211,18 +3215,13 @@ fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, Com
             })
         }
         Prop::Implies { left, right } => {
-            // A nested implication's consequent is not the rule's: an
-            // `or` there stays outside the fragment until a workload
-            // asks for it.
-            let l = nested_scope(outside_consequent(ctx, |ctx| {
-                render_prop(left, env.clone(), ctx)
-            })?)?;
+            let l = nested_scope(nested_test(ctx, |ctx| render_prop(left, env.clone(), ctx))?)?;
             if !l.hidden.is_empty() {
                 return Err(CompileReason::DisjunctionShape {
                     detail: "an `or` before `implies` that binds a name",
                 });
             }
-            let r = nested_scope(outside_consequent(ctx, |ctx| {
+            let r = nested_scope(nested_test(ctx, |ctx| {
                 render_prop(right, l.env.clone(), ctx)
             })?)?;
             let not_r = if r.from.is_empty() {
@@ -3280,7 +3279,7 @@ fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, Com
             OrderedDomain::Duration => Err(CompileReason::ComparisonDomain { domain: *domain }),
         },
         Prop::Or(branches) => {
-            if !ctx.in_consequent && !ctx.in_truth_call {
+            if !ctx.in_consequent && !ctx.in_truth_test {
                 if let Some(test) = exclusive_literal_test(branches, &env, ctx)? {
                     return Ok(Rendered {
                         where_: vec![test],
@@ -3305,9 +3304,9 @@ fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, Com
                     Some(earlier) => &earlier & &bound,
                     None => bound,
                 });
-                // In a truth call a branch may compare a sum, whose
+                // In a truth test a branch may compare a sum, whose
                 // lateral its own test must carry.
-                let r = if ctx.in_truth_call {
+                let r = if ctx.in_truth_test {
                     r
                 } else {
                     nested_scope(r)?
@@ -3464,9 +3463,9 @@ fn render_defined(
         // The body's probes lift into the correlated scope below, and the
         // truth test carries the body's laterals, so a sum may close a
         // scope in it.
-        let truth_call = std::mem::replace(&mut ctx.in_truth_call, true);
+        let truth_call = std::mem::replace(&mut ctx.in_truth_test, true);
         let r = outside_consequent(ctx, |ctx| render_prop(body, frame, ctx));
-        ctx.in_truth_call = truth_call;
+        ctx.in_truth_test = truth_call;
         let r = r?;
         return Ok(Rendered {
             where_: vec![r.exists_sql()],
@@ -3559,12 +3558,10 @@ fn render_inlined(
         if frame.contains_key(param) {
             continue;
         }
-        if truth.disjoins {
+        if truth.disjoins && (!ctx.live || truth.hidden.contains(param)) {
             // The kernel would bind the parameter from whichever branch
             // matched; the SQL test keeps the branches' bindings inside.
-            return Err(CompileReason::DisjunctionShape {
-                detail: "a call whose `or` would bind a parameter",
-            });
+            return Err(CompileReason::DisjunctionShape { detail: OR_BINDS });
         }
         let Some(Bound::Col(generated)) = truth.env.get(param) else {
             return Err(CompileReason::UnvalidatedShape {
@@ -3609,7 +3606,9 @@ fn render_inlined(
         // would leave the inlined joins unconstrained.
         let earliest = &truth.probes[0];
         scope.from = earliest.from.clone();
+        let own = std::mem::take(&mut scope.laterals);
         scope.laterals = earliest.laterals.clone();
+        scope.laterals.extend(own);
         scope.where_ = earliest.where_.clone();
         vec![scope]
     } else {
@@ -3670,6 +3669,8 @@ fn exclusive_literal_test(
     }
     Ok(Some(format!("({})", tests.join(" OR "))))
 }
+
+const OR_BINDS: &str = "a call whose `or` would bind a parameter";
 
 const SUM_IN_A_BINDING_CALL: &str = "a called condition that works out a sum may only test names \
      already found, so write the claim that supplies them first \
@@ -3737,6 +3738,9 @@ fn render_binding_call(
                     let ev = EvalValue::from(value);
                     kinds[i].get_or_insert_with(|| ev.kind());
                     parts.push(format!("{}::jsonb", quote_literal(&tagged_json(&ev)?)));
+                }
+                None if r.hidden.contains(param) => {
+                    return Err(CompileReason::DisjunctionShape { detail: OR_BINDS });
                 }
                 None => {
                     return Err(CompileReason::UnvalidatedShape {
@@ -3817,6 +3821,17 @@ fn outside_consequent<T>(ctx: &mut Ctx<'_>, f: impl FnOnce(&mut Ctx<'_>) -> T) -
     let outside = std::mem::replace(&mut ctx.in_consequent, false);
     let out = f(ctx);
     ctx.in_consequent = outside;
+    out
+}
+
+/// Render a scope nested under `not`, `exists` or `implies`, which reads
+/// only whether it holds. A live view's `or` compiles there; a rule's
+/// waits until a workload asks for it.
+fn nested_test<T>(ctx: &mut Ctx<'_>, f: impl FnOnce(&mut Ctx<'_>) -> T) -> T {
+    let outside = ctx.in_truth_test;
+    ctx.in_truth_test |= ctx.live;
+    let out = outside_consequent(ctx, f);
+    ctx.in_truth_test = outside;
     out
 }
 
@@ -4280,10 +4295,10 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 }
             };
             let outside = std::mem::replace(&mut ctx.in_sum, true);
-            let truth_call = std::mem::replace(&mut ctx.in_truth_call, false);
+            let truth_call = std::mem::replace(&mut ctx.in_truth_test, false);
             let r = outside_consequent(ctx, |ctx| render_prop(body, env.clone(), ctx));
             ctx.in_sum = outside;
-            ctx.in_truth_call = truth_call;
+            ctx.in_truth_test = truth_call;
             let r = r?;
             if r.from.is_empty() {
                 return Err(CompileReason::SumShape {

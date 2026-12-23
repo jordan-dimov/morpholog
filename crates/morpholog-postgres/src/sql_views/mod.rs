@@ -214,8 +214,8 @@ impl std::fmt::Display for ViewRefusal {
             ),
             ViewRefusal::Live { derived, reason } => write!(
                 f,
-                "derived `{derived}` cannot be read live: {reason}; read it from the cache \
-                 (`--derived-source {derived}=cache`) or respell it"
+                "derived `{derived}` cannot be read live: {reason}; respell it, or \
+                 read it with `morpholog inspect derived`"
             ),
             ViewRefusal::NotDerived { name } => write!(
                 f,

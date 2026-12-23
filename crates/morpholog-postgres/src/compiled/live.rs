@@ -62,13 +62,15 @@ pub(crate) fn compile_derived(
     ctx.binding_calls = true;
     ctx.live = true;
     ctx.in_domain = true;
+    ctx.in_truth_test = true;
     let domain = render_prop(&derived.domain, Env::new(), &mut ctx);
     ctx.in_domain = false;
+    ctx.in_truth_test = false;
     let domain = nested_scope(domain?)?;
     let undecided = undecided(&domain)?;
-    if domain.disjoins {
+    if derived.keys.iter().any(|key| domain.hidden.contains(key)) {
         return Err(CompileReason::DisjunctionShape {
-            detail: "a derived domain ending in `or`",
+            detail: "a derived domain whose `or` would bind a key",
         });
     }
     if domain.from.is_empty() {
@@ -164,6 +166,10 @@ pub(crate) fn compile_derived(
     if let Some(raises) = &undecided {
         // A row the domain cannot decide stands for its key, so that a
         // certain row of the same key does not hide it.
+        // It reads the sums the domain's tests compare.
+        for lateral in domain.probes.iter().flat_map(|d| &d.laterals) {
+            let _ = write!(joins, ", {lateral}");
+        }
         let _ = write!(joins, ", {}", once(raises, "d"));
         kept.push("d.e".to_string());
         order.push_str(", d.e DESC");
@@ -310,9 +316,9 @@ pub(super) fn choice_test(
     laterals: &mut Vec<String>,
 ) -> Result<(String, Vec<super::Probe>), CompileReason> {
     let queued = ctx.pending.len();
-    let truth_call = std::mem::replace(&mut ctx.in_truth_call, true);
+    let truth_call = std::mem::replace(&mut ctx.in_truth_test, true);
     let test = render_prop(when, env.clone(), ctx);
-    ctx.in_truth_call = truth_call;
+    ctx.in_truth_test = truth_call;
     let test = test?;
     if ctx.pending.len() != queued {
         return Err(CompileReason::UnvalidatedShape {

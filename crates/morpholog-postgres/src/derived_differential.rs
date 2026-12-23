@@ -79,6 +79,56 @@ transformation post(account, side, amount):
     admit Entry(account, side, amount)
 ";
 
+/// An `or` that only tests names already found, in each place a live view
+/// reads as a test: written in the `over` line, inside a call after the
+/// claims, with sums in a branch, with a name of one branch's own, before
+/// another condition, under `not` and `exists`, and under both inside a
+/// sum. A key can hold through two branches, and every comparison can
+/// raise.
+const TESTS: &str = "program or_tests
+predicate Entry(order: Subject, size: Decimal)
+predicate Fill(order: Subject, fill: Subject, qty: Decimal)
+predicate Exit(order: Subject, exit: Subject, qty: Decimal)
+predicate Cancel(order: Subject)
+predicate Review(order: Subject, by: Subject)
+predicate Senior(by: Subject)
+predicate Open(order: Subject, size: Decimal)
+predicate Written(order: Subject)
+predicate Reviewed(order: Subject)
+predicate Clear(order: Subject)
+predicate Counted(order: Subject, fills: Decimal)
+define exit_beyond(o, size):
+    (Cancel(o) and size > 5) or (Exit(o, _, q) and q >= size) or size < sum(q | Fill(o, _, q))
+define open_order(o):
+    Entry(o, _) and ((not Fill(order: o, ..) and not Cancel(o)) or sum(q | Exit(o, _, q)) < sum(q | Fill(o, _, q)))
+define seen(o):
+    Cancel(o) or (Review(o, r) and Senior(r))
+derived Open(order):
+    over open_order(order)
+    value size = sum(q | Entry(order, q))
+derived Written(order):
+    over Entry(order, size) and (Cancel(order) or size > 5 or Fill(order, _, size)) and not Review(order, _)
+derived Reviewed(order):
+    over Entry(order, size) and seen(order) and exit_beyond(order, size)
+derived Clear(order):
+    over Entry(order, size) and not (Cancel(order) or size > 5) and (exists f: (Fill(order, f, q) and (q = size or q < 3)))
+derived Counted(order):
+    over Entry(order, _)
+    value fills = sum(1 | Fill(order, f, q) and not (q > 5 or Exit(order, f, _)))
+transformation enter(order, size):
+    admit Entry(order, size)
+transformation fill(order, fill, qty):
+    admit Fill(order, fill, qty)
+transformation exit(order, exit, qty):
+    admit Exit(order, exit, qty)
+transformation cancel(order):
+    admit Cancel(order)
+transformation review(order, by):
+    admit Review(order, by)
+transformation promote(by):
+    admit Senior(by)
+";
+
 /// Many claims behind each key (#1011): a key of two fields, one named
 /// after a field the other claims share, four figures over the key, one
 /// of them often over nothing, and a domain that compares, so a key can
@@ -561,6 +611,7 @@ fn programs() -> Vec<Program> {
         CALCULATIONS,
         NAMED,
         DATED,
+        TESTS,
     ]
     .iter()
     .map(|s| morpholog_surface::parse_program(s).expect("fragment parses"))
@@ -866,6 +917,7 @@ async fn live_views_compute_the_kernels_rows_over_generated_states() {
         "calculations",
         "named_conditions",
         "dated_weights",
+        "or_tests",
     ] {
         assert!(
             live.iter().any(|n| n == fragment),
@@ -1641,6 +1693,138 @@ async fn a_domain_over_an_or_condition_keeps_each_key_once() {
         .unwrap();
     assert_eq!(holders.len(), 3, "{holders:?}");
     assert_eq!(agree(&pool, &validated, &state, "roles built").await, 2);
+}
+
+/// An `or` that finds a key, or a name something later reads, is no test,
+/// and one in a sum counts a line once for each branch it meets: each is
+/// refused by name.
+#[test]
+fn an_or_that_does_more_than_test_is_refused() {
+    let refusal = |over: &str, value: &str| {
+        let source = format!(
+            "program or_binds
+predicate Entry(order: Subject)
+predicate Fill(order: Subject, by: Subject)
+predicate Exit(order: Subject, by: Subject)
+predicate Senior(by: Subject)
+predicate View(order: Subject, n: Decimal)
+define touched(o, by):
+    Fill(o, by) or Exit(o, by)
+derived View(order):
+    over {over}
+    value n = {value}
+transformation enter(order):
+    admit Entry(order)
+"
+        );
+        let program = morpholog_surface::parse_program(&source).expect("parses");
+        let validated = program.validated().expect("validates");
+        let refused = render_views(
+            &validated,
+            SCHEMA,
+            "sha256:0",
+            DerivedSource::Live,
+            &Default::default(),
+            false,
+        );
+        refused.err().map(|r| r[0].to_string())
+    };
+    for (over, value, reason) in [
+        (
+            "Fill(order, _) or Exit(order, _)",
+            "0",
+            "a derived domain whose `or` would bind a key",
+        ),
+        (
+            "Entry(order) and (Fill(order, by) or Exit(order, by)) and Senior(by)",
+            "0",
+            "a condition after an `or` that binds a name",
+        ),
+        (
+            "Entry(order)",
+            "sum(1 | Fill(order, by) and (Exit(order, by) or Senior(by)))",
+            "`or` is outside the compiled fragment",
+        ),
+        (
+            "Entry(order)",
+            "if(exists by: (touched(order, by) and Senior(by)), 1, 0)",
+            "a call whose `or` would bind a parameter",
+        ),
+    ] {
+        let message = refusal(over, value).unwrap_or_else(|| panic!("{over}: renders"));
+        assert!(message.contains(reason), "{over} {value}: {message}");
+    }
+    let named = "Entry(order) and touched(order, by) and Senior(by)";
+    assert_eq!(refusal(named, "0"), None);
+}
+
+/// Every combination of what an order can hold, decided as the kernel
+/// decides it: no branch holding, each alone, and several at once. Then a
+/// stored value of another kind, in turn, wherever a branch compares one:
+/// the kernel evaluates every branch, so it raises whichever branch holds,
+/// and only that order is marked.
+#[tokio::test]
+async fn an_or_that_only_tests_keeps_the_kernels_rows_and_errors() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(TESTS).unwrap();
+    let validated = program.validated().unwrap();
+    let mut claims = vec![claim_instance("Senior", &[subj("s")])];
+    for case in 0..64u32 {
+        let order = subj(&format!("o{case:02}"));
+        let holds = |bit: u32| case & (1 << bit) != 0;
+        claims.push(claim_instance(
+            "Entry",
+            &[order.clone(), dec(if holds(0) { 9 } else { 2 })],
+        ));
+        if holds(1) {
+            claims.push(claim_instance("Cancel", std::slice::from_ref(&order)));
+        }
+        if holds(2) {
+            claims.push(claim_instance("Fill", &[order.clone(), subj("f"), dec(2)]));
+        }
+        if holds(3) {
+            claims.push(claim_instance("Fill", &[order.clone(), subj("g"), dec(9)]));
+        }
+        if holds(4) {
+            claims.push(claim_instance("Exit", &[order.clone(), subj("f"), dec(9)]));
+        }
+        if holds(5) {
+            let by = if case % 3 == 0 { "s" } else { "junior" };
+            claims.push(claim_instance("Review", &[order, subj(by)]));
+        }
+    }
+    let state = State::from_claims(claims.clone());
+    assert_eq!(agree(&pool, &validated, &state, "every case").await, 5);
+    for predicate in ["Open", "Written", "Reviewed", "Clear"] {
+        let rows = live_rows(&pool, &validated, predicate).await.len();
+        assert!((1..64).contains(&rows), "{predicate} keeps {rows} of 64");
+    }
+
+    for (predicate, bad) in [
+        ("Entry", vec![subj("bad"), subj("lots")]),
+        ("Fill", vec![subj("bad"), subj("f"), subj("lots")]),
+        ("Exit", vec![subj("bad"), subj("f"), subj("lots")]),
+    ] {
+        let mut dirty = claims.clone();
+        dirty.push(claim_instance("Cancel", &[subj("bad")]));
+        dirty.push(claim_instance("Review", &[subj("bad"), subj("s")]));
+        if predicate != "Entry" {
+            dirty.push(claim_instance("Entry", &[subj("bad"), dec(2)]));
+        }
+        dirty.push(claim_instance(predicate, &bad));
+        let label = format!("{predicate} holds no number");
+        agree(&pool, &validated, &State::from_claims(dirty), &label).await;
+        let mut marked = 0;
+        for figure in ["Open", "Written", "Reviewed", "Clear", "Counted"] {
+            for (cells, error) in live_rows(&pool, &validated, figure).await {
+                if error.is_some() {
+                    assert_eq!(cells[0], "bad", "{label}: {figure}");
+                    marked += 1;
+                }
+            }
+        }
+        assert!(marked > 0, "{label}: no row is marked");
+    }
 }
 
 /// The extremum of each part's serials, as the kernel computes it: a tie

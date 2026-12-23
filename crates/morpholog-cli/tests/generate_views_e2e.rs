@@ -464,8 +464,8 @@ fn derived_live_refuses_a_definition_outside_the_fragment_by_name() {
         let stderr = String::from_utf8(result.stderr).unwrap();
         assert!(
             stderr.contains(&format!(
-                "derived `View` cannot be read live: {reason}; read it from the cache \
-                 (`--derived-source View=cache`) or respell it"
+                "derived `View` cannot be read live: {reason}; respell it, or \
+                 read it with `morpholog inspect derived`"
             )),
             "{declared} {value}\n{stderr}"
         );
@@ -605,7 +605,7 @@ fn derived_source_live_never_falls_back_to_the_cache() {
     assert!(!ok);
     assert!(
         stderr.contains("derived `PartReorder` cannot be read live")
-            && stderr.contains("`--derived-source PartReorder=cache`"),
+            && stderr.contains("`morpholog inspect derived`"),
         "{stderr}"
     );
     assert!(stdout.is_empty() && sources.is_empty());
