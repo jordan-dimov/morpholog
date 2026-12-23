@@ -3770,39 +3770,39 @@ fn render_binding_call(
         seeks = seeks.join(", "),
         union = selects.join(" UNION ALL ")
     );
-    let mut env = env;
-    let mut seen: BTreeSet<&Var> = BTreeSet::new();
+    let mut bound = env.clone();
+    let mut where_ = Vec::new();
     for (i, arg) in args.iter().enumerate() {
         let Term::Var(x) = arg else {
             continue;
         };
+        // The branches already agree with what the caller bound.
         if env.contains_key(x) {
             continue;
-        }
-        if !seen.insert(x) {
-            return Err(CompileReason::UnvalidatedShape {
-                detail: format!("{name} called with {x} twice unbound"),
-            });
         }
         let kind = kinds[i]
             .clone()
             .ok_or_else(|| CompileReason::UnvalidatedShape {
                 detail: format!("{name} binds {x} to no known kind"),
             })?;
-        env.insert(
-            x.clone(),
-            Bound::Col(ColRef {
-                alias: alias.clone(),
-                predicate: pseudo.clone(),
-                position: i,
-                kind,
-            }),
-        );
+        let col = ColRef {
+            alias: alias.clone(),
+            predicate: pseudo.clone(),
+            position: i,
+            kind,
+        };
+        // A name given twice is one value.
+        if let Some(Bound::Col(earlier)) = bound.get(x) {
+            where_.push(col_eq(earlier, &col));
+        } else {
+            bound.insert(x.clone(), Bound::Col(col));
+        }
     }
     Ok(Rendered {
         from: vec![(alias, pseudo, item)],
+        where_,
         probes: lifted_scopes(&raising),
-        env,
+        env: bound,
         ..Rendered::default()
     })
 }
