@@ -1236,6 +1236,76 @@ transformation bar(who):
     );
 }
 
+/// Replacing a claim touches two cases, the one that goes and the one that
+/// comes, and they share a person with a long history. With the shared
+/// person written as an array, PostgreSQL could not carry the value into
+/// the lookup, took the person's index for as good as the form's and read
+/// the whole history (#1066). The check handles the two cases' rows,
+/// whichever index serves it.
+#[tokio::test]
+async fn a_check_of_a_replaced_claim_does_not_read_a_shared_keys_history() {
+    const FORMS: &str = "program forms
+predicate Slot(slot: Subject)
+predicate Submitted(form: Subject, week: Subject, slot: Subject, person: Subject)
+    unique by (form)
+predicate Current(week: Subject, slot: Subject, person: Subject, form: Subject)
+    unique by (week, slot, person)
+invariant current_form_was_submitted:
+    Current(week, slot, person, form) implies Submitted(form, week, slot, person)
+invariant form_is_for_a_slot:
+    Submitted(slot: slot, ..) implies Slot(slot)
+transformation submit(week, slot, form):
+    admit Submitted(form, week, slot, actor)
+    admit Current(week, slot, actor, form)
+";
+    const HELD: i64 = 5000;
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let program = morpholog_surface::parse_program(FORMS).expect("parses");
+    let pg = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+    provision_indexes(&pool, &[&pg], false).await.unwrap();
+    // Twenty forms a week: five slots, four people, no key used twice.
+    sqlx::query(
+        "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+         SELECT c.p, (SELECT jsonb_agg(jsonb_build_object('type', 'subject', 'value', v) ORDER BY n)
+                      FROM unnest(vs) WITH ORDINALITY AS a(v, n)),
+                gen_random_uuid()
+         FROM generate_series(1, $1) i,
+              LATERAL (SELECT 'f' || i, 'w' || i / 20, 's' || i / 4 % 5, 'p' || i % 4) k(f, w, s, p),
+              LATERAL (VALUES ('Submitted', ARRAY[f, w, s, k.p]),
+                              ('Current', ARRAY[w, s, k.p, f])) c(p, vs)",
+    )
+    .bind(HELD)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("ANALYZE morpholog.claims")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let set = compiled_set(&program);
+    let inv = set
+        .invariants
+        .iter()
+        .find(|i| i.name.as_str() == "current_form_was_submitted")
+        .unwrap();
+    let current = |form: &str| {
+        claim_instance(
+            "Current",
+            &[subj("w50"), subj("s0"), subj("p1"), subj(form)],
+        )
+    };
+    let CaseFilter::Bounded(cases) = inv.case_filter(&[current("new")], &[current("f1001")]) else {
+        panic!("a replaced claim bounds the rule to its two cases");
+    };
+    let handled = rows_handled(&pool, &inv.violation_sql(Some(&cases.filter()))).await;
+    assert!(
+        handled < 50.0,
+        "{handled} rows handled for two cases, with {HELD} forms on record"
+    );
+}
+
 /// A view over a condition's name read every desk's orders to show one
 /// desk's, to ask whether any could not be decided (#1013). Named or
 /// written out, the condition is the same work.

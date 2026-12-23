@@ -998,12 +998,7 @@ fn read_case(row: &sqlx::postgres::PgRow) -> Result<i32, PgError> {
 
 impl Case {
     fn conjunction(&self) -> String {
-        self.over(&self.seeks)
-    }
-
-    /// The case over `seeks`, another rendering of its columns.
-    fn over(&self, seeks: &[String]) -> String {
-        seeks
+        self.seeks
             .iter()
             .zip(&self.keys)
             .map(|(seek, key)| format!("({seek}) = {key}"))
@@ -1018,8 +1013,8 @@ impl BoundedCases {
     /// Cases binding the same columns are one group, held as arrays: an
     /// `OR` of one arm per case made the planner's memory grow with the
     /// square of the cases, gigabytes for an act touching a few hundred
-    /// claims. Each column's `= ANY` is a condition its index can serve;
-    /// over several columns, the row's tuple must also be one of the
+    /// claims. Each column's condition is one its index can serve; where
+    /// several columns vary, the row's tuple must also be one of the
     /// group's, so the filter admits exactly the touched cases. There are
     /// as many groups as shapes of case, a handful, so finding a case's
     /// group is no search over the cases.
@@ -1060,37 +1055,39 @@ impl BoundedCases {
     }
 }
 
-/// Several cases over the same columns: each column one of the keys the
-/// cases give it, and, over more than one column, the tuple one of the
-/// cases'.
+/// The cases over one set of columns. A column whose cases share one key
+/// is held equal to it: PostgreSQL carries an equality across a join, and
+/// so knows a common key from a rare one when it picks an index; it does
+/// not carry an array. A column that varies is one of its keys, and where
+/// several vary, their tuple is one of the cases'.
 fn group_filter(seeks: &[String], members: &[&Case]) -> String {
-    if let [only] = members {
-        return only.over(seeks);
-    }
-    let mut parts: Vec<String> = seeks
-        .iter()
-        .enumerate()
-        .map(|(i, seek)| {
-            let mut seen: HashSet<&str> = HashSet::new();
-            let keys: Vec<&str> = members
-                .iter()
-                .map(|case| case.keys[i].as_str())
-                .filter(|key| seen.insert(key))
-                .collect();
-            format!("({seek}) = ANY (ARRAY[{}])", keys.join(", "))
-        })
-        .collect();
-    if seeks.len() > 1 {
-        let tuples: Vec<String> = members
+    let mut parts: Vec<String> = Vec::new();
+    let mut varying: Vec<usize> = Vec::new();
+    for (i, seek) in seeks.iter().enumerate() {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let keys: Vec<&str> = members
             .iter()
-            .map(|case| format!("ROW({})", case.keys.join(", ")))
+            .map(|case| case.keys[i].as_str())
+            .filter(|key| seen.insert(key))
             .collect();
-        let row = seeks
-            .iter()
-            .map(|seek| format!("({seek})"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        parts.push(format!("ROW({row}) = ANY (ARRAY[{}])", tuples.join(", ")));
+        if let [shared] = keys.as_slice() {
+            parts.push(format!("({seek}) = {shared}"));
+        } else {
+            parts.push(format!("({seek}) = ANY (ARRAY[{}])", keys.join(", ")));
+            varying.push(i);
+        }
+    }
+    if varying.len() > 1 {
+        let row = |cells: &[String]| {
+            let cells: Vec<String> = varying.iter().map(|&i| format!("({})", cells[i])).collect();
+            format!("ROW({})", cells.join(", "))
+        };
+        let tuples: Vec<String> = members.iter().map(|case| row(&case.keys)).collect();
+        parts.push(format!(
+            "{} = ANY (ARRAY[{}])",
+            row(seeks),
+            tuples.join(", ")
+        ));
     }
     parts.join(" AND ")
 }
