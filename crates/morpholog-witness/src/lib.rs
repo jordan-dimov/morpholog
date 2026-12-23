@@ -10,13 +10,13 @@
 
 use std::ops::Deref as _;
 
-use bcder::decode::Constructed;
+use bcder::decode::{Constructed, DecodeError, Source};
 use bcder::encode::Values;
-use bcder::{BitString, Integer, Mode, OctetString, Oid};
+use bcder::{BitString, Integer, Mode, OctetString, Oid, Tag};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use cryptographic_message_syntax::asn1::rfc3161::{
-    MessageImprint, OID_CONTENT_TYPE_TST_INFO, PkiStatus, TimeStampReq, TimeStampResp, TstInfo,
+    MessageImprint, OID_CONTENT_TYPE_TST_INFO, PkiStatus, TimeStampReq, TimeStampResp,
 };
 use cryptographic_message_syntax::asn1::rfc5652::{
     OID_ID_SIGNED_DATA, SignedData as Asn1SignedData, SignerInfo as Asn1SignerInfo,
@@ -25,6 +25,7 @@ use cryptographic_message_syntax::{CmsError, SignedData, SignerInfo};
 use jiff::Timestamp;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
+use x509_certificate::asn1time::GeneralizedTime;
 use x509_certificate::rfc5280::{AlgorithmIdentifier, Extension};
 use x509_certificate::{
     CapturedX509Certificate, KeyAlgorithm, SignatureAlgorithm, X509CertificateError,
@@ -250,6 +251,40 @@ struct Examined {
 fn invalid(detail: impl Into<String>) -> WitnessStatus {
     WitnessStatus::Invalid {
         detail: detail.into(),
+    }
+}
+
+/// What a token says that a verdict reads. The CMS crate's own reader
+/// refuses an accuracy in milliseconds, which RFC 3161 allows and FreeTSA
+/// sends, so the fields no verdict reads are passed over here.
+struct TstInfo {
+    message_imprint: MessageImprint,
+    gen_time: GeneralizedTime,
+    nonce: Option<Integer>,
+}
+
+impl TstInfo {
+    fn take_from<S: Source>(cons: &mut Constructed<S>) -> Result<Self, DecodeError<S::Error>> {
+        cons.take_sequence(|cons| {
+            let _version = Integer::take_from(cons)?;
+            let _policy = Oid::take_from(cons)?;
+            let message_imprint = MessageImprint::take_from(cons)?;
+            let _serial_number = Integer::take_from(cons)?;
+            let gen_time = GeneralizedTime::take_from_allow_fractional_z(cons)?;
+            cons.take_opt_sequence(|accuracy| {
+                while accuracy.skip_one()?.is_some() {}
+                Ok(())
+            })?;
+            let _ordering = cons.take_opt_bool()?;
+            let nonce = cons.take_opt_primitive_if(Tag::INTEGER, Integer::from_primitive)?;
+            // The authority's name and the extensions.
+            cons.skip_all()?;
+            Ok(Self {
+                message_imprint,
+                gen_time,
+                nonce,
+            })
+        })
     }
 }
 

@@ -175,6 +175,30 @@ fn a_freetsa_token_is_judged() {
     );
 }
 
+/// FreeTSA states its accuracy in milliseconds alone, since December 2026:
+/// its answer is accepted before it is stored, and judged afterwards.
+#[test]
+fn a_token_accurate_to_milliseconds_is_judged() {
+    let attested_at = "2026-12-23T00:04:22.466Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap();
+    let request =
+        morpholog_witness::testing::request_from_der(&fixture("millis_freetsa.tsq")).unwrap();
+    let (reply, payload) = (
+        fixture("millis_freetsa.tsr"),
+        fixture("genesis_payload.bin"),
+    );
+    assert_eq!(
+        check_response(&request, &reply, &payload).map(|c| c.attested_at),
+        Ok(attested_at)
+    );
+    let root = Anchors::from_pem(&fixture("freetsa_ca.pem")).unwrap();
+    assert_eq!(
+        verify_rfc3161(&reply, &payload, Some(&root)),
+        WitnessStatus::Verified { attested_at }
+    );
+}
+
 #[test]
 fn a_request_carries_a_sha256_imprint_and_a_fresh_nonce() {
     let a = build_request(b"head");
