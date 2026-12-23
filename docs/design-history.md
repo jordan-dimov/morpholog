@@ -1939,3 +1939,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** FreeTSA began to state its times as accurate to 500 milliseconds, and `audit witness` refused every answer as malformed (#1061). The CMS crate reads two implicitly tagged fields as explicit ones.
 
 **Landed:** Morpholog reads the token's content itself, with the tags RFC 3161 gives. The accuracy also means that comparing the stated time with a deadline could call a close in time when its token does not show it. So a witness verdict carries `no_later_than`, the stated time plus the stated accuracy, and the guide's recipe compares the deadline with that. A token that states no accuracy has no such field, since nothing in it says what the bound is. A critical extension this verifier does not know makes a genuine token `unsupported`.
+
+### A key the cases share is held equal
+
+**Forced by:** replacing one claim on a record of 100,000 forms took 93 ms, against 4 ms at 1,000 (#1066). The act touches two cases, the claim that goes and the one that comes, and the check wrote every column as an array of keys, the shared person included. PostgreSQL carries an equality across a join and not an array, so it could not see that this person was a common one, and read their whole history through the person's index.
+
+**Landed:** a column whose cases share one key is held equal to it, and only the columns that vary are arrays, read together as tuples. Cases of different shapes are still joined with `or`, where nothing is shared, and can still be served by a poor index.
