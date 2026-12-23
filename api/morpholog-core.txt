@@ -97,7 +97,7 @@ pub fn morpholog_core::digest::set_preimage(&[morpholog_core::EvalValue]) -> cor
 pub fn morpholog_core::digest::value_key_v1(&morpholog_core::EvalValue) -> core::result::Result<serde_json::value::Value, alloc::string::String>
 pub mod morpholog_core::execution
 pub fn morpholog_core::execution::admission_range<'a>(&'a morpholog_core::Admission<'_>, core::ops::range::Range<usize>) -> morpholog_core::Admission<'a>
-pub fn morpholog_core::execution::finish_staged_delta_with_effective(morpholog_core::StagedDelta, &morpholog_core::State, &morpholog_core::Admission<'_>, &morpholog_core::EffectiveDelta) -> core::result::Result<morpholog_core::Outcome, morpholog_core::EvalError>
+pub fn morpholog_core::execution::refusal_under_effective_delta(&[morpholog_core::ClaimInstance], &[morpholog_core::ClaimInstance], &morpholog_core::State, &morpholog_core::Admission<'_>, &morpholog_core::EffectiveDelta) -> core::result::Result<core::option::Option<morpholog_core::RejectionReason>, morpholog_core::EvalError>
 pub mod morpholog_core::fold
 pub enum morpholog_core::fold::Node<'a>
 pub morpholog_core::fold::Node::Binder(&'a morpholog_core::Var)

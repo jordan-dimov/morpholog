@@ -20,11 +20,12 @@ use uuid::Uuid;
 
 use crate::PgPool;
 use crate::attestation::Proposal;
-use crate::compiled::{DeltaStep, disable_jit};
+use crate::compiled::DeltaStep;
 use crate::error::{PgError, classify, classify_checked_query, classify_commit};
-use crate::program::{PgProgram, Route};
+use crate::program::PgProgram;
 use crate::propose::{
-    Drawn, LoadScope, Refusal, decide_act, load_state, record_act, record_refusal, resolve,
+    Drawn, LoadScope, Reads, Refusal, decide_act, load_state, record_refusal, resolve,
+    write_acceptance_record,
 };
 use crate::txn::{TxIsolation, begin_authorised_proposal_tx, begin_isolated_tx};
 
@@ -111,7 +112,7 @@ pub async fn propose_all_against_pg(
 ) -> Result<PgAtomicOutcome, PgError> {
     let mut acts = resolve_acts(program, proposals)?;
     let prepared = program.prepared();
-    let route = program.route();
+    let plan = program.execution();
 
     let (mut tx, login_role, decided_at) =
         begin_authorised_proposal_tx(pool, prepared, &acts[0].1.actor).await?;
@@ -119,11 +120,8 @@ pub async fn propose_all_against_pg(
     for (_, transition) in &mut acts {
         transition.decided_at = Some(decided_at);
     }
-    if matches!(route, Route::Compiled(_) | Route::Mixed(_)) {
-        disable_jit(&mut tx).await?;
-    }
 
-    let mut state = load_state(&mut tx, &batch_scope(program, &acts, route)).await?;
+    let mut state = load_state(&mut tx, &batch_scope(program, &acts, plan.reads())).await?;
 
     // The batch runs on one login in one snapshot, so only its own acts
     // can change the policy. When none can, an actor authorised once stays
@@ -145,32 +143,41 @@ pub async fn propose_all_against_pg(
             authorised.insert(&transition.actor);
         }
         // Each act draws on its own, so its row records its own draws.
-        let Drawn { decided, draws } =
-            decide_act(&mut tx, route, prepared, transition, &state, &mut steps).await?;
-        let recorded = record_act(
+        let Drawn { decided, draws } = decide_act(
+            &mut tx,
+            plan,
+            prepared,
+            transition,
+            &state,
+            crate::runtime_subjects(),
+            &mut steps,
+        )
+        .await?;
+        let written = match decided {
+            Ok(written) => written,
+            Err(reason) => return refuse(pool, tx, transformation, transition, reason, row).await,
+        };
+        write_acceptance_record(
             &mut tx,
             transformation,
             transition,
             prepared,
-            decided,
+            &written,
             &draws,
             &login_role,
         )
         .await?;
-        let mut admitted = match recorded {
-            Ok(admitted) => admitted,
-            Err(reason) => return refuse(pool, tx, transformation, transition, reason, row).await,
-        };
-        admitted.advance(&mut state);
+        state.apply(&written.asserted, &written.retracted);
+        let new_claims = written.new_claims();
         receipts.push(AtomicAct {
             actor: transition.actor.clone(),
-            asserted_claims: admitted.asserted,
-            new_claims: admitted.new_claims,
+            asserted_claims: written.asserted,
+            new_claims,
             drawn_subjects: draws.subjects(),
-            emitted_intents: admitted.emitted,
-            retracted_claims: admitted.retracted,
+            emitted_intents: written.emitted,
+            retracted_claims: written.retracted,
             row,
-            transition_id: admitted.transition_id,
+            transition_id: written.transition_id,
         });
     }
     tx.commit().await.map_err(classify_commit)?;
@@ -204,12 +211,12 @@ fn resolve_acts<'a>(
 fn batch_scope(
     program: &PgProgram,
     acts: &[(&Transformation, Transition)],
-    route: Route<'_>,
+    reads: Reads<'_>,
 ) -> LoadScope {
     let mut scope = LoadScope::default();
     let mut admitted_before = std::collections::BTreeSet::new();
     for (t, transition) in acts {
-        let mut own = program.load_scope(t, transition, route);
+        let mut own = program.load_scope(t, transition, reads);
         own.after_admissions_of(&admitted_before);
         scope.union(own);
         for stmt in &t.body {
@@ -241,7 +248,11 @@ pub async fn explain_acts_against_pg(
         .await
         .map_err(classify_checked_query)?;
     crate::fit::require_program_fits(&mut *tx, program.prepared()).await?;
-    let state = load_state(&mut tx, &batch_scope(program, &acts, Route::Interpreted)).await?;
+    let state = load_state(
+        &mut tx,
+        &batch_scope(program, &acts, Reads::BodyAndInvariants),
+    )
+    .await?;
     tx.rollback().await.map_err(classify)?;
     for (_, transition) in &mut acts {
         transition.decided_at = Some(decided_at.into());

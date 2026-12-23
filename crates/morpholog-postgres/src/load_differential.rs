@@ -84,7 +84,7 @@ async fn the_loader_fetches_exactly_the_rows_the_plan_admits() {
                 full.dedup();
                 reset_db(&pool).await;
                 seed(&pool, &full).await;
-                for reads in [Reads::Body, Reads::BodyAndInvariants] {
+                for reads in [Reads::BODY, Reads::BodyAndInvariants] {
                     let scope = compute_load_scope(
                         t,
                         Some(&transition),
@@ -158,7 +158,7 @@ transformation probe(k, n):
             }),
             &program.invariants,
             &program.definitions,
-            Reads::Body,
+            Reads::BODY,
         )
     };
     let mut tx = pool.begin().await.unwrap();
@@ -202,7 +202,7 @@ async fn the_loader_follows_a_chain_of_binds_to_the_rows_the_links_name() {
         Some(&transition),
         &program.invariants,
         &program.definitions,
-        Reads::Body,
+        Reads::BODY,
     );
     let whole = morpholog_core::State::from_claims(full.clone());
     let expected: Vec<ClaimInstance> = full
@@ -359,8 +359,8 @@ async fn two_postings_on_disjoint_entries_commit_together_under_keyed_reads() {
     let pool = entries_pool().await;
     let (a, b, relation_locks) = race(
         &pool,
-        posting("e_new_a", Reads::Body),
-        posting("e_new_b", Reads::Body),
+        posting("e_new_a", Reads::BODY),
+        posting("e_new_b", Reads::BODY),
     )
     .await;
     assert!(a.is_ok() && b.is_ok(), "keyed reads: {a:?} / {b:?}");
@@ -385,8 +385,8 @@ async fn the_same_postings_conflict_under_whole_reads() {
     let pool = entries_pool().await;
     let (a, b, relation_locks) = race(
         &pool,
-        whole(posting("e_new_a", Reads::Body)),
-        whole(posting("e_new_b", Reads::Body)),
+        whole(posting("e_new_a", Reads::BODY)),
+        whole(posting("e_new_b", Reads::BODY)),
     )
     .await;
     assert!(
@@ -453,7 +453,7 @@ fn shipment(a: &str, item: &str) -> Contender {
             Some(&transition),
             &program.invariants,
             &program.definitions,
-            Reads::Body,
+            Reads::BODY,
         ),
         asserted: vec![claim_instance("Stock", &[subj(item), dec(4)])],
         retracted: vec![claim_instance("Stock", &[subj(item), dec(5)])],
@@ -553,7 +553,7 @@ fn completion(order: &str) -> Contender {
             Some(&transition),
             &program.invariants,
             &program.definitions,
-            Reads::Body,
+            Reads::BODY,
         ),
         asserted: vec![claim_instance("Done", &[subj(order)])],
         retracted: vec![],
@@ -677,7 +677,7 @@ fn merge_scope(t: &str, others: &[&str]) -> LoadScope {
         Some(&merge_transition(t, others)),
         &program.invariants,
         &program.definitions,
-        Reads::Body,
+        Reads::BODY,
     )
 }
 
@@ -731,7 +731,7 @@ async fn the_loader_fetches_a_collection_parameter_s_rows_at_every_size() {
         Some(&transition),
         &program.invariants,
         &program.definitions,
-        Reads::Body,
+        Reads::BODY,
     );
     let mut tx = pool.begin().await.unwrap();
     let loaded = load_state(&mut tx, &scope).await.unwrap();
@@ -907,7 +907,7 @@ async fn the_loader_follows_a_walk_up_the_tree_to_the_chain() {
             Some(&transition),
             &program.invariants,
             &program.definitions,
-            Reads::Body,
+            Reads::BODY,
         );
         let expected: Vec<ClaimInstance> = full
             .iter()
@@ -995,7 +995,7 @@ fn filling(item: &str, line_part: &str) -> Contender {
             Some(&transition),
             &program.invariants,
             &program.definitions,
-            Reads::Body,
+            Reads::BODY,
         ),
         asserted: vec![claim_instance("Filled", &[subj(item), subj(line_part)])],
         retracted: vec![],
@@ -1171,7 +1171,7 @@ transformation fill(ancestor, part):
         Some(&transition),
         &program.invariants,
         &program.definitions,
-        Reads::Body,
+        Reads::BODY,
     );
     assert_seeks_only(&pool, &scope, "morpholog_ci_parent_1").await;
     let mut tx = pool.begin().await.unwrap();

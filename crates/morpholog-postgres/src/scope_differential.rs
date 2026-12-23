@@ -9,9 +9,9 @@
 //! generated states and arguments. It proves nothing was dropped, not that
 //! the scope is tight.
 //!
-//! Two checks, one per route. The interpreted scope (body and invariant
-//! reads) must leave the whole outcome unchanged. The compiled route loads
-//! only the body's reads, so staging over that projection must match
+//! Two checks. An explanation's scope (body and invariant reads) must
+//! leave the kernel's whole outcome unchanged. A proposal may load only
+//! the body's reads, so staging over that projection must match
 //! staging over full state. The first check cannot replace the second: a
 //! dropped body read is hidden whenever an invariant reads the same
 //! predicate.
@@ -942,7 +942,7 @@ fn body_only_scope_stages_the_same_delta_as_full_state() {
                     Some(&transition),
                     &program.invariants,
                     &program.definitions,
-                    Reads::Body,
+                    Reads::BODY,
                 );
                 let projected = project(&full, &scope);
                 let on_full = prepared
@@ -1303,7 +1303,7 @@ fn stage_over(
         Some(&transition),
         &program.invariants,
         &program.definitions,
-        Reads::Body,
+        Reads::BODY,
     );
     let projected = project(&full, &scope);
     let on_full = prepared
@@ -1612,7 +1612,7 @@ fn a_rebound_parameter_reads_its_predicate_whole() {
         Some(&transition),
         &program.invariants,
         &program.definitions,
-        Reads::Body,
+        Reads::BODY,
     );
     let projected = project(&full, &scope);
     let on_full = prepared
@@ -1669,7 +1669,7 @@ fn ship_a1_over(full: Vec<morpholog_core::ClaimInstance>) -> (String, State) {
         Some(&transition),
         &program.invariants,
         &program.definitions,
-        Reads::Body,
+        Reads::BODY,
     );
     let projected = project(&full, &scope);
     let on_full = prepared
@@ -1816,7 +1816,7 @@ transformation ship(a, warehouse):
             Some(&transition),
             &program.invariants,
             &program.definitions,
-            Reads::Body,
+            Reads::BODY,
         )
     };
     let stock_positions = |scope: &LoadScope| -> Vec<Vec<usize>> {
@@ -1879,7 +1879,7 @@ transformation ship(a):
         }),
         &program.invariants,
         &program.definitions,
-        Reads::Body,
+        Reads::BODY,
     );
     alone.after_admissions_of(&BTreeSet::from(["Allocation".into()]));
     assert_eq!(alone.filters[&"Stock".into()], LoadFilter::Whole);
@@ -2298,7 +2298,7 @@ fn a_proposition_key_through_an_earlier_admission_is_dropped() {
         Some(&transition),
         &program.invariants,
         &program.definitions,
-        Reads::Body,
+        Reads::BODY,
     );
     assert!(matches!(
         scope.filters[&"Live".into()],
@@ -2334,7 +2334,7 @@ fn a_walk_up_the_tree_reads_whole_after_an_act_that_admits_what_it_follows() {
             Some(&transition),
             &program.invariants,
             &program.definitions,
-            Reads::Body,
+            Reads::BODY,
         )
     };
     let untouched = scope();
@@ -2387,7 +2387,7 @@ fn a_mixed_execution_loads_only_what_its_interpreted_invariants_read() {
         Some(&transition),
         &program.invariants,
         &program.definitions,
-        Reads::BodyAndSome(&[1]),
+        Reads::BodyAnd(&[1]),
     );
     let mut predicates: Vec<String> = scope.predicates().iter().map(ToString::to_string).collect();
     predicates.sort();
@@ -2642,7 +2642,7 @@ fn a_load_past_the_limit_widens_conservatively_and_decides_alike() {
         Some(&transition),
         &program.invariants,
         &program.definitions,
-        Reads::Body,
+        Reads::BODY,
     );
     assert!(
         scope.parameters() <= PG_BIND_LIMIT,

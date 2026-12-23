@@ -558,9 +558,8 @@ async fn an_interpreted_programme_requires_the_indexes_its_loads_seek_on() {
     }
 }
 
-/// A programme whose transformation only admits a predicate: on the
-/// interpreted route its load seeks that predicate for the admitted
-/// claim's membership, so one coordinate of the admit is provisioned
+/// A programme whose transformation only admits a predicate: an
+/// explanation seeks that predicate for the admitted claim's membership, so one coordinate of the admit is provisioned
 /// although no read keys it. The invariant's `xor` keeps the programme
 /// interpreted without asking.
 #[tokio::test]

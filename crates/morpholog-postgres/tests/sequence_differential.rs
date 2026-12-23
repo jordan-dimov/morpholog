@@ -11,6 +11,10 @@
 //! Witness values are observational where several bindings break a rule,
 //! so a refusal is compared by its reason, its kind and its witness's
 //! variables.
+//!
+//! Every sequence runs twice, under the programme's own plan and with the
+//! interpreter for every invariant, so both evaluators are held to the
+//! kernel on the path that writes before it checks.
 
 #![expect(
     clippy::unwrap_used,
@@ -22,8 +26,8 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use morpholog_core::{
-    ClaimInstance, EvalError, EvalValue, Outcome, ParamKind, Program, RejectionReason, State,
-    Transition, transformation_param_kinds,
+    ClaimInstance, EvalError, EvalValue, Outcome, ParamKind, PreparedProgram, Program,
+    RejectionReason, State, Transition, transformation_param_kinds,
 };
 use morpholog_postgres::{
     PgError, PgPool, PgProgram, PgProposalOutcome, RefusedBy, list_audit_rows, list_outbox_rows,
@@ -409,15 +413,23 @@ async fn decide_alike(
     Ok(())
 }
 
+/// The programme's own plan, and the interpreter for every invariant.
+fn plans(program: &Program) -> [PgProgram; 2] {
+    let prepared = || PreparedProgram::new(program.clone()).expect("the programme is valid");
+    [
+        PgProgram::new(prepared()),
+        PgProgram::interpreted(prepared()),
+    ]
+}
+
 /// Generated sequences of a programme's acts, each checked at every
 /// prefix. The shrunk sequence is printed on a failure; pin it as a test.
-fn sequences_agree(program: &Program) -> Seen {
+fn sequences_agree(program: &Program, pg: &PgProgram) -> Seen {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let pool = runtime.block_on(common::test_pool());
-    let pg = common::pg_program(program.clone());
     let seen = RefCell::new(Seen::default());
     let validated = program.validated().expect("the programme validates");
     let kinds: Vec<Vec<ParamKind>> = program
@@ -445,7 +457,7 @@ fn sequences_agree(program: &Program) -> Seen {
     });
     runner
         .run(&acts, |acts| {
-            runtime.block_on(agree(&pool, program, &pg, &kinds, &acts, &seen))
+            runtime.block_on(agree(&pool, program, pg, &kinds, &acts, &seen))
         })
         .unwrap_or_else(|e| panic!("{}: {e}", program.name));
     let seen = seen.into_inner();
@@ -458,55 +470,65 @@ fn sequences_agree(program: &Program) -> Seen {
 
 #[test]
 fn a_ledgers_sequences_decide_and_persist_as_the_kernel_does() {
-    let seen = sequences_agree(&morpholog_examples::double_entry_ledger::program());
-    assert!(
-        seen.accepted > 0 && seen.emitting > 0 && seen.rejected > 0,
-        "anti-vacuity"
-    );
+    let program = morpholog_examples::double_entry_ledger::program();
+    for pg in plans(&program) {
+        let seen = sequences_agree(&program, &pg);
+        assert!(
+            seen.accepted > 0 && seen.emitting > 0 && seen.rejected > 0,
+            "anti-vacuity"
+        );
+    }
 }
 
 #[test]
 fn verified_revenues_sequences_decide_and_persist_as_the_kernel_does() {
-    let seen = sequences_agree(&morpholog_examples::verified_revenue::program());
-    assert!(seen.accepted > 0 && seen.rejected > 0, "anti-vacuity");
+    let program = morpholog_examples::verified_revenue::program();
+    for pg in plans(&program) {
+        let seen = sequences_agree(&program, &pg);
+        assert!(seen.accepted > 0 && seen.rejected > 0, "anti-vacuity");
+    }
 }
 
 /// A pinned sequence that retracts, which a drawn one may never do: a
 /// figure with a standing, its correction, and a standing revoked.
 #[test]
 fn a_pinned_sequence_retracts() {
-    let seen = pinned_sequence_agrees(
-        &morpholog_examples::verified_revenue::program(),
-        &[
-            (
-                "admit_independent_verification",
-                vec![subj("asset"), subj("period"), dec(100), subj("v1")],
-            ),
-            (
-                "grant_standing",
-                vec![subj("v1"), subj("lending"), subj("bank"), subj("g1")],
-            ),
-            (
-                "correct_independent_verification",
-                vec![
-                    subj("asset"),
-                    subj("period"),
-                    dec(90),
-                    subj("v2"),
-                    subj("v1"),
-                ],
-            ),
-            (
-                "grant_standing",
-                vec![subj("v2"), subj("lending"), subj("bank"), subj("g2")],
-            ),
-            (
-                "revoke_standing",
-                vec![subj("v2"), subj("lending"), subj("r1")],
-            ),
-        ],
-    );
-    assert_eq!((seen.accepted, seen.retracting, seen.rejected), (5, 2, 0));
+    let program = morpholog_examples::verified_revenue::program();
+    for pg in plans(&program) {
+        let seen = pinned_sequence_agrees(
+            &program,
+            &pg,
+            &[
+                (
+                    "admit_independent_verification",
+                    vec![subj("asset"), subj("period"), dec(100), subj("v1")],
+                ),
+                (
+                    "grant_standing",
+                    vec![subj("v1"), subj("lending"), subj("bank"), subj("g1")],
+                ),
+                (
+                    "correct_independent_verification",
+                    vec![
+                        subj("asset"),
+                        subj("period"),
+                        dec(90),
+                        subj("v2"),
+                        subj("v1"),
+                    ],
+                ),
+                (
+                    "grant_standing",
+                    vec![subj("v2"), subj("lending"), subj("bank"), subj("g2")],
+                ),
+                (
+                    "revoke_standing",
+                    vec![subj("v2"), subj("lending"), subj("r1")],
+                ),
+            ],
+        );
+        assert_eq!((seen.accepted, seen.retracting, seen.rejected), (5, 2, 0));
+    }
 }
 
 /// Rates set one after another: a gate that divides, an invariant that
@@ -528,14 +550,17 @@ transformation set_rate(market: Subject, divisor: Decimal):
 
 /// Decide a written sequence alike on both sides, each act by its name
 /// and arguments.
-fn pinned_sequence_agrees(program: &Program, acts: &[(&str, Vec<EvalValue>)]) -> Seen {
+fn pinned_sequence_agrees(
+    program: &Program,
+    pg: &PgProgram,
+    acts: &[(&str, Vec<EvalValue>)],
+) -> Seen {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let pool = runtime.block_on(common::test_pool());
     runtime.block_on(common::reset_db(&pool));
-    let pg = common::pg_program(program.clone());
     let seen = RefCell::new(Seen::default());
     let mut model = State::default();
     for (step, (name, args)) in acts.iter().enumerate() {
@@ -550,7 +575,7 @@ fn pinned_sequence_agrees(program: &Program, acts: &[(&str, Vec<EvalValue>)]) ->
             .block_on(decide_alike(
                 &pool,
                 program,
-                &pg,
+                pg,
                 &mut model,
                 &transition,
                 &at,
@@ -569,9 +594,11 @@ fn a_pinned_sequence_meets_an_error_and_both_kinds_of_refusal() {
     let program = morpholog_surface::parse_program(RATES).unwrap();
     let acts = [("a", 2), ("b", 0), ("c", -1), ("d", 200), ("a", 5)]
         .map(|(market, divisor)| ("set_rate", vec![subj(market), dec(divisor)]));
-    let seen = pinned_sequence_agrees(&program, &acts);
-    assert_eq!(
-        (seen.accepted, seen.emitting, seen.rejected, seen.errors),
-        (2, 2, 2, 1)
-    );
+    for pg in plans(&program) {
+        let seen = pinned_sequence_agrees(&program, &pg, &acts);
+        assert_eq!(
+            (seen.accepted, seen.emitting, seen.rejected, seen.errors),
+            (2, 2, 2, 1)
+        );
+    }
 }

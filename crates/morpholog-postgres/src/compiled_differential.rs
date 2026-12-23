@@ -36,9 +36,7 @@ use morpholog_core::{
 use uuid::Uuid;
 
 use crate::attestation::Proposal;
-use crate::compiled::{
-    CompiledInvariantSet, DeltaStep, SqlViolation, Stage, compile_invariants, disable_jit,
-};
+use crate::compiled::{CompiledInvariantSet, DeltaStep, SqlViolation, Stage, compile_invariants};
 use crate::error::{PgError, classify};
 use crate::program::PgProgram;
 use crate::propose::{Reads, compute_load_scope, load_state, write_claim_delta};
@@ -162,7 +160,11 @@ pub(crate) async fn judge(
         .await
         .map_err(ProbeFailure::Pg)?;
 
-    disable_jit(&mut tx).await.map_err(ProbeFailure::Pg)?;
+    // As a proposal's transaction has it.
+    sqlx::raw_sql("SET LOCAL jit = off")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let steps = [DeltaStep {
         transition_id,
         asserted: asserted.clone(),
