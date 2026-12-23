@@ -2375,6 +2375,11 @@
         "submitted_to": { "type": "string" },
         "status": { "enum": ["verified", "untrusted", "unverified", "unsupported", "invalid"] },
         "attested_at": { "type": "string", "format": "date-time" },
+        "no_later_than": {
+          "description": "The latest time the token supports: attested_at plus the accuracy the token states. Compare a deadline with this. Absent when the token states no accuracy, which is then a matter of the authority's policy.",
+          "type": "string",
+          "format": "date-time"
+        },
         "detail": { "type": "string" }
       }
     },

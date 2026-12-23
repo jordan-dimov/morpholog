@@ -1933,3 +1933,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** removing the derived-view cache (#1012). A live view refused any `or` in its `over` line unless a call bound the keys through it, and sent the author to the cache. Three real figures wrote one as a plain test: whether a gate's threshold is met, whether an order is still open, whether a statement is stale.
 
 **Landed:** a derived domain keeps each key once, so an `or` there only decides whether a row exists, as it does under `not` and `exists`. In a `sum` a line that meets two branches counts twice, so there it stays refused. Working out which names an `or` passes on found a defect in what was already compiled (#1060): a name every branch bound before `implies` was lost, and the consequent matched any value. The compiler now tracks those names, and refuses whatever would read one.
+
+### A witness's time is a range, and a deadline needs its end
+
+**Forced by:** FreeTSA began to state its times as accurate to 500 milliseconds, and `audit witness` refused every answer as malformed (#1061). The CMS crate reads two implicitly tagged fields as explicit ones.
+
+**Landed:** Morpholog reads the token's content itself, with the tags RFC 3161 gives. The accuracy also means that comparing the stated time with a deadline could call a close in time when its token does not show it. So a witness verdict carries `no_later_than`, the stated time plus the stated accuracy, and the guide's recipe compares the deadline with that. A token that states no accuracy has no such field, since nothing in it says what the bound is. A critical extension this verifier does not know makes a genuine token `unsupported`.

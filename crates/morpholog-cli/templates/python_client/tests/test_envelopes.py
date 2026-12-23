@@ -1349,6 +1349,8 @@ class TamperEvidence(unittest.TestCase):
         verified, untrusted = checkpoint.witnesses
         self.assertEqual(verified.status, "verified")
         self.assertEqual(verified.attested_at, axis.earliest_attested_at)
+        self.assertGreater(verified.no_later_than, verified.attested_at)
+        self.assertIsNone(untrusted.no_later_than)
         self.assertIsNone(verified.detail)
         self.assertEqual(untrusted.status, "untrusted")
         self.assertIn("none of the supplied anchors", untrusted.detail)
@@ -1373,6 +1375,13 @@ class TamperEvidence(unittest.TestCase):
         self.assertIsNone(
             envelopes.WitnessVerdict.from_json(golden("witness_verdict_invalid.json")).attested_at
         )
+
+    def test_a_verdict_built_by_position_keeps_its_meaning(self):
+        # Applications build these in their own tests.
+        at = datetime(2026, 9, 16, 10, 20, 5, tzinfo=timezone.utc)
+        verdict = envelopes.WitnessVerdict("rfc3161", "tsa", "untrusted", at, "no anchor")
+        self.assertEqual(verdict.detail, "no anchor")
+        self.assertIsNone(verdict.no_later_than)
 
     def test_an_audit_row_names_its_own_parameters(self):
         stamped = envelopes.AuditRow.from_json(golden("audit_row_self_describing.json"))

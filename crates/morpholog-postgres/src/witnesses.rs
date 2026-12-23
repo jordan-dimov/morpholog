@@ -6,7 +6,7 @@
 
 use crate::role_rebindings::RoleRebindings;
 use jiff::Timestamp;
-use morpholog_witness::{Anchors, WitnessStatus, verify_rfc3161};
+use morpholog_witness::{Anchors, Attested, WitnessStatus, verify_rfc3161};
 use serde::Serialize;
 
 use crate::checkpoints::TreeVerification;
@@ -25,6 +25,11 @@ pub struct WitnessVerdict {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(with = "crate::wire_time::option")]
     pub attested_at: Option<Timestamp>,
+    /// The latest time the token supports: `attested_at` plus the accuracy
+    /// it states. Absent where it states none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(with = "crate::wire_time::option")]
+    pub no_later_than: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -48,8 +53,7 @@ pub struct CheckpointWitnesses {
 }
 
 /// The whole axis: every witnessed checkpoint in the order given, and the
-/// earliest time any VERIFIED witness attests, the figure a "no later
-/// than" claim can rest on.
+/// earliest time any VERIFIED witness states.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WitnessesReport {
     pub checkpoints: Vec<CheckpointWitnesses>,
@@ -70,6 +74,7 @@ pub(crate) fn witnesses_judged(standing: WitnessStanding) -> WitnessesReport {
                 submitted_to: "https://tsa.example".to_string(),
                 status: standing,
                 attested_at: None,
+                no_later_than: None,
                 detail: None,
             }],
         }],
@@ -138,11 +143,12 @@ fn judge(
     anchors: Option<&Anchors>,
 ) -> WitnessVerdict {
     use base64::Engine as _;
-    let verdict = |status, attested_at, detail| WitnessVerdict {
+    let verdict = |status, attested: Option<Attested>, detail| WitnessVerdict {
         scheme: witness.scheme,
         submitted_to: witness.submitted_to.clone(),
         status,
-        attested_at,
+        attested_at: attested.map(|a| a.at),
+        no_later_than: attested.and_then(|a| a.no_later_than),
         detail,
     };
     let proof = match base64::engine::general_purpose::STANDARD.decode(&witness.proof) {
@@ -157,21 +163,21 @@ fn judge(
     };
     match witness.scheme {
         WitnessScheme::Rfc3161 => match verify_rfc3161(&proof, payload, anchors) {
-            WitnessStatus::Verified { attested_at } => {
-                verdict(WitnessStanding::Verified, Some(attested_at), None)
+            WitnessStatus::Verified { attested } => {
+                verdict(WitnessStanding::Verified, Some(attested), None)
             }
             WitnessStatus::Untrusted {
-                attested_at,
+                attested,
                 signer,
                 reason,
             } => verdict(
                 WitnessStanding::Untrusted,
-                Some(attested_at),
+                Some(attested),
                 Some(format!("signer `{signer}`: {reason}")),
             ),
-            WitnessStatus::Unverified { attested_at } => verdict(
+            WitnessStatus::Unverified { attested } => verdict(
                 WitnessStanding::Unverified,
-                Some(attested_at),
+                Some(attested),
                 Some("no trust anchors were supplied".to_string()),
             ),
             WitnessStatus::Unsupported { detail } => {
@@ -353,6 +359,38 @@ mod tests {
             WitnessStanding::Unverified
         );
         assert_eq!(report.earliest_attested_at, None);
+    }
+
+    /// A deadline is compared with the latest time a token supports, so the
+    /// verdict carries it, trusted or not, where the token states one.
+    #[test]
+    fn a_verdict_gives_the_latest_time_its_token_supports() {
+        let judged = |token: &str, trust: Option<&str>| {
+            let mut head = witnessed_head();
+            head.witnesses[0].proof =
+                base64::engine::general_purpose::STANDARD.encode(fixture(token));
+            let report = witnesses_report(&[head], trust.map(anchors).as_ref()).unwrap();
+            let verdict = &report.checkpoints[0].witnesses[0];
+            let wire = serde_json::to_value(verdict).unwrap();
+            (
+                wire["attested_at"].clone(),
+                wire.get("no_later_than").cloned(),
+            )
+        };
+        for trust in [None, Some("freetsa_ca.pem"), Some("unrelated.pem")] {
+            assert_eq!(
+                judged("millis_freetsa.tsr", trust),
+                (
+                    "2026-12-23T00:04:22.466Z".into(),
+                    Some("2026-12-23T00:04:22.966Z".into())
+                ),
+                "{trust:?}"
+            );
+        }
+        assert_eq!(
+            judged("genesis_digicert.tsr", Some("digicert_chain.pem")),
+            ("2026-09-16T10:20:05Z".into(), None)
+        );
     }
 
     #[test]

@@ -3227,6 +3227,7 @@ impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::Witness
 pub struct morpholog_postgres::WitnessVerdict
 pub morpholog_postgres::WitnessVerdict::attested_at: core::option::Option<jiff::timestamp::Timestamp>
 pub morpholog_postgres::WitnessVerdict::detail: core::option::Option<alloc::string::String>
+pub morpholog_postgres::WitnessVerdict::no_later_than: core::option::Option<jiff::timestamp::Timestamp>
 pub morpholog_postgres::WitnessVerdict::scheme: morpholog_postgres::WitnessScheme
 pub morpholog_postgres::WitnessVerdict::status: morpholog_postgres::WitnessStanding
 pub morpholog_postgres::WitnessVerdict::submitted_to: alloc::string::String
