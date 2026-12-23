@@ -11,22 +11,46 @@ serves.
 The binary moves, the programmes do not. The full account is
 [upgrading an existing database](install.md#upgrading-an-existing-database).
 
+**Before anything stops, from v0.0.24 or before,** if you generate views:
+
+- Generate each programme's script and description with the new binary,
+  `morpholog generate views a.morph --schema <schema> --describe new.json > new.sql`,
+  and compare them with the ones in place. This needs no database. A
+  derived claim SQL cannot compute refuses here, not in the window
+  ([derived views](embedder-integration.md#derived-views)).
+- A derived view that read the stored copies loses `_morpholog_refreshed_at`,
+  `_morpholog_source_snapshot_transition_id`,
+  `_morpholog_source_snapshot_committed_at`, `_morpholog_arguments` and
+  `_morpholog_shape_matches`, and gains `_morpholog_error`. Stop reading
+  the ones that go. Where `_morpholog_arguments` told rows apart, use the
+  claim's keys. Read `_morpholog_error`: a row that could not be computed
+  stands beside the good ones.
+- Take `morpholog refresh derived`, and the client's `refresh_derived()`,
+  out of your code and schedules. Search for `morpholog_read` too:
+  `migrate` finds the views that read it, not a query in an application.
+
 1. Stop every process on the database: resident sessions, `serve`, outbox
    workers, the service. A process that keeps running writes under the old schema
    until it restarts.
-2. Back up: `pg_dump "$DATABASE_URL" > before-upgrade.sql`. Then, with the
-   old binary, save a checkpoint for step 8:
+2. With the old binary, save a checkpoint for step 8:
    `morpholog audit checkpoint --database-url "$DATABASE_URL" > before-upgrade.json`.
    If your checkpoints are signed, sign this one too. Keep the file away
    from the database's host: anyone who can rewrite the database could
-   rewrite a copy kept next to it.
+   rewrite a copy kept next to it. Then back up:
+   `pg_dump "$DATABASE_URL" > before-upgrade.sql`. In that order, so a
+   restored backup holds the checkpoint and still verifies against it.
 3. Try the release on a copy first: `createdb -T live trial`, run steps
    4 to 13 on it with the new binary, then drop it. Only then run those
    steps on the live database
    ([why the copy warns about roles](install.md#upgrading-an-existing-database)).
    Optional for a large record, to time the migration. Required when the
    release notes say the semantics version moved, since what changed on
-   the copy changes on the live database too.
+   the copy changes on the live database too, and when step 4 reports
+   `drop_first`. Then the trial includes your own views, recreated with
+   their grants, and a read of each as the role that reads it live.
+   Restore the backup into a second copy as well, and run the old binary's
+   `audit verify --anchor-file before-upgrade.json` on it: that is the way
+   back, so see it work first.
 4. `morpholog migrate --check --database-url "$DATABASE_URL"`. Exit 1
    until the schema is current. A staged migration reports
    `activation_preflight`: the estimated preparation time and writer
@@ -91,7 +115,9 @@ The binary moves, the programmes do not. The full account is
    `_morpholog_error`, beside the rows that compute.
 10. `morpholog provision indexes --check a.morph b.morph --database-url "$DATABASE_URL"`,
    then without `--check` if it exits non-zero. A new binary can need
-   different indexes with no migration at all
+   different indexes with no migration at all, and fewer: an index
+   nothing needs any more is reported stale and fails `--check` until
+   `--prune` drops it
    ([the deploy sequence](embedder-integration.md#the-deploy-sequence)).
 11. Regenerate every generated client package:
     `morpholog generate python-client a.morph --out <package> --check`,
@@ -114,7 +140,9 @@ The binary moves, the programmes do not. The full account is
     fails naming this step.
     A derived view generated without `--derived live` by v0.0.24 or before
     reads a cache, and has to be dropped before the script applies
-    ([derived views](embedder-integration.md#derived-views)).
+    ([derived views](embedder-integration.md#derived-views)). Then
+    recreate your own views over the generated ones, and give again every
+    grant on a view that was dropped.
 13. On the upgrade from v0.0.24 or before, once, as the role that ran
     `migrate`: `morpholog provision baseline old.morph a.morph b.morph
     --database-url "$DATABASE_URL"`, with every programme file that
@@ -125,6 +153,13 @@ The binary moves, the programmes do not. The full account is
     than the hashes and it takes `--declare <reason>` as well
     ([a programme must fit to commit](embedder-integration.md#a-programme-must-fit-to-commit)).
 14. Start every process on the new binary.
+
+**Going back.** Each migration is saved on its own, so once one has been
+applied the old binary no longer opens the database, even if a later one
+failed. Going back is then restoring the backup from step 2 and starting
+the old binary. That loses nothing only while nothing has been written
+since: keep every writer and outbox worker stopped until steps 8 to 13
+pass. An intent delivered after the backup would be delivered again.
 
 ## Deploying a changed programme
 
