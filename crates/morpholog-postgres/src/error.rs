@@ -98,31 +98,13 @@ pub enum PgError {
          then rerun"
     )]
     MigrationRunning,
-    /// A preparation step found an object under a name it owns with
-    /// another shape: someone else's column, constraint or index. The
-    /// step refuses rather than change it; preparation stopped there.
+    /// A pending migration removes a table that something in the database
+    /// still reads.
     #[error(
-        "migration 27 needs {object} as `{expected}` but the database has `{found}`; \
-         preparation stopped before it. Drop or rename that object, then rerun \
-         `morpholog migrate`"
+        "nothing was migrated: a pending migration removes a table that something here still \
+         reads; {detail}"
     )]
-    ObjectDiffers {
-        object: String,
-        expected: String,
-        found: String,
-    },
-    /// The cutover of migration 27 would rest on a fact this login cannot
-    /// establish, or would write a record the database cannot hold. Each
-    /// reason names its remedy.
-    #[error("the migration cannot activate the canonical order yet: {}", reasons.join("; "))]
-    CutoverRefused { reasons: Vec<String> },
-    /// This release removes the stored copies of derived claims, and
-    /// something in the database still reads them.
-    #[error(
-        "nothing was migrated: this release removes the `morpholog_read` tables, and something \
-         here still reads them; {detail}"
-    )]
-    DerivedCacheRead { detail: String },
+    RemovedTableRead { detail: String },
     /// A ledger would be dropped or made beside the stored copies of
     /// derived claims an older release left, and a view over them would go
     /// on showing the old ledger's figures.
@@ -132,16 +114,16 @@ pub enum PgError {
          Save the definition and the grants of each view that is your own, then run: {removal}"
     )]
     DerivedCacheLeft { removal: String },
-    /// Views over the stored copies read each other in a circle, and one of
-    /// the views is materialised, so no order of statements surely drops
+    /// Views over a table to be removed read each other in a circle, and one
+    /// of the views is materialised, so no order of statements surely drops
     /// them all.
     #[error(
-        "nothing was changed: some of the views that read the `morpholog_read` tables read each \
+        "nothing was changed: some of the views that read a table to be removed read each \
          other in a circle, so there is no sure order to drop them in. Save the definition and \
          the grants of each view that is your own, drop them by hand, then run this again: {views}"
     )]
-    DerivedCacheCircle { views: String },
-    /// The database does not record the baseline migration, v0.0.14's
+    ViewsInACircle { views: String },
+    /// The database does not record the baseline migration, v0.0.17's
     /// head: an older release made it, and this binary carries nothing
     /// that brings it forward.
     #[error(
@@ -149,7 +131,7 @@ pub enum PgError {
          starts from ({}); upgrade it with a v{} binary (`morpholog migrate`) first, \
          then run this one",
         match recorded { Some(v) => format!("its newest recorded migration is {v}"), None => "it records no migration".to_string() },
-        crate::migrations::BASELINE_RELEASE
+        crate::migrations::upgrade_with(*recorded)
     )]
     SchemaBelowBaseline {
         recorded: Option<i32>,
@@ -161,16 +143,14 @@ pub enum PgError {
          a fresh database is created at the head and needs no migrations."
     )]
     SchemaMissing,
-    /// The migration record holds a version past the baseline but not the
-    /// baseline itself, which no release writes: it was changed outside
-    /// `morpholog migrate`.
+    /// The migration record holds a later migration without one every
+    /// release records before it.
     #[error(
-        "this database records migration {newest} but not migration {baseline}, which \
-         every release since v{} records; its migration record was changed outside \
-         `morpholog migrate`, and no release can be trusted to migrate it",
-        crate::migrations::BASELINE_RELEASE
+        "this database records migration {newest} but not migration {missing}, which every \
+         release that records the later one also records; its migration record was changed \
+         outside `morpholog migrate`, and no release can be trusted to migrate it"
     )]
-    MigrationRecordAltered { newest: i32, baseline: i32 },
+    MigrationRecordAltered { newest: i32, missing: i32 },
     /// A supplied `transition_id` does not name an existing audit row.
     /// Every unknown id is refused, including one that sorts between known
     /// ids.

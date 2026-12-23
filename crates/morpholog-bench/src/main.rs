@@ -4793,7 +4793,7 @@ mod smoke {
             behind.expect_err("a database below the baseline is refused")
         );
         assert!(
-            message.contains("migration head") && message.contains("v0.0.14 binary"),
+            message.contains("migration head") && message.contains("v0.0.24 binary"),
             "the refusal names the remedy: {message}"
         );
 

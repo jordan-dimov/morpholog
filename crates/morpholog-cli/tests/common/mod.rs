@@ -218,3 +218,29 @@ pub(crate) fn release_binary(
     assert!(status.success(), "unpack {}", archive.display());
     Some(dir.join(&name).join("morpholog"))
 }
+
+/// The v0.0.24 release: the one that takes a database from before v0.0.17
+/// forward, and the last that kept copies of derived claims.
+pub(crate) fn v0_0_24() -> Option<PathBuf> {
+    const ASSETS: &[(&str, &str, &str, &str)] = &[
+        (
+            "x86_64",
+            "linux",
+            "x86_64-unknown-linux-musl",
+            "385bb37ff10550830d7d859478ccd762961848e0fbed2df401e234d1db947568",
+        ),
+        (
+            "aarch64",
+            "linux",
+            "aarch64-unknown-linux-musl",
+            "50bfd37e6ef51fcea37e04b7661529e4b0d0c7d893106037b821a8d354ee492a",
+        ),
+        (
+            "aarch64",
+            "macos",
+            "aarch64-apple-darwin",
+            "9aabfdde620accffc36ac4cfe492d18acfe87d8dc02c7406cce01560772d469c",
+        ),
+    ];
+    release_binary("v0.0.24", ASSETS)
+}

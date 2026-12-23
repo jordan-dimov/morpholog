@@ -562,15 +562,8 @@ pub(crate) struct MigrateArgs {
     pub(crate) db: DatabaseArgs,
     /// Report what is pending and change nothing. Exits non-zero when the
     /// database is behind, so a deploy step can gate on it.
-    #[arg(long, conflicts_with = "prepare")]
-    pub(crate) check: bool,
-    /// Do everything except the one step that pauses writers: apply the
-    /// plain migrations and every preparation step of the staged one,
-    /// then stop with it pending. A later plain `migrate` completes it.
-    /// It does not shorten an upgrade's window: it applies migrations, so
-    /// the release the database came from is refused from then on.
     #[arg(long)]
-    pub(crate) prepare: bool,
+    pub(crate) check: bool,
 }
 
 /// `inspect rejections`: the log, newest first, bounded.

@@ -24,31 +24,6 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-const RELEASE: &str = "v0.0.24";
-
-/// The release's assets, as published: architecture, OS, target triple
-/// and the archive's sha256.
-const ASSETS: &[(&str, &str, &str, &str)] = &[
-    (
-        "x86_64",
-        "linux",
-        "x86_64-unknown-linux-musl",
-        "385bb37ff10550830d7d859478ccd762961848e0fbed2df401e234d1db947568",
-    ),
-    (
-        "aarch64",
-        "linux",
-        "aarch64-unknown-linux-musl",
-        "50bfd37e6ef51fcea37e04b7661529e4b0d0c7d893106037b821a8d354ee492a",
-    ),
-    (
-        "aarch64",
-        "macos",
-        "aarch64-apple-darwin",
-        "9aabfdde620accffc36ac4cfe492d18acfe87d8dc02c7406cce01560772d469c",
-    ),
-];
-
 const IN_FORCE: &str = "program approvals
 predicate Approval(request: Subject, approved_by: Subject, requested_by: Subject)
 predicate Paid(request: Subject)
@@ -321,7 +296,7 @@ async fn the_exchanged_file_pays_nothing_more(old: &Path, it_committed_last: boo
 
 #[tokio::test(flavor = "current_thread")]
 async fn rules_that_misread_the_claims_do_not_become_the_baseline() {
-    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+    let Some(old) = common::v0_0_24() else {
         return;
     };
     the_exchanged_file_pays_nothing_more(&old, true).await;
@@ -332,7 +307,7 @@ async fn rules_that_misread_the_claims_do_not_become_the_baseline() {
 /// record proves what the fields are.
 #[tokio::test(flavor = "current_thread")]
 async fn a_database_with_one_programme_upgrades_without_a_word() {
-    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+    let Some(old) = common::v0_0_24() else {
         return;
     };
     let file = common::write_fixture("only", IN_FORCE);
@@ -381,7 +356,7 @@ fn entry(entry: &str, amount: &str) -> Value {
 /// the application's is dropped for it.
 #[tokio::test(flavor = "current_thread")]
 async fn the_derived_cache_goes_only_once_nothing_reads_it() {
-    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+    let Some(old) = common::v0_0_24() else {
         return;
     };
     let file = common::write_fixture("totals", TOTALS);
@@ -409,16 +384,14 @@ async fn the_derived_cache_goes_only_once_nothing_reads_it() {
             .unwrap()
     };
     let refused_naming = async |what: &[String]| {
-        for args in [&["migrate"][..], &["migrate", "--prepare"][..]] {
-            let migrated = db.new_run(args);
-            let said = stderr(&migrated);
-            assert!(!migrated.status.success(), "{args:?}: {said}");
-            assert!(said.contains("nothing was migrated"), "{args:?}: {said}");
-            for name in what {
-                assert!(said.contains(name), "{args:?} does not name {name}: {said}");
-            }
-            assert_eq!(recorded().await, 41, "{args:?}");
+        let migrated = db.new_run(&["migrate"]);
+        let said = stderr(&migrated);
+        assert!(!migrated.status.success(), "{said}");
+        assert!(said.contains("nothing was migrated"), "{said}");
+        for name in what {
+            assert!(said.contains(name), "it does not name {name}: {said}");
         }
+        assert_eq!(recorded().await, 41);
     };
 
     release_commits("e1");
@@ -565,7 +538,7 @@ async fn with_a_cached_view(old: &Path, label: &str, file: &Path) -> (Upgrade, P
 /// refusal prints clears the way.
 #[tokio::test(flavor = "current_thread")]
 async fn a_new_ledger_is_never_made_beside_the_old_ones_figures() {
-    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+    let Some(old) = common::v0_0_24() else {
         return;
     };
     let file = common::write_fixture("reset", TOTALS);
@@ -640,7 +613,7 @@ async fn a_new_ledger_is_never_made_beside_the_old_ones_figures() {
 /// circle no order of statements is sure: then nothing is printed to run.
 #[tokio::test(flavor = "current_thread")]
 async fn views_that_read_each_other_are_listed_once() {
-    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+    let Some(old) = common::v0_0_24() else {
         return;
     };
     let file = common::write_fixture("cycle", TOTALS);
@@ -658,10 +631,14 @@ async fn views_that_read_each_other_are_listed_once() {
     .execute(&pool)
     .await
     .unwrap();
+    let pending = morpholog_postgres::migration_status(&pool)
+        .await
+        .unwrap()
+        .pending;
     let search = || async {
         tokio::time::timeout(
             std::time::Duration::from_secs(20),
-            morpholog_postgres::views_over_the_derived_cache(&pool),
+            morpholog_postgres::views_to_drop_first(&pool, &pending),
         )
         .await
         .expect("the search ends")
@@ -705,12 +682,65 @@ async fn views_that_read_each_other_are_listed_once() {
     db.drop_it().await;
 }
 
+/// The last migration drops the table the staged migration kept its
+/// progress in, and a deployment may watch that table. What reads it is
+/// named before the first migration, not after two of them are saved, so
+/// the release the database came from can go on writing.
+#[tokio::test(flavor = "current_thread")]
+async fn what_watches_the_progress_table_is_named_before_anything_is_applied() {
+    let Some(old) = common::v0_0_24() else {
+        return;
+    };
+    let file = common::write_fixture("watched", TOTALS);
+    let db = Upgrade::new(&old, "watched").await;
+    let pool = PgPool::connect(&db.url).await.unwrap();
+    let sql = async |sql: &'static str| sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+    sql(
+        "CREATE VIEW public.upgrade_progress AS SELECT step FROM morpholog.migration_progress;
+         CREATE FUNCTION public.steps_done() RETURNS bigint LANGUAGE sql
+         BEGIN ATOMIC SELECT count(*) FROM morpholog.migration_progress; END;",
+    )
+    .await;
+    let refused = |names: &str, entry_name: &str| {
+        let migrated = db.new_run(&["migrate"]);
+        let said = stderr(&migrated);
+        let posted = act(&old, &db.url, &file, "post", &entry(entry_name, "1"));
+        assert!(!migrated.status.success(), "{said}");
+        assert!(
+            said.contains("nothing was migrated") && said.contains(names),
+            "{said}"
+        );
+        assert_eq!(posted["status"], "committed", "still v0.0.24's: {posted}");
+    };
+    let recorded = async || {
+        sqlx::query_scalar::<_, i32>("SELECT max(version) FROM morpholog.schema_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+
+    let checked = db.new_run(&["migrate", "--check"]);
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let drop_view = "DROP VIEW public.upgrade_progress;";
+    refused(drop_view, "e1");
+    assert_eq!(recorded().await, 41);
+    assert_eq!(report["drop_first"], json!([drop_view]), "{report}");
+    sql(drop_view).await;
+    refused("steps_done()", "e2");
+    assert_eq!(recorded().await, 41);
+    sql("DROP FUNCTION public.steps_done()").await;
+    db.migrate();
+    assert_eq!(recorded().await, morpholog_postgres::head_version());
+    pool.close().await;
+    db.drop_it().await;
+}
+
 /// Trying the removal takes an exclusive lock, and while it waits for one
 /// every later reader waits behind it. So it waits briefly, and gives up
 /// with nothing applied.
 #[tokio::test(flavor = "current_thread")]
 async fn trying_the_removal_does_not_wait_behind_a_long_read() {
-    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+    let Some(old) = common::v0_0_24() else {
         return;
     };
     let db = Upgrade::new(&old, "lock").await;
@@ -725,13 +755,7 @@ async fn trying_the_removal_does_not_wait_behind_a_long_read() {
         attempts: 2,
         ..Default::default()
     };
-    let migrate = || {
-        morpholog_postgres::apply_migrations_with(
-            &pool,
-            morpholog_postgres::MigrateMode::Complete,
-            &policy,
-        )
-    };
+    let migrate = || morpholog_postgres::apply_migrations_with(&pool, &policy);
     let waited = tokio::time::timeout(std::time::Duration::from_secs(20), migrate())
         .await
         .expect("it gives up");
@@ -758,7 +782,7 @@ async fn trying_the_removal_does_not_wait_behind_a_long_read() {
 /// be dropped or made, so it must not stop one that is already there.
 #[tokio::test(flavor = "current_thread")]
 async fn a_deployment_that_starts_with_init_still_reaches_migrate() {
-    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+    let Some(old) = common::v0_0_24() else {
         return;
     };
     let file = common::write_fixture("starts", TOTALS);

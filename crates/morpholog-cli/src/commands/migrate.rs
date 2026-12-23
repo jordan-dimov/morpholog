@@ -7,9 +7,8 @@
 
 use anyhow::Context;
 use morpholog_postgres::{
-    LockPolicy, MigrateMode, MigrationReport, PgError, PgPool, activation_preflight,
-    apply_migrations_with, claims_held_twice, deployment_roles, migration_status, other_sessions,
-    single_connection_pool, views_over_the_derived_cache,
+    MigrationReport, PgError, PgPool, apply_migrations, claims_held_twice, deployment_roles,
+    migration_status, other_sessions, single_connection_pool, views_to_drop_first,
 };
 
 use crate::MigrateArgs;
@@ -19,14 +18,8 @@ use crate::commands::{
 };
 use morpholog_cli::envelopes::PreflightCode;
 
-/// The migration that prepares in steps before its own transaction.
-const STAGED_VERSION: i32 = 27;
-
 /// The migration that merges claims held in two spellings.
 const CLAIM_KEY_VERSION: i32 = 38;
-
-/// The migration that drops the copies of derived claims.
-const CACHE_REMOVAL_VERSION: i32 = 43;
 
 pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
     // One connection, so the sessions census never counts this command's
@@ -45,18 +38,16 @@ pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
             .context("reading the database's migration state failed")
             .map_err(|err| preflight_failed(true, err))?,
     };
-    // The staged migration's cost and refusals, asked only when it is
-    // pending: the preflight scans the claims table.
-    if args.check && before.pending.iter().any(|p| p.version == STAGED_VERSION) {
-        before.activation_preflight = Some(activation_preflight(&pool).await?);
-    }
-    // Read through the columns the staged migration adds, so not before it.
-    let pending = |version| before.pending.iter().any(|p| p.version == version);
-    if args.check && pending(CLAIM_KEY_VERSION) && !pending(STAGED_VERSION) {
+    if args.check
+        && before
+            .pending
+            .iter()
+            .any(|p| p.version == CLAIM_KEY_VERSION)
+    {
         before.respelt = claims_held_twice(&pool).await?;
     }
-    if args.check && pending(CACHE_REMOVAL_VERSION) {
-        let statements = views_over_the_derived_cache(&pool).await?;
+    if args.check {
+        let statements = views_to_drop_first(&pool, &before.pending).await?;
         if !statements.is_empty() {
             eprintln!(
                 "warning: these views read tables this release removes, and `migrate` applies \
@@ -74,11 +65,7 @@ pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
         // Ask the whole report, not just `pending`. A database ahead of
         // this binary has nothing pending but is not ready: an older binary
         // cannot know whether a newer migration still fits it.
-        let ready = before.is_current()
-            && before
-                .activation_preflight
-                .as_ref()
-                .is_none_or(|p| p.refusals.is_empty());
+        let ready = before.is_current();
         print_json(&before)?;
         if !ready {
             // The report is already on stdout, so the caller sees what is
@@ -88,12 +75,7 @@ pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let mode = if args.prepare {
-        MigrateMode::Prepare
-    } else {
-        MigrateMode::Complete
-    };
-    let report = apply_migrations_with(&pool, mode, &LockPolicy::default())
+    let report = apply_migrations(&pool)
         .await
         .context("applying migrations failed")
         .map_err(|err| match preflight_code(&err) {
@@ -107,10 +89,7 @@ pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
     if let Some(roles) = deployment_roles(&pool).await? {
         warn_if_roles_shared(&pool, &roles).await?;
     }
-    // `--prepare` stops below the head, before the identity row exists.
-    if report.is_current() {
-        warn_on_identity(&pool).await?;
-    }
+    warn_on_identity(&pool).await?;
     print_json(&report)?;
     if !report.respelt.is_empty() {
         eprintln!(

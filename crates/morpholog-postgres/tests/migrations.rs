@@ -2,7 +2,7 @@
 //!
 //! `morpholog init` never migrates, so an existing deployment upgrades with
 //! `morpholog migrate`, which carries the migrations beyond the baseline
-//! inside the binary. The baseline is the schema v0.0.14 provisioned, and
+//! inside the binary. The baseline is the schema v0.0.17 provisioned, and
 //! a database that does not record it is refused by name. A missing column
 //! shows up on the refusal path: the rejection log insert fails, so a
 //! lawful rejection becomes a database error.
@@ -21,13 +21,13 @@
 mod common;
 
 use common::{reset_db, test_pool, with_database};
-use morpholog_postgres::BASELINE_VERSION;
+use morpholog_postgres::{BASELINE_VERSION, LockPolicy, PgError};
 use sqlx::PgPool;
 
-/// The schema v0.0.14 provisioned, as `git show v0.0.14:crates/morpholog-core/sql/schema.sql`
+/// The schema v0.0.17 provisioned, as `git show v0.0.17:crates/morpholog-core/sql/schema.sql`
 /// prints it: where every deployment stands before this binary's
 /// migrations.
-const BASELINE_SCHEMA: &str = include_str!("fixtures/schema_v0.0.14.sql");
+const BASELINE_SCHEMA: &str = include_str!("fixtures/schema_v0.0.17.sql");
 
 /// Run one statement whose text this test owns. The database name is a
 /// literal here, never external input.
@@ -36,17 +36,6 @@ async fn ddl(pool: &PgPool, sql: String) -> Result<(), sqlx::Error> {
         .execute(pool)
         .await
         .map(|_| ())
-}
-
-/// Take migration 038 out of a fresh schema: a claim keyed by its text.
-async fn before_the_claim_key(pool: &PgPool) {
-    morpholog_postgres::testing::key_claims_by_text(pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql("DROP FUNCTION morpholog.claim_key_v1(jsonb)")
-        .execute(pool)
-        .await
-        .unwrap();
 }
 
 /// An un-migrated database says so, on the path that actually breaks.
@@ -244,10 +233,10 @@ async fn the_bare_schema_file_records_the_baseline() {
         .expect("a database from the bare file is current");
 }
 
-/// The baseline is the newest migration the v0.0.14 schema records, so a
+/// The baseline is the newest migration the v0.0.17 schema records, so a
 /// database that release provisioned is exactly at it.
 #[test]
-fn the_baseline_is_the_v0_0_14_heads_version() {
+fn the_baseline_is_the_v0_0_17_heads_version() {
     let records = BASELINE_SCHEMA
         .split_once("INSERT INTO schema_migrations (version, name) VALUES")
         .expect("the fixture records its migrations")
@@ -269,58 +258,75 @@ fn the_baseline_is_the_v0_0_14_heads_version() {
     assert_eq!(newest, BASELINE_VERSION);
 }
 
-/// A database that does not record the baseline was made by an older
-/// release: refused by name, with the remedy, by every reading. A record
-/// missing altogether says so too. A record holding later migrations
-/// without the baseline was changed by hand: refused before ahead is
-/// judged, and no release is offered as the remedy.
+/// What the database records decides what it is told. Below the baseline it
+/// was made by an older release, and is told the release that takes it
+/// forward: v0.0.24 from 23 to 27, v0.0.14 before that or with no record.
+/// A record with a gap from 23 to 28 is one no release wrote, so it is called altered and no release is offered, even
+/// where it also lies below the baseline or ahead of this binary.
 #[tokio::test]
-async fn a_database_below_the_baseline_is_refused_by_name() {
+async fn what_a_database_records_decides_what_it_is_told() {
+    #[derive(Debug)]
+    enum Told {
+        Older(Option<i32>, &'static str),
+        Altered(i32, i32),
+        Behind,
+        Current,
+    }
+    let up_to = |newest: i32| (1..=newest).collect::<Vec<_>>();
+    let without = |gap: i32, newest: i32| (1..=newest).filter(|v| *v != gap).collect::<Vec<_>>();
+    let head = morpholog_postgres::head_version();
+    let cases = [
+        (Vec::new(), Told::Older(None, "v0.0.14")),
+        (up_to(22), Told::Older(Some(22), "v0.0.14")),
+        (up_to(23), Told::Older(Some(23), "v0.0.24")),
+        (up_to(26), Told::Older(Some(26), "v0.0.24")),
+        (up_to(27), Told::Older(Some(27), "v0.0.24")),
+        (up_to(28), Told::Behind),
+        (up_to(head), Told::Current),
+        (without(23, 25), Told::Altered(25, 23)),
+        (without(23, 28), Told::Altered(28, 23)),
+        (without(23, head), Told::Altered(head, 23)),
+        (without(24, 25), Told::Altered(25, 24)),
+        (without(27, head), Told::Altered(head, 27)),
+        (without(28, 29), Told::Altered(29, 28)),
+        (without(28, head), Told::Altered(head, 28)),
+        (without(28, head + 1), Told::Altered(head + 1, 28)),
+    ];
+
     let pool = test_pool().await;
     reset_db(&pool).await;
-    morpholog_postgres::require_current_schema(&pool)
-        .await
-        .expect("the test database starts current");
     let record: Vec<(i32, String)> =
         sqlx::query_as("SELECT version, name FROM morpholog.schema_migrations")
             .fetch_all(&pool)
             .await
             .unwrap();
-
-    sqlx::query("DELETE FROM morpholog.schema_migrations WHERE version = $1")
-        .bind(BASELINE_VERSION)
+    let mut told = Vec::new();
+    for (versions, expected) in cases {
+        sqlx::query(
+            "WITH gone AS (DELETE FROM morpholog.schema_migrations WHERE NOT version = ANY($1))
+             INSERT INTO morpholog.schema_migrations (version, name)
+             SELECT v, 'recorded' FROM unnest($1) v ON CONFLICT DO NOTHING",
+        )
+        .bind(&versions)
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO morpholog.schema_migrations (version, name) VALUES ($1, 'from_a_newer_morpholog')")
-        .bind(morpholog_postgres::head_version() + 1)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let hand_changed = [
-        morpholog_postgres::require_current_schema(&pool)
-            .await
-            .map(|()| String::new()),
-        morpholog_postgres::migration_status(&pool)
-            .await
-            .map(|r| format!("{r:?}")),
-        morpholog_postgres::apply_migrations(&pool)
-            .await
-            .map(|r| format!("{r:?}")),
-    ];
-    sqlx::query("DELETE FROM morpholog.schema_migrations WHERE version >= $1")
-        .bind(BASELINE_VERSION)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let with_older = morpholog_postgres::require_current_schema(&pool).await;
-    let status = morpholog_postgres::migration_status(&pool).await;
-    let applied = morpholog_postgres::apply_migrations(&pool).await;
-    sqlx::raw_sql("DELETE FROM morpholog.schema_migrations")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let with_no_record = morpholog_postgres::require_current_schema(&pool).await;
+        let mut outcomes = vec![
+            morpholog_postgres::require_current_schema(&pool).await,
+            morpholog_postgres::migration_status(&pool)
+                .await
+                .map(|_| ()),
+        ];
+        // Migrating a database that is only behind would change it.
+        if !matches!(expected, Told::Behind) {
+            outcomes.push(
+                morpholog_postgres::apply_migrations(&pool)
+                    .await
+                    .map(|_| ()),
+            );
+        }
+        told.push((versions, expected, outcomes));
+    }
     sqlx::raw_sql("ALTER TABLE morpholog.schema_migrations RENAME TO schema_migrations_away")
         .execute(&pool)
         .await
@@ -328,10 +334,13 @@ async fn a_database_below_the_baseline_is_refused_by_name() {
     let with_no_table = morpholog_postgres::require_current_schema(&pool).await;
     // Put the whole record back before asserting, so a failure cannot leave
     // the shared database below the baseline.
-    sqlx::raw_sql("ALTER TABLE morpholog.schema_migrations_away RENAME TO schema_migrations")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(
+        "ALTER TABLE morpholog.schema_migrations_away RENAME TO schema_migrations;
+         DELETE FROM morpholog.schema_migrations;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     for (version, name) in record {
         sqlx::query("INSERT INTO morpholog.schema_migrations (version, name) VALUES ($1, $2)")
             .bind(version)
@@ -344,51 +353,43 @@ async fn a_database_below_the_baseline_is_refused_by_name() {
         .await
         .expect("current again");
 
-    for outcome in hand_changed {
-        let err = outcome.unwrap_err();
-        let rendered = err.to_string();
-        assert!(
-            matches!(
-                err,
-                morpholog_postgres::PgError::MigrationRecordAltered { .. }
-            ) && rendered.contains(&format!("but not migration {BASELINE_VERSION}"))
-                && !rendered.contains("upgrade"),
-            "{err:?}"
-        );
-    }
-    for (case, outcome) in [
-        ("require", with_older.map(|()| "ok".to_string())),
-        ("status", status.map(|r| format!("{r:?}"))),
-        ("apply", applied.map(|r| format!("{r:?}"))),
-    ] {
-        let err = outcome.unwrap_err();
-        assert!(
-            matches!(
-                &err,
-                morpholog_postgres::PgError::SchemaBelowBaseline { recorded: Some(v), baseline }
-                    if *v == BASELINE_VERSION - 1 && *baseline == BASELINE_VERSION
-            ),
-            "{case}: {err:?}"
-        );
-        let rendered = err.to_string();
-        assert!(
-            rendered.contains("v0.0.14") && rendered.contains("morpholog migrate"),
-            "{case}: {rendered}"
-        );
-    }
-    for (case, outcome) in [("no record", with_no_record), ("no table", with_no_table)] {
-        let err = outcome.unwrap_err();
-        assert!(
-            matches!(
-                &err,
-                morpholog_postgres::PgError::SchemaBelowBaseline { recorded: None, .. }
-            ),
-            "{case}: {err:?}"
-        );
-        assert!(
-            err.to_string().contains("records no migration"),
-            "{case}: {err}"
-        );
+    told.push((
+        Vec::new(),
+        Told::Older(None, "v0.0.14"),
+        vec![with_no_table],
+    ));
+    for (versions, expected, outcomes) in told {
+        let case = format!("{versions:?} should be {expected:?}");
+        for (asked, outcome) in outcomes.into_iter().enumerate() {
+            let said = outcome.as_ref().err().map(ToString::to_string);
+            let said = said.unwrap_or_default();
+            match (&expected, &outcome) {
+                (
+                    Told::Older(newest, release),
+                    Err(PgError::SchemaBelowBaseline { recorded, baseline }),
+                ) => {
+                    assert_eq!((recorded, *baseline), (newest, BASELINE_VERSION), "{case}");
+                    assert!(
+                        said.contains(&format!("a {release} binary (`morpholog migrate`)")),
+                        "{case}: {said}"
+                    );
+                }
+                (
+                    Told::Altered(recorded, missing),
+                    Err(PgError::MigrationRecordAltered {
+                        newest,
+                        missing: gap,
+                    }),
+                ) => {
+                    assert_eq!((newest, gap), (recorded, missing), "{case}");
+                    assert!(!said.contains("upgrade"), "{case}: {said}");
+                }
+                (Told::Behind, Err(PgError::SchemaBehind { .. })) if asked == 0 => {}
+                (Told::Behind, Ok(())) if asked == 1 => {}
+                (Told::Current, Ok(())) => {}
+                _ => panic!("{case}: {outcome:?}"),
+            }
+        }
     }
 }
 
@@ -527,7 +528,7 @@ async fn schema_but_order(pool: &PgPool) -> Vec<String> {
     schema
 }
 
-/// A database v0.0.14 provisioned, migrated to the head, has the schema a
+/// A database v0.0.17 provisioned, migrated to the head, has the schema a
 /// fresh `init` builds, but for the order of its columns, which its
 /// history decides: a column a migration adds lands last. The check that
 /// holds every migration beyond the baseline to the schema file.
@@ -603,7 +604,7 @@ async fn a_baseline_database_migrated_to_the_head_has_the_fresh_schema() {
 /// `decimal_div_v1`, which rounded a quotient to 28 places where the
 /// kernel's quotient is now exact. Migrated, such a view fails naming the
 /// fix instead of keeping the old answer; a view that does not divide
-/// reads as before. The real chronology: a database at migration 33 with
+/// reads as before. The real chronology: a database v0.0.17 made with
 /// the view applied, then the migration, then the reads.
 #[tokio::test]
 async fn a_view_that_divided_before_the_migration_fails_naming_the_fix() {
@@ -628,42 +629,10 @@ async fn a_view_that_divided_before_the_migration_fails_naming_the_fix() {
     ))
     .unwrap();
 
-    // The database as migration 33 left it: the division of migration 026,
-    // none of the fraction functions 34 creates, and no record of 34 or
-    // anything after it.
-    morpholog_postgres::initialise_schema(&pool).await.unwrap();
-    sqlx::raw_sql(
-        "DROP FUNCTION morpholog.decimal_div_v1(numeric, numeric);
-         DROP AGGREGATE morpholog.rat_sum_v1(numeric[]);
-         DROP FUNCTION morpholog.rat_sum_final_v1(numeric[]),
-             morpholog.rat_sum_step_v1(numeric[], numeric[]),
-             morpholog.rat_tagged_v1(numeric[], text),
-             morpholog.rat_decimal_v1(numeric[]),
-             morpholog.rat_round_v1(numeric[], numeric[]),
-             morpholog.rat_max_v1(numeric[], numeric[]),
-             morpholog.rat_min_v1(numeric[], numeric[]),
-             morpholog.rat_abs_v1(numeric[]),
-             morpholog.rat_cmp_v1(numeric[], numeric[]),
-             morpholog.rat_rem_v1(numeric[], numeric[]),
-             morpholog.rat_div_v1(numeric[], numeric[]),
-             morpholog.rat_mul_v1(numeric[], numeric[]),
-             morpholog.rat_sub_v1(numeric[], numeric[]),
-             morpholog.rat_add_v1(numeric[], numeric[]),
-             morpholog.dec_budget_v1(numeric),
-             morpholog.rat_v1(numeric),
-             morpholog.rat_norm_v1(numeric, numeric);
-         ALTER TABLE morpholog.outbox DROP COLUMN lease_count;
-         DELETE FROM morpholog.schema_migrations WHERE version >= 34;",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    common::run_sql(&pool, common::UNDO_42).await;
-    before_the_claim_key(&pool).await;
-    sqlx::raw_sql(include_str!("../sql/migrations/026_decimal_arithmetic.sql"))
+    sqlx::raw_sql(BASELINE_SCHEMA)
         .execute(&pool)
         .await
-        .expect("migration 026's division");
+        .expect("the baseline schema");
     sqlx::raw_sql(
         "CREATE SCHEMA old_views;
          CREATE VIEW old_views.shares AS SELECT morpholog.decimal_div_v1(1, 3) AS share;
@@ -693,10 +662,10 @@ async fn a_view_that_divided_before_the_migration_fails_naming_the_fix() {
     .unwrap();
 
     assert_eq!(before, "0.3333333333333333333333333333");
-    let report = report.expect("the database at 33 migrates");
+    let report = report.expect("the baseline migrates");
     assert_eq!(
         report.applied.iter().map(|m| m.version).collect::<Vec<_>>(),
-        (34..=morpholog_postgres::head_version()).collect::<Vec<_>>()
+        (BASELINE_VERSION + 1..=morpholog_postgres::head_version()).collect::<Vec<_>>()
     );
     let error = share.expect_err("the old quotient is not read").to_string();
     assert!(
@@ -706,12 +675,12 @@ async fn a_view_that_divided_before_the_migration_fails_naming_the_fix() {
     assert_eq!(total.unwrap(), "4.0");
 }
 
-/// The upgrade a v0.0.14 deployment makes: its database is behind this
-/// binary until migrated and says so; migrated, it keeps the bindings a
-/// refused gate was judged under, which the baseline's constraint
-/// forbade, and reads them back.
+/// The upgrade a v0.0.17 deployment makes: its database is behind this
+/// binary until migrated and says so; migrated, it reads back a refusal
+/// the old release logged, and logs a new one with the values it was
+/// judged under.
 #[tokio::test]
-async fn a_baseline_database_is_behind_until_migrated_and_then_keeps_a_gate_witness() {
+async fn a_baseline_database_is_behind_until_migrated_and_then_logs_refusals() {
     let Ok(base) = std::env::var("DATABASE_URL") else {
         return;
     };
@@ -733,7 +702,7 @@ async fn a_baseline_database_is_behind_until_migrated_and_then_keeps_a_gate_witn
     sqlx::raw_sql(BASELINE_SCHEMA)
         .execute(&pool)
         .await
-        .expect("the v0.0.14 schema");
+        .expect("the baseline schema");
 
     // A refusal the old release logged, in its own shape: it survives the
     // upgrade with nothing it did not carry.
@@ -746,7 +715,7 @@ async fn a_baseline_database_is_behind_until_migrated_and_then_keeps_a_gate_witn
     )
     .execute(&pool)
     .await
-    .expect("a row in the v0.0.14 shape");
+    .expect("a row in the old shape");
     let behind = morpholog_postgres::require_current_schema(&pool).await;
     let report = morpholog_postgres::apply_migrations(&pool).await;
     let outcome = {
@@ -800,7 +769,7 @@ async fn a_baseline_database_is_behind_until_migrated_and_then_keeps_a_gate_witn
             behind,
             Err(morpholog_postgres::PgError::SchemaBehind { .. })
         ),
-        "a v0.0.14 database is behind this binary: {behind:?}"
+        "a baseline database is behind this binary: {behind:?}"
     );
     let report = report.expect("the baseline migrates");
     assert_eq!(
@@ -833,7 +802,7 @@ async fn a_baseline_database_is_behind_until_migrated_and_then_keeps_a_gate_witn
         rows[1].witness.is_none()
             && rows[1].compared.is_none()
             && rows[1].compared_branches.is_none(),
-        "a row from before the columns decodes with them absent"
+        "a row that carried neither decodes with them absent"
     );
 }
 
@@ -1559,4 +1528,156 @@ async fn migration_040_counts_leases_from_zero_on_a_row_with_attempts() {
     .unwrap();
     assert!(!rows.is_empty());
     assert!(rows.iter().all(|r| *r == (0, 3)), "{rows:?}");
+}
+
+/// A database of this test's own, made from the baseline schema, and the
+/// pool that drops it.
+async fn baseline_database(label: &str) -> (PgPool, PgPool, String) {
+    let base = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    let name = format!("morpholog_{label}_{}", std::process::id());
+    let connect =
+        |db: &str| morpholog_postgres::with_connection_defaults(&with_database(&base, db));
+    let admin = PgPool::connect(&connect("postgres")).await.unwrap();
+    drop_database(&admin, &name).await;
+    ddl(&admin, format!("CREATE DATABASE {name}"))
+        .await
+        .unwrap();
+    let pool = PgPool::connect(&connect(&name)).await.unwrap();
+    sqlx::raw_sql(BASELINE_SCHEMA).execute(&pool).await.unwrap();
+    (pool, admin, name)
+}
+
+async fn drop_database(admin: &PgPool, name: &str) {
+    ddl(
+        admin,
+        format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+    )
+    .await
+    .unwrap();
+}
+
+async fn newest_recorded(pool: &PgPool) -> i32 {
+    sqlx::query_scalar("SELECT max(version) FROM morpholog.schema_migrations")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_second_runner_is_refused_while_one_holds_the_lock() {
+    let (pool, admin, name) = baseline_database("runner").await;
+    let mut holder = pool.acquire().await.unwrap();
+    let lock = async |held: &mut sqlx::PgConnection, call: &str| {
+        sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!("SELECT {call}($1)")))
+            .bind(morpholog_postgres::MIGRATION_LOCK_KEY)
+            .fetch_one(held)
+            .await
+            .unwrap()
+    };
+    assert!(lock(&mut holder, "pg_try_advisory_lock").await);
+    let refused = morpholog_postgres::apply_migrations(&pool).await;
+    let after_refusal = newest_recorded(&pool).await;
+    assert!(lock(&mut holder, "pg_advisory_unlock").await);
+    drop(holder);
+    let alone = morpholog_postgres::apply_migrations(&pool).await;
+    pool.close().await;
+    drop_database(&admin, &name).await;
+
+    assert!(
+        matches!(refused, Err(PgError::MigrationRunning)),
+        "{refused:?}"
+    );
+    assert_eq!(after_refusal, BASELINE_VERSION, "it changed nothing");
+    assert!(alone.unwrap().is_current());
+}
+
+/// Another runner finishes between this one's first look at the database
+/// and its lock. What it saw pending is done, so it applies nothing.
+#[tokio::test]
+async fn a_runner_looks_again_once_it_holds_the_lock() {
+    let (pool, admin, name) = baseline_database("reread").await;
+    let other = pool.clone();
+    let report =
+        morpholog_postgres::apply_migrations_paused(&pool, &LockPolicy::default(), async move {
+            morpholog_postgres::apply_migrations(&other).await.unwrap();
+        })
+        .await;
+    pool.close().await;
+    drop_database(&admin, &name).await;
+    let report = report.unwrap();
+    assert!(
+        report.applied.is_empty() && report.is_current(),
+        "{report:?}"
+    );
+}
+
+/// Each migration is saved with its own record, so a run that stops half
+/// way leaves a database that says exactly how far it got, and the next
+/// run does the rest.
+#[tokio::test]
+async fn a_run_that_stops_between_migrations_is_finished_by_the_next() {
+    let (pool, admin, name) = baseline_database("resume").await;
+    // Migration 31 makes this table, so its own transaction fails.
+    let in_the_way = "morpholog.deployment_identity";
+    ddl(&pool, format!("CREATE TABLE {in_the_way} (n int)"))
+        .await
+        .unwrap();
+    let stopped = morpholog_postgres::apply_migrations(&pool).await;
+    let reached = newest_recorded(&pool).await;
+    ddl(&pool, format!("DROP TABLE {in_the_way}"))
+        .await
+        .unwrap();
+    let finished = morpholog_postgres::apply_migrations(&pool).await;
+    pool.close().await;
+    drop_database(&admin, &name).await;
+
+    let why = stopped.expect_err("the table is in the way").to_string();
+    assert!(why.contains("already exists"), "{why}");
+    assert_eq!(reached, 30, "29 and 30 are saved, 31 is not");
+    let finished = finished.unwrap();
+    assert!(finished.is_current(), "{finished:?}");
+    assert_eq!(
+        finished
+            .applied
+            .iter()
+            .map(|m| m.version)
+            .collect::<Vec<_>>(),
+        (31..=morpholog_postgres::head_version()).collect::<Vec<_>>()
+    );
+}
+
+/// A database that already dropped the stored copies and still has the
+/// progress table, as a build between the two migrations left it. Only the
+/// pending removal is asked about, and it is still asked about.
+#[tokio::test]
+async fn a_removal_is_checked_when_it_is_the_only_one_pending() {
+    let (pool, admin, name) = baseline_database("onlylast").await;
+    morpholog_postgres::apply_migrations(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "DELETE FROM morpholog.schema_migrations WHERE version = 44;
+         CREATE TABLE morpholog.migration_progress (step text);
+         CREATE VIEW public.progress AS SELECT step FROM morpholog.migration_progress;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let refused = morpholog_postgres::apply_migrations(&pool).await;
+    ddl(&pool, "DROP VIEW public.progress".to_string())
+        .await
+        .unwrap();
+    let applied = morpholog_postgres::apply_migrations(&pool).await;
+    pool.close().await;
+    drop_database(&admin, &name).await;
+
+    let said = refused.expect_err("a view reads the table").to_string();
+    assert!(said.contains("DROP VIEW public.progress;"), "{said}");
+    assert_eq!(
+        applied
+            .unwrap()
+            .applied
+            .iter()
+            .map(|m| m.version)
+            .collect::<Vec<_>>(),
+        [44]
+    );
 }

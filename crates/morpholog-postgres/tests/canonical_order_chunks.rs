@@ -13,9 +13,10 @@ mod common;
 use common::{commit_entry, reset_db, test_pool};
 use morpholog_core::ClaimInstance;
 use morpholog_core::EvalValue;
+use morpholog_postgres::testing::{CHUNK_BYTES, CHUNK_CLAIMS, write_activation_record_with};
 use morpholog_postgres::{
-    CHUNK_BYTES, CHUNK_CLAIMS, Operation, OperationKind, PgError, PgPool, VerifyOutcome,
-    arguments_hash, read_claims_at, testing, verify_replay, write_activation_record_with,
+    Operation, OperationKind, PgError, PgPool, VerifyOutcome, arguments_hash, read_claims_at,
+    testing, verify_replay,
 };
 use morpholog_test_support::subj;
 use uuid::Uuid;

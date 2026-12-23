@@ -1747,27 +1747,6 @@
           "type": "array",
           "minItems": 1,
           "items": { "type": "string" }
-        },
-        "activation_preflight": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "state", "steps_done", "legacy_rows", "legacy_rows_prepared", "audit_bytes",
-            "live_claims", "baseline_bytes",
-            "estimated_preparation_ms", "estimated_writer_pause_ms", "refusals"
-          ],
-          "properties": {
-            "state": { "type": "string", "enum": ["pending", "preparing", "ready"] },
-            "steps_done": { "type": "array", "items": { "type": "string" } },
-            "legacy_rows": { "type": "integer", "minimum": 0 },
-            "legacy_rows_prepared": { "type": "integer", "minimum": 0 },
-            "audit_bytes": { "type": "integer", "minimum": 0 },
-            "live_claims": { "type": "integer", "minimum": 0 },
-            "baseline_bytes": { "type": "integer", "minimum": 0 },
-            "estimated_preparation_ms": { "type": "integer", "minimum": 0 },
-            "estimated_writer_pause_ms": { "type": "integer", "minimum": 0 },
-            "refusals": { "type": "array", "items": { "type": "string" } }
-          }
         }
       }
     },
@@ -2047,7 +2026,7 @@
       }
     },
     "preflight_code": {
-      "description": "Why a report could not be produced. connect_failed: no connection. not_initialised: no morpholog schema. schema_below_baseline: made by a release before the baseline; migrate it with that release first. schema_ahead: migrated by a newer binary. schema_behind: migrations pending; run migrate. schema_record_altered: the migration record holds a later version without the baseline, which no release writes; investigate it rather than migrate.",
+      "description": "Why a report could not be produced. connect_failed: no connection. not_initialised: no morpholog schema. schema_below_baseline: made by a release before the baseline; migrate it with that release first. schema_ahead: migrated by a newer binary. schema_behind: migrations pending; run migrate. schema_record_altered: the migration record holds a later version without one that comes before it, which no release writes; investigate it rather than migrate.",
       "enum": [
         "connect_failed",
         "not_initialised",

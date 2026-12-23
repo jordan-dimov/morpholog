@@ -1,12 +1,12 @@
 {
   "applied": [],
   "below_baseline": {
-    "baseline": 23,
-    "recorded": 19,
-    "upgrade_with": "0.0.14"
+    "baseline": 28,
+    "recorded": 25,
+    "upgrade_with": "0.0.24"
   },
-  "binary_version": 25,
+  "binary_version": 43,
   "pending": [],
-  "recorded_version_after": 19,
-  "recorded_version_before": 19
+  "recorded_version_after": 25,
+  "recorded_version_before": 25
 }

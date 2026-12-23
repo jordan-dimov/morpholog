@@ -10,6 +10,10 @@ use jiff::Timestamp;
 
 use crate::{Deliverer, DeliveryOutcome, OutboxRow};
 
+mod activation;
+
+pub use activation::{CHUNK_BYTES, CHUNK_CLAIMS, write_activation_record_with};
+
 /// The one reset for a disposable test database: every governed table.
 /// The test suites and the bench's `--reset` all use it, so a governed
 /// table added to the schema must be added here.
@@ -24,7 +28,7 @@ pub async fn reset_database(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
 /// [`reset_database`] as a database stood before the canonical order:
 /// the ordering and fit triggers off, so a test can write the rows an older binary
 /// wrote, and claims keyed by their text, which the baseline's order
-/// follows. [`activate`] then does what the migration does.
+/// follows. [`activate`] then does what the migration did.
 pub async fn reset_before_activation(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
     use crate::error::classify;
     let mut tx = pool.begin().await.map_err(classify)?;
@@ -78,11 +82,11 @@ pub async fn key_claims_by_text(pool: &sqlx::PgPool) -> Result<(), crate::PgErro
 }
 
 /// Turn the ordering trigger back on and write the activation over
-/// the rows already in the log, as migration 27 does, key claims by value,
+/// the rows already in the log, as migration 27 did, key claims by value,
 /// as migration 38 does, then check programmes, as migration 42 does, with
 /// the claims of the rows taken as they are.
 pub async fn activate(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
-    activate_in_chunks_of(pool, crate::activation::CHUNK_CLAIMS).await?;
+    activate_in_chunks_of(pool, CHUNK_CLAIMS).await?;
     key_claims_by_value(pool).await?;
     sqlx::raw_sql("ALTER TABLE morpholog.audit ENABLE TRIGGER audit_program_fits")
         .execute(pool)
@@ -91,12 +95,11 @@ pub async fn activate(pool: &sqlx::PgPool) -> Result<(), crate::PgError> {
     accept_seeded_claims(pool).await
 }
 
-/// What migration 27 does, the baseline in chunks of `claims`.
+/// What migration 27 did, the baseline in chunks of `claims`.
 pub(crate) async fn activate_in_chunks_of(
     pool: &sqlx::PgPool,
     claims: usize,
 ) -> Result<(), crate::PgError> {
-    use crate::activation::{CHUNK_BYTES, write_activation_record_with};
     use crate::error::classify;
     let mut tx = pool.begin().await.map_err(classify)?;
     sqlx::raw_sql(

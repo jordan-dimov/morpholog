@@ -548,9 +548,9 @@ class Migrations(unittest.TestCase):
         self.assertEqual(report.pending, [])
         self.assertFalse(report.is_current)
         assert report.below_baseline is not None
-        self.assertEqual(report.below_baseline.baseline, 23)
-        self.assertEqual(report.below_baseline.recorded, 19)
-        self.assertEqual(report.below_baseline.upgrade_with, "0.0.14")
+        self.assertEqual(report.below_baseline.baseline, 28)
+        self.assertEqual(report.below_baseline.recorded, 25)
+        self.assertEqual(report.below_baseline.upgrade_with, "0.0.24")
 
     def test_a_database_recording_no_migration_is_below_the_baseline(self):
         report = envelopes.MigrationReport.from_json(
