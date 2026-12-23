@@ -64,8 +64,11 @@ The binary moves, the programmes do not. The full account is
    steps 5 and 6 refuse and apply nothing, so the old binary still works.
    Step 12 brings the generated views back; recreate yours after it, and
    give the grants again.
-5. Optional: `morpholog migrate --prepare --database-url "$DATABASE_URL"`
-   ahead of the window, so the window holds only the cutover.
+5. Only from v0.0.16 or before, and optional:
+   `morpholog migrate --prepare --database-url "$DATABASE_URL"` ahead of
+   the window, so the window holds only the cutover. From v0.0.17 on that
+   cutover is already done, so `--prepare` would apply every pending
+   migration, and the old binary could no longer open the database.
 6. `morpholog migrate --database-url "$DATABASE_URL"`. It re-applies the
    privilege floor, so a narrowed grant takes effect here. It always ends
    with a hint to run `provision indexes --check`: it cannot see the
