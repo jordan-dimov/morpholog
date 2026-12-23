@@ -3322,6 +3322,63 @@ async fn a_check_over_many_cases_agrees_with_the_kernel() {
     );
 }
 
+/// Two cases that share one column and differ in two others. The two that
+/// differ must still be read as pairs: a stored violation that mixes one
+/// case's item with the other's price belongs to neither case, and the
+/// kernel admits the act.
+#[tokio::test]
+async fn cases_that_share_a_column_keep_the_others_in_pairs() {
+    let program = morpholog_surface::parse_program(
+        "program prices
+predicate Listed(book: Subject, item: Subject)
+predicate Price(book: Subject, item: Subject, amount: Decimal)
+invariant listed_items_cost_one:
+    Listed(b, i) and Price(b, i, p) implies p = 1
+transformation price_two(book, i1, p1, i2, p2):
+    admit Price(book, i1, p1)
+    admit Price(book, i2, p2)
+",
+    )
+    .expect("parses");
+    let validated = program.validated().expect("validates");
+    let sql_set = compile_invariants(&validated).expect("compiles");
+    let prepared = PreparedProgram::new(program).expect("valid");
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    insert_rows(
+        &pool,
+        "Listed",
+        &[serde_json::json!([subject("book"), subject("a")])],
+    )
+    .await;
+    // Inherited, bypassing the kernel: (book, a, 2) already violates.
+    insert_rows(
+        &pool,
+        "Price",
+        &[serde_json::json!([
+            subject("book"),
+            subject("a"),
+            decimal("2")
+        ])],
+    )
+    .await;
+    let act = |p1, p2| vec![subj("book"), subj("a"), dec(p1), subj("c"), dec(p2)];
+
+    let obs = observe(&pool, &prepared, &sql_set, "price_two", act(1, 2)).await;
+    assert!(
+        matches!(obs.kernel, Some(Outcome::Accepted { .. })) && obs.stage2.is_none(),
+        "(a, 1) and (c, 2) leave (a, 2) alone: kernel {:?}, case-bound {:?}",
+        obs.kernel,
+        summarise(&obs.stage2)
+    );
+    let obs = observe(&pool, &prepared, &sql_set, "price_two", act(3, 2)).await;
+    assert_eq!(
+        governed_contract(&obs),
+        Ok(false),
+        "(a, 3) is refused as the kernel refuses it"
+    );
+}
+
 /// Outer rows each summing over a body that compares (#802). One sums
 /// past the decimal range with a well-typed body; the other's body meets
 /// a subject where it orders a quantity. The kernel evaluates the whole
