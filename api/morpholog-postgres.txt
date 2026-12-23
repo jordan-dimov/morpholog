@@ -636,9 +636,8 @@ pub morpholog_postgres::PgError::LockNotAcquired
 pub morpholog_postgres::PgError::LockNotAcquired::attempts: u32
 pub morpholog_postgres::PgError::LockNotAcquired::statement: alloc::string::String
 pub morpholog_postgres::PgError::MigrationRecordAltered
-pub morpholog_postgres::PgError::MigrationRecordAltered::baseline: i32
+pub morpholog_postgres::PgError::MigrationRecordAltered::missing: i32
 pub morpholog_postgres::PgError::MigrationRecordAltered::newest: i32
-pub morpholog_postgres::PgError::MigrationRecordAltered::release: &'static str
 pub morpholog_postgres::PgError::MigrationRunning
 pub morpholog_postgres::PgError::NoCheckpoint
 pub morpholog_postgres::PgError::NoProgramNamed

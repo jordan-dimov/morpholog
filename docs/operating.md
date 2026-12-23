@@ -43,24 +43,37 @@ on the live database.
 1. Stop every process on the database: resident sessions, `serve`, outbox
    workers, the service. A process that keeps running writes under the old schema
    until it restarts.
-2. With the old binary, save a checkpoint for step 7:
-   `morpholog audit checkpoint --database-url "$DATABASE_URL" > before-upgrade.json`.
-   If your checkpoints are signed, sign this one too. Keep the file away
-   from the database's host: anyone who can rewrite the database could
-   rewrite a copy kept next to it. Then back up:
-   `pg_dump "$DATABASE_URL" > before-upgrade.sql`. In that order, so a
-   restored backup holds the checkpoint and still verifies against it.
+2. With the old binary, save a checkpoint for step 7, then back up. In that
+   order, so a restored backup holds the checkpoint and still verifies
+   against it:
+
+   ```bash
+   morpholog audit checkpoint --database-url "$DATABASE_URL" > checkpoint.new &&
+     mv checkpoint.new before-upgrade.json &&
+     pg_dump "$DATABASE_URL" > backup.new &&
+     mv backup.new before-upgrade.sql
+   ```
+
+   Each goes to a new name first: `>` empties its file even when the command
+   fails, and would destroy a good copy. If your checkpoints are signed, sign
+   this one too. Keep the checkpoint away from the database's host: anyone
+   who can rewrite the database could rewrite a copy kept next to it. If the
+   old binary refuses because the database is at migration 26, someone ran
+   `migrate --prepare`: keep the files you already have, and follow
+   [a database that was prepared](install.md#a-database-that-was-prepared).
 3. With the new binary, `morpholog migrate --check --database-url "$DATABASE_URL"`.
    It only reads. Exit 1 until the schema is current. `below_baseline`
    means the database is from before v0.0.17 and needs another release
-   first ([two steps](install.md#upgrading-an-existing-database)).
+   first ([two steps](install.md#upgrading-an-existing-database)). This
+   binary then cannot yet say which views stand in the way: `drop_first` is
+   absent, whatever reads those tables.
    From v0.0.24 or before it may report `drop_first`: the statements
    that drop the views still reading a table this release removes, most
    often the stored copies of derived claims. They name every such view,
    your own over a generated one included. Save the definition and the grants of each view
    that is yours.
 4. Try the release on a copy first. Required when step 3 reports
-   `drop_first`, and when the release notes say the semantics version
+   `below_baseline` or `drop_first`, and when the release notes say the semantics version
    moved, since what changes on the copy changes on the live database too.
    Otherwise optional, to time the migration of a large record. Make an
    empty database on the same server, since the backup names its roles, and
@@ -90,7 +103,14 @@ on the live database.
    Steps 2 to 4 change nothing in the live database but the checkpoint, so
    the trial can come days before the window, with everything still
    running. Take a new checkpoint and backup in the window.
-5. Run the statements step 3 listed as `drop_first`, if any. Until then
+5. Under `below_baseline`, take the first step now, with the v0.0.24 binary:
+   `migrate --check`, then `migrate`. Go on to its `migrate` only when
+   `activation_preflight` lists no `refusals` and nothing warns of other
+   sessions. With a prepared transaction open, for one, it saves migration 26
+   and then stops, and from there the old binary is refused. Then repeat step 3 with the new binary.
+   It can now list `drop_first`.
+
+   Run the statements step 3 listed as `drop_first`, if any. Until then
    `migrate` refuses and applies nothing, so the old binary still works.
    Step 12 brings the generated views back. Then
    `morpholog migrate --database-url "$DATABASE_URL"`. It re-applies the

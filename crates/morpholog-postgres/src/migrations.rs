@@ -20,18 +20,17 @@ use sqlx::{Connection as _, PgPool};
 /// The migration every database must record: v0.0.17's head.
 pub const BASELINE_VERSION: i32 = 28;
 
-/// Every baseline so far, with the release whose head it was. Every later
-/// release records it, so a record that holds a later migration without it
-/// was changed by hand.
-const BASELINES: [(i32, &str); 2] = [(23, "0.0.14"), (BASELINE_VERSION, "0.0.17")];
+/// The migration v0.0.24 starts from: v0.0.14's head. Every release since
+/// records it and each one after it, up to its own head.
+const FIRST_CARRIED: i32 = 23;
 
 /// The release whose `migrate` takes a database below the baseline
 /// forward. v0.0.24 is the last that starts from migration 23. A database
 /// below that one needs v0.0.14 first, and is then told v0.0.24.
 pub(crate) fn upgrade_with(recorded: Option<i32>) -> &'static str {
     match recorded {
-        Some(newest) if newest >= BASELINES[0].0 => "0.0.24",
-        _ => BASELINES[0].1,
+        Some(newest) if newest >= FIRST_CARRIED => "0.0.24",
+        _ => "0.0.14",
     }
 }
 
@@ -314,14 +313,11 @@ pub async fn migration_status(pool: &PgPool) -> Result<MigrationReport, PgError>
     let recorded = rows.iter().map(|r| r.version).max();
     // Asked first: no release's `migrate` is the remedy for a record no
     // release wrote.
-    for (baseline, release) in BASELINES {
-        if let Some(newest) = recorded.filter(|v| *v > baseline && !records(baseline)) {
-            return Err(PgError::MigrationRecordAltered {
-                newest,
-                baseline,
-                release,
-            });
-        }
+    if let Some(newest) = recorded
+        && let Some(missing) =
+            (FIRST_CARRIED..=newest.min(BASELINE_VERSION)).find(|version| !records(*version))
+    {
+        return Err(PgError::MigrationRecordAltered { newest, missing });
     }
     if !records(BASELINE_VERSION) {
         return Err(PgError::SchemaBelowBaseline {

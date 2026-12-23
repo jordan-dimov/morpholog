@@ -186,16 +186,50 @@ release to upgrade with first:
 - older than that: v0.0.14's `migrate` first, then v0.0.24's, then this
   one's.
 
-Both steps belong in one window, after the checkpoint and the backup, with
-every process stopped. In between, ask with this binary's `migrate --check`,
-as step 3 of [the checklist](operating.md#upgrading-to-a-new-release) does,
-and go on from there. If it reports
+Try both steps on a copy first, always. Only after the first can this binary
+see which views have to be dropped, so without a trial you would learn it in
+the window. Before each `migrate` comes the same binary's `migrate --check`.
+v0.0.24's reports `activation_preflight`: its `refusals` name an open
+prepared transaction, or a session your login cannot see, and must be empty
+before you go on.
+
+Then both steps belong in one window, after the checkpoint and the backup,
+with every process stopped. In between, ask with this binary's
+`migrate --check`, as step 5 of
+[the checklist](operating.md#upgrading-to-a-new-release) does, and go on
+from there. If it reports
 `recorded_version_before` 41, v0.0.24 has done its part, even if it ended
 with an error. It does that when the deployment has roles of its own and
 someone dropped its `morpholog_read` schema, which v0.0.16's guide allowed:
 it saves every migration, then fails granting on that schema with
 `schema "morpholog_read" does not exist`. This binary's `migrate` makes the
 grants.
+
+### A database that was prepared
+
+`migrate --prepare`, in v0.0.17 to v0.0.24, left a database at migration 26.
+`migrate --check` shows it as `below_baseline` with `recorded` 26. No
+released binary takes a checkpoint of such a database or verifies it: the old
+one is behind it, and the newer ones are ahead of it. Finish the upgrade:
+
+1. Keep the checkpoint and the backup from before `--prepare`, and write over
+   neither. They are what the finished upgrade is held to, and the way back.
+2. Copy the database as it is now, under another name:
+   `pg_dump "$DATABASE_URL" > prepared.sql`.
+3. In an empty trial database, restore `prepared.sql`. Skip the old binary's
+   `audit verify`, which cannot open it. Run
+   [step 5](operating.md#upgrading-to-a-new-release) of the checklist, which
+   starts with v0.0.24, and the steps after it. Step 7 verifies against the
+   checkpoint you kept.
+4. When the trial passes, do the same on the live database, with every
+   process stopped.
+
+To go back instead, restore the backup from before `--prepare` and start the
+old binary. If you have
+no checkpoint from before, step 7 without `--anchor-file` still shows that
+the record agrees with itself, but not that nobody rewrote both.
+
+### Going back, and who may migrate
 
 Rollback is restoring the backup. It is never running an older binary
 against a migrated database: every command that opens the database refuses

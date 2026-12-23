@@ -2026,7 +2026,7 @@
       }
     },
     "preflight_code": {
-      "description": "Why a report could not be produced. connect_failed: no connection. not_initialised: no morpholog schema. schema_below_baseline: made by a release before the baseline; migrate it with that release first. schema_ahead: migrated by a newer binary. schema_behind: migrations pending; run migrate. schema_record_altered: the migration record holds a later version without the baseline, which no release writes; investigate it rather than migrate.",
+      "description": "Why a report could not be produced. connect_failed: no connection. not_initialised: no morpholog schema. schema_below_baseline: made by a release before the baseline; migrate it with that release first. schema_ahead: migrated by a newer binary. schema_behind: migrations pending; run migrate. schema_record_altered: the migration record holds a later version without one that comes before it, which no release writes; investigate it rather than migrate.",
       "enum": [
         "connect_failed",
         "not_initialised",

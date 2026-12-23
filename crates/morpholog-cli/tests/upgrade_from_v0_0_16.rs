@@ -186,6 +186,13 @@ async fn a_database_v0_0_16_wrote_upgrades_through_v0_0_24_and_verifies() {
     let exported = run(&old, url, &["audit", "export"]);
     assert!(exported.status.success());
     std::fs::write(&*pack, &exported.stdout).unwrap();
+    // A view this binary makes them drop, which it can only see once the
+    // first step is done.
+    let pool = PgPool::connect(url).await.unwrap();
+    sqlx::raw_sql("CREATE VIEW public.mine AS SELECT * FROM morpholog_read.derived_claims")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     // This binary changes nothing and names the release to use.
     let refused = run(new(), url, &["migrate"]);
@@ -194,6 +201,12 @@ async fn a_database_v0_0_16_wrote_upgrades_through_v0_0_24_and_verifies() {
     let still_theirs = propose(&old, url, &file, "admit_x", "c");
     let first_step = json(&run(&middle, url, &["migrate"]));
     let (ready_between, between) = check(url);
+    let too_soon = run(new(), url, &["migrate"]);
+    sqlx::raw_sql("DROP VIEW public.mine;")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
     let second_step = json(&run(new(), url, &["migrate"]));
     let (ready, _) = check(url);
 
@@ -222,6 +235,13 @@ async fn a_database_v0_0_16_wrote_upgrades_through_v0_0_24_and_verifies() {
     );
     assert_eq!(below["below_baseline"]["recorded"], 25, "{below}");
     assert_eq!(below["below_baseline"]["upgrade_with"], "0.0.24", "{below}");
+    assert!(below["drop_first"].is_null(), "{below}");
+    assert_eq!(
+        between["drop_first"],
+        serde_json::json!(["DROP VIEW public.mine;"]),
+        "{between}"
+    );
+    assert!(!too_soon.status.success(), "the view is still there");
     assert_eq!(json(&still_theirs)["status"], "committed");
     assert_eq!(first_step["recorded_version_after"], 41, "{first_step}");
     assert!(!ready_between, "{between}");
@@ -282,6 +302,55 @@ async fn a_database_v0_0_16_wrote_upgrades_through_v0_0_24_and_verifies() {
         !old_refused.status.success() && said.contains("older than the database"),
         "{said}"
     );
+}
+
+/// A database `migrate --prepare` left at migration 26 opens under no
+/// released binary, so no checkpoint of it can be taken. The one from
+/// before is what the finished upgrade is verified against.
+#[tokio::test(flavor = "current_thread")]
+async fn a_prepared_database_is_finished_by_v0_0_24_and_verifies_against_the_old_checkpoint() {
+    let Some((old, middle)) = releases() else {
+        return;
+    };
+    let db = Scratch::new("prepared", Vec::new()).await;
+    let url = db.url.as_str();
+    let file = common::write_fixture("upgrade", PROGRAMME);
+    json(&run(&old, url, &["init"]));
+    json(&propose(&old, url, &file, "admit_x", "a"));
+    let checkpoint = run(&old, url, &["audit", "checkpoint"]);
+    json(&checkpoint);
+    let anchor = common::write_fixture("before.json", "");
+    std::fs::write(&*anchor, &checkpoint.stdout).unwrap();
+    let anchored = ["audit", "verify", "--anchor-file", anchor.to_str().unwrap()];
+
+    json(&run(&middle, url, &["migrate", "--prepare"]));
+    let (_, prepared) = check(url);
+    let refused: Vec<(bool, String)> = [old.as_path(), &middle, new()]
+        .into_iter()
+        .flat_map(|binary| {
+            [&["audit", "checkpoint"][..], &anchored]
+                .map(|args| run(binary, url, args))
+                .map(|output| (output.status.success(), stderr(&output)))
+        })
+        .collect();
+    let first_step = json(&run(&middle, url, &["migrate"]));
+    let second_step = json(&run(new(), url, &["migrate"]));
+    let verified = json(&run(new(), url, &anchored));
+    db.drop_objects().await;
+
+    assert_eq!(prepared["below_baseline"]["recorded"], 26, "{prepared}");
+    assert_eq!(
+        prepared["below_baseline"]["upgrade_with"], "0.0.24",
+        "{prepared}"
+    );
+    assert!(refused.iter().all(|(opened, _)| !opened), "{refused:?}");
+    assert_eq!(first_step["recorded_version_after"], 41, "{first_step}");
+    assert_eq!(
+        second_step["recorded_version_after"],
+        morpholog_postgres::head_version(),
+        "{second_step}"
+    );
+    assert_eq!(verified["passes"], true, "{verified}");
 }
 
 /// v0.0.16's guide let a deployment that read no cached figures drop the

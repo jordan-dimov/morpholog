@@ -261,8 +261,7 @@ fn the_baseline_is_the_v0_0_17_heads_version() {
 /// What the database records decides what it is told. Below the baseline it
 /// was made by an older release, and is told the release that takes it
 /// forward: v0.0.24 from 23 to 27, v0.0.14 before that or with no record.
-/// A record that holds a later migration without 23 or without 28 is one no
-/// release wrote, so it is called altered and no release is offered, even
+/// A record with a gap from 23 to 28 is one no release wrote, so it is called altered and no release is offered, even
 /// where it also lies below the baseline or ahead of this binary.
 #[tokio::test]
 async fn what_a_database_records_decides_what_it_is_told() {
@@ -287,6 +286,8 @@ async fn what_a_database_records_decides_what_it_is_told() {
         (without(23, 25), Told::Altered(25, 23)),
         (without(23, 28), Told::Altered(28, 23)),
         (without(23, head), Told::Altered(head, 23)),
+        (without(24, 25), Told::Altered(25, 24)),
+        (without(27, head), Told::Altered(head, 27)),
         (without(28, 29), Told::Altered(29, 28)),
         (without(28, head), Told::Altered(head, 28)),
         (without(28, head + 1), Told::Altered(head + 1, 28)),
@@ -376,10 +377,11 @@ async fn what_a_database_records_decides_what_it_is_told() {
                 (
                     Told::Altered(recorded, missing),
                     Err(PgError::MigrationRecordAltered {
-                        newest, baseline, ..
+                        newest,
+                        missing: gap,
                     }),
                 ) => {
-                    assert_eq!((newest, baseline), (recorded, missing), "{case}");
+                    assert_eq!((newest, gap), (recorded, missing), "{case}");
                     assert!(!said.contains("upgrade"), "{case}: {said}");
                 }
                 (Told::Behind, Err(PgError::SchemaBehind { .. })) if asked == 0 => {}
