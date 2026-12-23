@@ -1928,6 +1928,12 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 
 **Landed:** the plan says which evaluator checks each invariant, and nothing else depends on it. A proposal writes its change and then checks it, so the claims table alone says what the change was. A programme checked wholly in memory used to check first; its refusals now write and roll back. One at a time that costs nothing measurable for one claim and about a tenth more for eight. With eight writers and nine acts in ten refused by a rule that reads a whole predicate, throughput fell 9% and retries rose from about 6 to 27 per 100 acts, most likely because a refused act that writes can be the middle of a conflict, and one that only reads cannot. The same load with the rule compiled did not move, so the answer is a rule that compiles, not a second path. An act that both breaks an invariant and changes actor policy without the authority to now gets the authority error whatever the plan; it used to depend on the plan. An explanation still replays the kernel alone. A trace describes the act and no longer decides it: the act is then decided like any other, over the same state and draws, so asking for a trace cannot change the outcome. The sequence differential holds both plans to the kernel, since the two no longer check each other's writes.
 
+### An `or` that only tests is a test in a live view too
+
+**Forced by:** removing the derived-view cache (#1012). A live view refused any `or` in its `over` line unless a call bound the keys through it, and sent the author to the cache. Three real figures wrote one as a plain test: whether a gate's threshold is met, whether an order is still open, whether a statement is stale.
+
+**Landed:** a derived domain keeps each key once, so an `or` there only decides whether a row exists, as it does under `not` and `exists`. In a `sum` a line that meets two branches counts twice, so there it stays refused. Working out which names an `or` passes on found a defect in what was already compiled (#1060): a name every branch bound before `implies` was lost, and the consequent matched any value. The compiler now tracks those names, and refuses whatever would read one.
+
 ### A witness's time is a range, and a deadline needs its end
 
 **Forced by:** FreeTSA began to state its times as accurate to 500 milliseconds, and `audit witness` refused every answer as malformed (#1061). The CMS crate reads two implicitly tagged fields as explicit ones.
