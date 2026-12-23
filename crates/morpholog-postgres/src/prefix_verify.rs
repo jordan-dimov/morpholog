@@ -14,8 +14,8 @@ use std::collections::HashSet;
 
 use crate::audit::AuditRow;
 use crate::checkpoints::{
-    AnchorEvidence, Checkpoint, TreeVerification, checkpoint_hash, same_tree_head,
-    signature_crypto_violation, unauthorized_signature,
+    AnchorEvidence, Checkpoint, TreeVerification, checkpoint_hash, invalid_signature,
+    same_tree_head, unauthorized_signature,
 };
 use crate::history::{ActivationFold, Chronology, ordered_row_misplaced};
 use crate::keys::{KeyTriple, apply_key_claims};
@@ -184,7 +184,7 @@ impl<'a> PrefixVerifier<'a> {
                 recomputed_root: recomputed.to_string(),
             });
         }
-        signature_crypto_violation(cp)
+        invalid_signature(cp).map(TreeVerification::SignatureInvalid)
     }
 }
 
@@ -200,7 +200,7 @@ fn anchor_failure(checkpoints: &[Checkpoint], anchor: &Checkpoint) -> Option<Tre
             stored_checkpoint_hash: stored_at_size.map(|c| c.checkpoint_hash),
         });
     }
-    signature_crypto_violation(anchor)
+    invalid_signature(anchor).map(TreeVerification::SignatureInvalid)
 }
 
 /// A checkpoint whose contents do not hash to its identity, or which does

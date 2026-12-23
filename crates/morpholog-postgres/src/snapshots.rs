@@ -27,17 +27,19 @@ const FORMAT: i32 = 2;
 /// What [`refresh_state_snapshots`] did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SnapshotRefresh {
+    /// Snapshots on the grid built now.
+    pub built: u64,
     /// The interval kept: one snapshot after every this many rows of the
     /// log, in canonical order.
     pub every: u64,
     /// Snapshots on that grid that were already kept.
     pub kept: u64,
-    /// Snapshots on the grid built now.
-    pub built: u64,
+    /// The latest snapshot kept after the refresh. Absent when none is, as
+    /// on a log shorter than the interval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest: Option<Uuid>,
     /// Snapshots off the grid, or in another format, deleted.
     pub removed: u64,
-    /// The latest snapshot kept after the refresh, when there is one.
-    pub latest: Option<Uuid>,
 }
 
 /// Keep one snapshot after every `every` rows of the log, in canonical

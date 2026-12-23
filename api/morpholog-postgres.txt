@@ -940,11 +940,7 @@ pub morpholog_postgres::SelectiveVerification::Malformed
 pub morpholog_postgres::SelectiveVerification::Malformed::detail: alloc::string::String
 pub morpholog_postgres::SelectiveVerification::RowNotIncluded
 pub morpholog_postgres::SelectiveVerification::RowNotIncluded::leaf_index: i64
-pub morpholog_postgres::SelectiveVerification::SignatureInvalid
-pub morpholog_postgres::SelectiveVerification::SignatureInvalid::key_id: alloc::string::String
-pub morpholog_postgres::SelectiveVerification::SignatureInvalid::public_key: alloc::string::String
-pub morpholog_postgres::SelectiveVerification::SignatureInvalid::purpose: alloc::string::String
-pub morpholog_postgres::SelectiveVerification::SignatureInvalid::tree_size: i64
+pub morpholog_postgres::SelectiveVerification::SignatureInvalid(morpholog_postgres::JudgedSignature)
 pub morpholog_postgres::SelectiveVerification::SignatureRequired
 pub morpholog_postgres::SelectiveVerification::SignatureRequired::tree_size: i64
 impl core::clone::Clone for morpholog_postgres::SelectiveVerification
@@ -1062,11 +1058,7 @@ pub morpholog_postgres::TreeVerification::Intact::checkpoints: usize
 pub morpholog_postgres::TreeVerification::Intact::tree_size: i64
 pub morpholog_postgres::TreeVerification::MalformedPack
 pub morpholog_postgres::TreeVerification::MalformedPack::detail: alloc::string::String
-pub morpholog_postgres::TreeVerification::SignatureInvalid
-pub morpholog_postgres::TreeVerification::SignatureInvalid::key_id: alloc::string::String
-pub morpholog_postgres::TreeVerification::SignatureInvalid::public_key: alloc::string::String
-pub morpholog_postgres::TreeVerification::SignatureInvalid::purpose: alloc::string::String
-pub morpholog_postgres::TreeVerification::SignatureInvalid::tree_size: i64
+pub morpholog_postgres::TreeVerification::SignatureInvalid(morpholog_postgres::JudgedSignature)
 pub morpholog_postgres::TreeVerification::SignatureRequired
 pub morpholog_postgres::TreeVerification::SignatureRequired::tree_size: i64
 pub morpholog_postgres::TreeVerification::SigningKeyRequired
@@ -1076,11 +1068,7 @@ pub morpholog_postgres::TreeVerification::Tampered
 pub morpholog_postgres::TreeVerification::Tampered::recomputed_root: alloc::string::String
 pub morpholog_postgres::TreeVerification::Tampered::recorded_root: morpholog_postgres::Digest
 pub morpholog_postgres::TreeVerification::Tampered::tree_size: i64
-pub morpholog_postgres::TreeVerification::UnauthorizedKey
-pub morpholog_postgres::TreeVerification::UnauthorizedKey::key_id: alloc::string::String
-pub morpholog_postgres::TreeVerification::UnauthorizedKey::public_key: alloc::string::String
-pub morpholog_postgres::TreeVerification::UnauthorizedKey::purpose: alloc::string::String
-pub morpholog_postgres::TreeVerification::UnauthorizedKey::tree_size: i64
+pub morpholog_postgres::TreeVerification::UnauthorizedKey(morpholog_postgres::JudgedSignature)
 pub morpholog_postgres::TreeVerification::UnsupportedPack
 pub morpholog_postgres::TreeVerification::UnsupportedPack::detail: alloc::string::String
 pub morpholog_postgres::TreeVerification::UnsupportedPack::pack_format_version: u32
@@ -1274,11 +1262,7 @@ pub morpholog_postgres::WindowVerification::Malformed
 pub morpholog_postgres::WindowVerification::Malformed::detail: alloc::string::String
 pub morpholog_postgres::WindowVerification::RowNotIncluded
 pub morpholog_postgres::WindowVerification::RowNotIncluded::leaf_index: i64
-pub morpholog_postgres::WindowVerification::SignatureInvalid
-pub morpholog_postgres::WindowVerification::SignatureInvalid::key_id: alloc::string::String
-pub morpholog_postgres::WindowVerification::SignatureInvalid::public_key: alloc::string::String
-pub morpholog_postgres::WindowVerification::SignatureInvalid::purpose: alloc::string::String
-pub morpholog_postgres::WindowVerification::SignatureInvalid::tree_size: i64
+pub morpholog_postgres::WindowVerification::SignatureInvalid(morpholog_postgres::JudgedSignature)
 pub morpholog_postgres::WindowVerification::SignatureRequired
 pub morpholog_postgres::WindowVerification::SignatureRequired::tree_size: i64
 impl core::clone::Clone for morpholog_postgres::WindowVerification
@@ -1892,6 +1876,29 @@ impl core::marker::Unpin for morpholog_postgres::IndexPlanEntry
 impl core::marker::UnsafeUnpin for morpholog_postgres::IndexPlanEntry
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::IndexPlanEntry
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::IndexPlanEntry
+pub struct morpholog_postgres::JudgedSignature
+pub morpholog_postgres::JudgedSignature::key_id: alloc::string::String
+pub morpholog_postgres::JudgedSignature::public_key: alloc::string::String
+pub morpholog_postgres::JudgedSignature::purpose: alloc::string::String
+pub morpholog_postgres::JudgedSignature::tree_size: i64
+impl core::clone::Clone for morpholog_postgres::JudgedSignature
+pub fn morpholog_postgres::JudgedSignature::clone(&self) -> morpholog_postgres::JudgedSignature
+impl core::cmp::Eq for morpholog_postgres::JudgedSignature
+pub fn morpholog_postgres::JudgedSignature::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_postgres::JudgedSignature
+pub fn morpholog_postgres::JudgedSignature::eq(&self, &morpholog_postgres::JudgedSignature) -> bool
+impl core::fmt::Debug for morpholog_postgres::JudgedSignature
+pub fn morpholog_postgres::JudgedSignature::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for morpholog_postgres::JudgedSignature
+impl serde_core::ser::Serialize for morpholog_postgres::JudgedSignature
+pub fn morpholog_postgres::JudgedSignature::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for morpholog_postgres::JudgedSignature
+impl core::marker::Send for morpholog_postgres::JudgedSignature
+impl core::marker::Sync for morpholog_postgres::JudgedSignature
+impl core::marker::Unpin for morpholog_postgres::JudgedSignature
+impl core::marker::UnsafeUnpin for morpholog_postgres::JudgedSignature
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::JudgedSignature
+impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::JudgedSignature
 pub struct morpholog_postgres::LeftOut
 pub morpholog_postgres::LeftOut::derived: alloc::string::String
 pub morpholog_postgres::LeftOut::reason: alloc::string::String

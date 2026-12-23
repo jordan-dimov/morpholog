@@ -185,7 +185,7 @@ async fn a_pinned_key_the_log_never_authorised_is_an_intrinsic_refusal_not_polic
         verify_audit_tree_under(&pool, None, Some(&policy(0, Some(&pinned_public))))
             .await
             .unwrap(),
-        TreeVerification::UnauthorizedKey { .. }
+        TreeVerification::UnauthorizedKey(_)
     ));
 }
 

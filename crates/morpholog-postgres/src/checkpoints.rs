@@ -71,6 +71,27 @@ pub struct TreeHeadSignature {
     pub signature: String,
 }
 
+/// The signature a verdict is about: the checkpoint that carries it, and
+/// the key it names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JudgedSignature {
+    pub tree_size: i64,
+    pub key_id: String,
+    pub purpose: String,
+    pub public_key: String,
+}
+
+impl JudgedSignature {
+    fn on(cp: &Checkpoint, sig: &TreeHeadSignature) -> Self {
+        Self {
+            tree_size: cp.tree_size,
+            key_id: sig.key_id.clone(),
+            purpose: sig.purpose.clone(),
+            public_key: sig.public_key.clone(),
+        }
+    }
+}
+
 /// Which external scheme a witness proof comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -197,21 +218,11 @@ pub enum TreeVerification {
     /// A checkpoint carries a signature that does not verify over its tree
     /// head: corrupted, or the checkpoint was altered without re-signing.
     /// Whether a key is *authorised* is a separate check.
-    SignatureInvalid {
-        tree_size: i64,
-        key_id: String,
-        purpose: String,
-        public_key: String,
-    },
+    SignatureInvalid(JudgedSignature),
     /// A genuine signature by a key with no admitted `AuditSigningKey`
     /// claim for that exact `(key_id, purpose, public_key)` as of the
     /// checkpoint's prefix.
-    UnauthorizedKey {
-        tree_size: i64,
-        key_id: String,
-        purpose: String,
-        public_key: String,
-    },
+    UnauthorizedKey(JudgedSignature),
     /// The activation's rows are not the shape the migration writes: a
     /// chunk out of place or malformed, the record missing or naming
     /// another legacy prefix or other chunks. The tree is otherwise
@@ -1038,7 +1049,7 @@ pub(crate) fn verify_tree(
         }
         // The anchor's own signatures must verify, even if the stored copy
         // had its signatures stripped. Authority is judged later.
-        if let Some(violation) = signature_crypto_violation(anchor) {
+        if let Some(violation) = invalid_signature(anchor).map(TreeVerification::SignatureInvalid) {
             return violation;
         }
     }
@@ -1085,7 +1096,7 @@ pub(crate) fn verify_tree(
             };
         }
 
-        if let Some(violation) = signature_crypto_violation(cp) {
+        if let Some(violation) = invalid_signature(cp).map(TreeVerification::SignatureInvalid) {
             return violation;
         }
     }
@@ -1097,9 +1108,9 @@ pub(crate) fn verify_tree(
     }
 }
 
-/// Every signature on the checkpoint must verify over its tree head, else
-/// `SignatureInvalid`. Key authority is [`authority_violation`]'s job.
-pub(crate) fn signature_crypto_violation(cp: &Checkpoint) -> Option<TreeVerification> {
+/// The first signature on the checkpoint that does not verify over its tree
+/// head. Key authority is [`authority_violation`]'s job.
+pub(crate) fn invalid_signature(cp: &Checkpoint) -> Option<JudgedSignature> {
     let head = signing::TreeHead {
         tree_size: cp.tree_size,
         root_hash: &cp.root_hash,
@@ -1117,12 +1128,7 @@ pub(crate) fn signature_crypto_violation(cp: &Checkpoint) -> Option<TreeVerifica
             _ => false,
         };
         if !valid {
-            return Some(TreeVerification::SignatureInvalid {
-                tree_size: cp.tree_size,
-                key_id: sig.key_id.clone(),
-                purpose: sig.purpose.clone(),
-                public_key: sig.public_key.clone(),
-            });
+            return Some(JudgedSignature::on(cp, sig));
         }
     }
     None
@@ -1159,12 +1165,8 @@ pub(crate) fn unauthorized_signature(
             sig.purpose.clone(),
             sig.public_key.clone(),
         );
-        (!authorized.contains(&triple)).then(|| TreeVerification::UnauthorizedKey {
-            tree_size: cp.tree_size,
-            key_id: sig.key_id.clone(),
-            purpose: sig.purpose.clone(),
-            public_key: sig.public_key.clone(),
-        })
+        (!authorized.contains(&triple))
+            .then(|| TreeVerification::UnauthorizedKey(JudgedSignature::on(cp, sig)))
     })
 }
 
