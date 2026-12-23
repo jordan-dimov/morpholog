@@ -23,11 +23,32 @@ fn render_ok(src: &str) -> RenderedViews {
         &validated,
         "morpholog_views",
         "sha256:testhash",
-        DerivedSource::Cache,
         &Default::default(),
         false,
     )
     .expect("renders")
+}
+
+/// Every view a programme can have: a derived claim SQL cannot compute is
+/// left out by name, so a sweep over programmes keeps the rest of each.
+pub(crate) fn render_all_it_can(
+    program: &ValidatedProgram<'_>,
+    schema: &str,
+    model_hash: &str,
+    history: bool,
+) -> Result<RenderedViews, Vec<ViewRefusal>> {
+    let refused = match render_views(program, schema, model_hash, &BTreeSet::new(), history) {
+        Ok(rendered) => return Ok(rendered),
+        Err(refused) => refused,
+    };
+    let left_out = refused
+        .into_iter()
+        .filter_map(|r| match r {
+            ViewRefusal::Live { derived, .. } => Some(derived),
+            _ => None,
+        })
+        .collect();
+    render_views(program, schema, model_hash, &left_out, history)
 }
 
 fn refusals(src: &str, schema: &str) -> Vec<ViewRefusal> {
@@ -37,7 +58,6 @@ fn refusals(src: &str, schema: &str) -> Vec<ViewRefusal> {
         &validated,
         schema,
         "sha256:testhash",
-        DerivedSource::Cache,
         &Default::default(),
         false,
     )
@@ -181,17 +201,15 @@ fn quantity_and_any_and_collection_render() {
 }
 
 #[test]
-fn derived_heads_get_a_derived_view_over_the_cache() {
-    // TermsTimeline is both a predicate and a derived block: its view reads
-    // the read cache (filtered by predicate and model hash), while base
-    // predicates read morpholog.claims.
+fn derived_heads_get_a_view_computed_from_their_definition() {
+    // TermsTimeline is both a predicate and a derived block, so it has the
+    // view of its definition and none of its stored claims.
     let program = morpholog_examples::trade_lifecycle::program();
     let validated = program.validated().expect("validates");
     let r = render_views(
         &validated,
         "morpholog_views",
         "sha256:x",
-        DerivedSource::Cache,
         &Default::default(),
         false,
     )
@@ -207,12 +225,8 @@ fn derived_heads_get_a_derived_view_over_the_cache() {
             .contains("CREATE OR REPLACE VIEW \"morpholog_views\".\"terms_timeline\""),
         "derived view present"
     );
-    assert!(r.sql.contains("FROM morpholog_read.derived_claims d"));
-    assert!(r.sql.contains("AND d.predicate_name = 'TermsTimeline'"));
-    assert!(
-        r.sql.contains("WHERE r.model_hash = 'sha256:x'"),
-        "derived view filters by the generated model hash"
-    );
+    assert!(!r.sql.contains("predicate_name = 'TermsTimeline'"));
+    assert!(!r.sql.contains("morpholog_read"));
     assert!(r.sql.contains("'derived'"), "catalogue marks the kind");
 }
 
@@ -227,7 +241,6 @@ fn zero_predicates_is_lawful_empty() {
         &[],
         &[],
         &[],
-        &std::collections::BTreeMap::new(),
         &std::collections::BTreeMap::new(),
         &std::collections::BTreeMap::new(),
     );
@@ -380,7 +393,6 @@ fn header_values_cannot_break_out_of_the_comment() {
         &[],
         &std::collections::BTreeMap::new(),
         &std::collections::BTreeMap::new(),
-        &std::collections::BTreeMap::new(),
     );
     let header = sql.split("BEGIN;").next().unwrap();
     assert!(
@@ -515,19 +527,11 @@ derived Exposure(book):
         .filter(|c| c.role == "metadata")
         .map(|c| c.name.as_str())
         .collect();
-    assert_eq!(
-        meta_names,
-        [
-            "_morpholog_refreshed_at",
-            "_morpholog_model_hash",
-            "_morpholog_source_snapshot_transition_id",
-            "_morpholog_source_snapshot_committed_at",
-            "_morpholog_arguments",
-            "_morpholog_shape_matches"
-        ]
-    );
-    // Every SQL column is described, in the SQL's order.
-    for view in &surface.views {
+    assert_eq!(meta_names, ["_morpholog_model_hash", "_morpholog_error"]);
+    // Every SQL column of a view over claims is described, in the SQL's
+    // order. A derived view selects from its body; the applied views' test
+    // holds its columns.
+    for view in surface.views.iter().filter(|v| v.kind == "base") {
         let block = rendered
             .sql
             .split("CREATE OR REPLACE VIEW")
@@ -553,7 +557,6 @@ fn render_with_history(src: &str) -> Result<RenderedViews, Vec<ViewRefusal>> {
         &validated,
         "morpholog_views",
         "sha256:testhash",
-        DerivedSource::Cache,
         &Default::default(),
         true,
     )
@@ -614,7 +617,6 @@ fn history_adds_views_and_leaves_the_others_as_they_were() {
         history.identity,
         [["_morpholog_transition_id", "_morpholog_operation"]]
     );
-    assert_eq!(history.source, None);
 }
 
 /// A history view's name can land on another predicate's view, and one
@@ -682,7 +684,7 @@ transformation add(line, quantity):
 /// Applied to PostgreSQL, every view has the described columns, in the
 /// described order, and each described type is the column's own: the
 /// name resolves, in PostgreSQL, to the type the column has. History
-/// views included, and derived views read from the cache or live.
+/// views included.
 #[tokio::test]
 async fn the_applied_views_have_the_described_columns() {
     let pool = crate::compiled_differential::test_pool().await;
@@ -690,22 +692,14 @@ async fn the_applied_views_have_the_described_columns() {
     let mut programs = morpholog_examples::all_programs();
     programs.push(parse_program(EVERY_KIND).expect("fixture parses"));
     programs.push(parse_program(LIVE_KINDS).expect("fixture parses"));
-    let mut live = 0;
-    for (program, source) in programs
-        .iter()
-        .flat_map(|p| [(p, DerivedSource::Cache), (p, DerivedSource::Live)])
-    {
+    let mut derived = 0;
+    for program in &programs {
         let validated = program.validated().unwrap();
         let hash = format!("sha256:{}", "0".repeat(64));
         let schema = "described_views";
-        let Ok(rendered) =
-            render_views(&validated, schema, &hash, source, &Default::default(), true)
-        else {
-            continue;
-        };
-        if source == DerivedSource::Live && !validated.as_program().derived_claims.is_empty() {
-            live += 1;
-        }
+        let rendered = render_all_it_can(&validated, schema, &hash, true)
+            .unwrap_or_else(|e| panic!("{}: {e:?}", program.name));
+        derived += rendered.derived_view_count;
         // Safe: the schema name is this test's constant.
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "DROP SCHEMA IF EXISTS {schema} CASCADE"
@@ -742,7 +736,7 @@ async fn the_applied_views_have_the_described_columns() {
             assert_eq!(rows, described, "{}.{}", program.name, view.view);
         }
     }
-    assert!(live >= 2, "derived views applied live: {live}");
+    assert!(derived >= 2, "derived views applied: {derived}");
 }
 
 const LIVE_SOURCE: &str = "program live_source
@@ -761,32 +755,12 @@ derived PartAllocated(part):
     value quantity = sum(q | SalesAllocation(_, i, q) and StockItem(i, part, _))
 ";
 
-/// Under `Live`, a derived view is computed from its definition: the
-/// distinct keys of its domain, each value a sum as a lateral, the model
-/// hash and the error column first; the description says `live`, the
-/// cache's provenance columns are gone, and the base views are untouched.
+/// A derived view is computed from its definition: the distinct keys of
+/// its domain, each value a sum as a lateral, the model hash and the error
+/// column first.
 #[test]
-fn live_derived_views_are_computed_from_their_definitions() {
-    let program = parse_program(LIVE_SOURCE).unwrap();
-    let validated = program.validated().unwrap();
-    let cached = render_views(
-        &validated,
-        "morpholog_views",
-        "sha256:testhash",
-        DerivedSource::Cache,
-        &Default::default(),
-        false,
-    )
-    .unwrap();
-    let live = render_views(
-        &validated,
-        "morpholog_views",
-        "sha256:testhash",
-        DerivedSource::Live,
-        &Default::default(),
-        false,
-    )
-    .unwrap();
+fn derived_views_are_computed_from_their_definitions() {
+    let live = render_ok(LIVE_SOURCE);
     assert_eq!(live.derived_view_count, 2);
     let block = live
         .sql
@@ -802,11 +776,7 @@ fn live_derived_views_are_computed_from_their_definitions() {
     ));
     assert!(block.contains("LATERAL (SELECT COALESCE(sum("));
     assert!(block.contains("AS \"_morpholog_error\""));
-    assert!(
-        !block.contains("morpholog_read."),
-        "a live view never reads the cache"
-    );
-    let described: Vec<(&str, Option<&str>, Vec<&str>)> = live
+    let described: Vec<(&str, Vec<&str>)> = live
         .surface
         .views
         .iter()
@@ -814,7 +784,6 @@ fn live_derived_views_are_computed_from_their_definitions() {
         .map(|v| {
             (
                 v.view.as_str(),
-                v.source.as_deref(),
                 v.columns.iter().map(|c| c.name.as_str()).collect(),
             )
         })
@@ -824,7 +793,6 @@ fn live_derived_views_are_computed_from_their_definitions() {
         vec![
             (
                 "allocated",
-                Some("live"),
                 vec![
                     "_morpholog_model_hash",
                     "_morpholog_error",
@@ -834,7 +802,6 @@ fn live_derived_views_are_computed_from_their_definitions() {
             ),
             (
                 "part_allocated",
-                Some("live"),
                 vec![
                     "_morpholog_model_hash",
                     "_morpholog_error",
@@ -844,66 +811,72 @@ fn live_derived_views_are_computed_from_their_definitions() {
             ),
         ]
     );
-    let cached_derived: Vec<Option<&str>> = cached
-        .surface
-        .views
-        .iter()
-        .filter(|v| v.kind == "derived")
-        .map(|v| v.source.as_deref())
-        .collect();
-    assert_eq!(cached_derived, vec![Some("cache"), Some("cache")]);
-    assert!(
-        cached
-            .surface
-            .views
-            .iter()
-            .filter(|v| v.kind == "base")
-            .all(|v| v.source.is_none())
-    );
-    // The base views' SQL is the same under both sources.
-    let base_sql = |sql: &str| sql.split("-- View for derived").next().unwrap().to_string();
-    assert_eq!(base_sql(&cached.sql), base_sql(&live.sql));
 }
 
-/// A definition the renderer cannot express refuses the live run by the
-/// derived claim's name, with the renderer's reason, and writes nothing;
-/// the same programme renders from the cache as before.
-#[test]
-fn a_live_derived_claim_outside_the_fragment_refuses_by_name() {
-    let source = format!(
-        "{LIVE_SOURCE}predicate OnHand(item: Subject, quantity: Decimal)
+/// `LIVE_SOURCE` and two claims SQL cannot compute.
+const WITH_UNSUPPORTED: &str = "predicate OnHand(item: Subject, quantity: Decimal)
+predicate Twice(item: Subject, quantity: Decimal)
 derived OnHand(item):
     over StockItem(item: item, ..)
     value quantity = value StockItem(item: item, quantity: _, ..) * 2
-"
-    );
+derived Twice(item):
+    over StockItem(item: item, ..)
+    value quantity = value StockItem(item: item, quantity: _, ..) * 2
+";
+
+/// A claim SQL cannot compute refuses the run, by name and with the
+/// reason. Named as an exception it has no view and the description says
+/// why, and every other view is written as it was. The exception is for
+/// that claim alone: another still refuses, as does an exception for a
+/// claim that can be a view, or for one the programme does not derive.
+#[test]
+fn a_derived_claim_sql_cannot_compute_is_left_out_only_by_name() {
+    let source = format!("{LIVE_SOURCE}{WITH_UNSUPPORTED}");
     let program = parse_program(&source).unwrap();
     let validated = program.validated().unwrap();
-    let refused = render_views(
-        &validated,
-        "morpholog_views",
-        "sha256:testhash",
-        DerivedSource::Live,
-        &Default::default(),
-        false,
-    )
-    .expect_err("a lookup inside arithmetic is outside the fragment");
-    assert_eq!(refused.len(), 1);
-    assert_eq!(
-        refused[0].to_string(),
-        "derived `OnHand` cannot be read live: `value lookup` is outside the compiled fragment; respell it, or read it with `morpholog inspect derived`"
-    );
-    assert!(
+    let render = |left_out: &[&str]| {
+        let left_out = left_out.iter().map(ToString::to_string).collect();
         render_views(
             &validated,
             "morpholog_views",
             "sha256:testhash",
-            DerivedSource::Cache,
-            &Default::default(),
+            &left_out,
             false,
         )
-        .is_ok()
+        .map_err(|refused| refused.iter().map(ToString::to_string).collect::<Vec<_>>())
+    };
+    let refused = |name: &str| {
+        format!(
+            "derived `{name}` cannot be a view: `value lookup` is outside the compiled fragment; \
+             respell it, or leave it out with `--allow-unsupported-derived {name}` and read it \
+             with `morpholog inspect derived`"
+        )
+    };
+    assert_eq!(render(&[]), Err(vec![refused("OnHand"), refused("Twice")]));
+    assert_eq!(render(&["OnHand"]), Err(vec![refused("Twice")]));
+    assert_eq!(
+        render(&["OnHand", "Twice", "Allocated", "StockItem"]),
+        Err(vec![
+            "`--allow-unsupported-derived` names `StockItem`, which this programme does not derive"
+                .to_string(),
+            "`--allow-unsupported-derived` names `Allocated`, which can be a view; remove the option"
+                .to_string(),
+        ])
     );
+
+    let rendered = render(&["Twice", "OnHand"]).expect("both are named");
+    let left_out: Vec<(&str, &str)> = rendered
+        .surface
+        .left_out
+        .iter()
+        .map(|l| (l.derived.as_str(), l.reason.as_str()))
+        .collect();
+    let reason = "`value lookup` is outside the compiled fragment";
+    assert_eq!(left_out, [("OnHand", reason), ("Twice", reason)]);
+    let without = render_ok(LIVE_SOURCE);
+    assert_eq!(rendered.surface.views, without.surface.views);
+    assert_eq!(rendered.derived_view_count, without.derived_view_count);
+    assert!(!rendered.sql.contains("on_hand") && !rendered.sql.contains("OnHand"));
 }
 
 /// A call that binds under a sum counts each distinct set of its named
@@ -926,7 +899,6 @@ derived Counted(item):
             &validated,
             "morpholog_views",
             "sha256:testhash",
-            DerivedSource::Live,
             &Default::default(),
             false,
         )
@@ -955,93 +927,14 @@ derived Counted(item):
     );
 }
 
-/// Switching a deployed surface from the cache to live is a view
-/// recreation, not a replacement: a derived view's columns differ between
-/// the two, and PostgreSQL refuses to replace a view whose columns
-/// change. The live script fails against cached views and applies once
-/// the derived views are dropped; the base views are untouched either
-/// way. The drop is the operator's, documented, never done by the script.
-#[tokio::test]
-async fn switching_a_deployed_surface_to_live_needs_the_derived_views_dropped() {
-    let pool = crate::compiled_differential::test_pool().await;
-    crate::testing::reset_database(&pool).await.unwrap();
-    let program = parse_program(LIVE_SOURCE).unwrap();
-    let validated = program.validated().unwrap();
-    let hash = format!("sha256:{}", "0".repeat(64));
-    let schema = "switching_views";
-    // Safe: the schema name is this test's constant.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "DROP SCHEMA IF EXISTS {schema} CASCADE"
-    )))
-    .execute(&pool)
-    .await
-    .unwrap();
-    let cached = render_views(
-        &validated,
-        schema,
-        &hash,
-        DerivedSource::Cache,
-        &Default::default(),
-        false,
-    )
-    .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(cached.sql))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let live = render_views(
-        &validated,
-        schema,
-        &hash,
-        DerivedSource::Live,
-        &Default::default(),
-        false,
-    )
-    .unwrap();
-    // On its own connection: the script's `BEGIN` leaves the failed
-    // transaction open, and the pool would hand it on.
-    let mut conn = pool.acquire().await.unwrap();
-    let refused = sqlx::raw_sql(sqlx::AssertSqlSafe(live.sql.clone()))
-        .execute(&mut *conn)
-        .await
-        .expect_err("the live script cannot replace a cached derived view");
-    sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
-    drop(conn);
-    let message = refused.to_string();
-    assert!(
-        message.contains("cannot drop columns from view")
-            || message.contains("cannot change name of view column"),
-        "{message}"
-    );
-    for view in live.surface.views.iter().filter(|v| v.kind == "derived") {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "DROP VIEW {schema}.{} CASCADE",
-            quote_ident(&view.view)
-        )))
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-    sqlx::raw_sql(sqlx::AssertSqlSafe(live.sql))
-        .execute(&pool)
-        .await
-        .expect("after the drop the live script applies");
-    let derived: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT view_name::text FROM {schema}._morpholog_catalog WHERE kind = 'derived' ORDER BY 1"
-    )))
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(derived.len(), 2);
-}
-
 /// Every discipline that guarantees uniqueness names its key, once each;
 /// a predicate with none is identified by all its fields; a key holding a
 /// timestamp or a duration falls back to the exact arguments column, and
-/// a live derived view, which has none, names nothing.
+/// a derived view, which has none, names nothing.
 #[test]
 fn identity_names_every_declared_key_that_identifies_a_row() {
-    let program = "program keys
+    let rendered = render_ok(
+        "program keys
 predicate Order(order: Subject, status: Subject)
     unique by (order)
     current pointer by (order)
@@ -1054,40 +947,26 @@ predicate Hold(id: Subject, for_: Duration)
 predicate Seen(at: Timestamp)
 derived Seen(at):
     over Event(at, _)
-";
-    let identities = |source: DerivedSource| -> Vec<(String, Vec<Vec<String>>)> {
-        let program = parse_program(program).expect("fixture parses");
-        let validated = program.validated().unwrap();
-        let rendered = render_views(
-            &validated,
-            "morpholog_views",
-            "sha256:testhash",
-            source,
-            &Default::default(),
-            false,
-        )
-        .expect("renders");
-        rendered
-            .surface
-            .views
-            .iter()
-            .map(|v| (v.view.clone(), v.identity.clone()))
-            .collect()
-    };
+",
+    );
+    let identities: Vec<(String, Vec<Vec<String>>)> = rendered
+        .surface
+        .views
+        .iter()
+        .map(|v| (v.view.clone(), v.identity.clone()))
+        .collect();
     let key = |fields: &[&str]| fields.iter().map(ToString::to_string).collect::<Vec<_>>();
     assert_eq!(
-        identities(DerivedSource::Cache),
+        identities,
         vec![
             ("order".to_string(), vec![key(&["order"])]),
             ("rate".to_string(), vec![key(&["book", "from"])]),
             ("tag".to_string(), vec![key(&["item", "label"])]),
             ("event".to_string(), vec![key(&["_morpholog_arguments"])]),
             ("hold".to_string(), vec![key(&["_morpholog_arguments"])]),
-            ("seen".to_string(), vec![key(&["_morpholog_arguments"])]),
+            ("seen".to_string(), Vec::new()),
         ]
     );
-    let live = identities(DerivedSource::Live);
-    assert_eq!(live.last(), Some(&("seen".to_string(), Vec::new())));
 }
 
 /// Two claims a nanosecond apart are two claims, and their view shows
@@ -1108,7 +987,6 @@ predicate Tick(at: Timestamp)
         &validated,
         "instant_views",
         "sha256:testhash",
-        DerivedSource::Cache,
         &Default::default(),
         false,
     )

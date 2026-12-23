@@ -235,14 +235,8 @@ def lifecycle(morph: Morpholog) -> None:
     act(morph, amendment, DESK)
 
     # Two reads of the same view, one as-of the coordinate before the
-    # amendment and one live, diffed by key. The refresh feeds only the
-    # generated SQL views' cache; a worker would schedule it after a correction.
+    # amendment and one live, diffed by key.
     print("11. blast radius: which TermsTimeline rows did the amendment change?")
-    report = morph.refresh_derived()
-    print(
-        f"    refreshed the SQL-view cache: {report.derived_claim_count} row(s) "
-        f"across {report.derived_predicate_count} derived predicate(s)"
-    )
     before = terms_timeline(morph, as_of=settled.transition_id)
     after = terms_timeline(morph)
     added = after.keys() - before.keys()

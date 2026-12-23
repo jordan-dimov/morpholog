@@ -11,15 +11,20 @@
 //! Refusal is whole-run, as in `generate python-client`: every identifier
 //! that cannot be emitted is printed to stderr, and nothing is written.
 
-use std::collections::BTreeMap;
 use std::io::Write as _;
 
-use morpholog_postgres::{DerivedSource, render_views};
+use morpholog_postgres::{LeftOut, render_views};
 
+use crate::GenerateViewsArgs;
 use crate::commands::{AlreadyReported, parse_or_report, validate_or_report};
-use crate::{DerivedSourceArg, GenerateViewsArgs};
 
 pub(crate) fn run(args: &GenerateViewsArgs) -> anyhow::Result<()> {
+    if args.derived.is_some() {
+        anyhow::bail!(
+            "every derived view is computed at read time now, so `--derived` and \
+             `--derived-source` are gone; remove them"
+        );
+    }
     if let (Some(out), Some(describe)) = (&args.out, &args.describe)
         && out == describe
     {
@@ -32,24 +37,8 @@ pub(crate) fn run(args: &GenerateViewsArgs) -> anyhow::Result<()> {
     let validated = validate_or_report(&parsed)?;
     let hash = crate::commands::hash::canonical_hash(&parsed.program);
 
-    let source = |arg: DerivedSourceArg| match arg {
-        DerivedSourceArg::Cache => DerivedSource::Cache,
-        DerivedSourceArg::Live => DerivedSource::Live,
-    };
-    let mut overrides = BTreeMap::new();
-    for (name, arg) in &args.derived_sources {
-        if overrides.insert(name.clone(), source(*arg)).is_some() {
-            anyhow::bail!("--derived-source names `{name}` twice; give each claim one source");
-        }
-    }
-    let rendered = match render_views(
-        &validated,
-        &args.schema,
-        &hash,
-        source(args.derived),
-        &overrides,
-        args.history,
-    ) {
+    let left_out = args.allow_unsupported_derived.iter().cloned().collect();
+    let rendered = match render_views(&validated, &args.schema, &hash, &left_out, args.history) {
         Ok(rendered) => rendered,
         Err(refusals) => {
             for refusal in &refusals {
@@ -65,22 +54,10 @@ pub(crate) fn run(args: &GenerateViewsArgs) -> anyhow::Result<()> {
 
     let total =
         rendered.base_view_count + rendered.derived_view_count + rendered.history_view_count;
-    let live = rendered
-        .surface
-        .views
-        .iter()
-        .filter(|v| v.source.as_deref() == Some("live"))
-        .count();
     let mut summary = format!(
         "generated {total} view(s): {} base, {} derived",
         rendered.base_view_count, rendered.derived_view_count
     );
-    if !overrides.is_empty() {
-        summary.push_str(&format!(
-            " ({live} live, {} cached)",
-            rendered.derived_view_count - live
-        ));
-    }
     if args.history {
         let lookups: usize = rendered.surface.views.iter().map(|v| v.lookups.len()).sum();
         summary.push_str(&format!(
@@ -88,11 +65,10 @@ pub(crate) fn run(args: &GenerateViewsArgs) -> anyhow::Result<()> {
             rendered.history_view_count
         ));
     }
-    let cached = rendered.derived_view_count - live;
-    if cached > 0 {
-        summary.push_str(&format!(
-            "; {cached} read(s) a cache: run `morpholog refresh derived` now and after acts, or pass `--derived live`"
-        ));
+    for LeftOut { derived, reason } in &rendered.surface.left_out {
+        eprintln!(
+            "no view of derived `{derived}`: {reason}; read it with `morpholog inspect derived`"
+        );
     }
     if let Some(path) = &args.describe {
         let mut json = serde_json::to_string_pretty(&rendered.surface)?;

@@ -59,11 +59,10 @@ fn generates_an_atomic_view_script_to_stdout() {
     assert!(sql.trim_end().ends_with("COMMIT;"));
 }
 
-// A derived predicate gets a view over the `morpholog_read` cache,
-// filtered by predicate and model hash, and the catalogue records its kind.
-// Base predicates read `morpholog.claims`.
+// A derived predicate gets a view computed from its definition, and the
+// catalogue records its kind. Base predicates read their stored claims.
 #[test]
-fn derived_heads_get_a_derived_view_over_the_cache() {
+fn derived_heads_get_a_view_computed_from_their_definition() {
     let result = generate_stdout(&trade_lifecycle(), None);
     let sql = String::from_utf8(result.stdout).unwrap();
     assert!(
@@ -74,22 +73,17 @@ fn derived_heads_get_a_derived_view_over_the_cache() {
         sql.contains("CREATE OR REPLACE VIEW \"morpholog_views\".\"terms_timeline\""),
         "derived view present"
     );
-    assert!(sql.contains("FROM morpholog_read.derived_claims d"));
-    assert!(sql.contains("AND d.predicate_name = 'TermsTimeline'"));
     assert!(
-        sql.contains("WHERE r.model_hash = "),
-        "derived view filters by the generated model hash"
+        sql.contains("derived predicate=TermsTimeline; computed from its definition at read time")
     );
     assert!(
         sql.contains("'terms_timeline', 'derived'"),
         "catalogue records the derived kind"
     );
-    // The split is reported on stderr, with what a cached view needs.
+    // The split is reported on stderr.
     let stderr = String::from_utf8(result.stderr).unwrap();
     assert!(
-        stderr.contains("base")
-            && stderr.contains("derived")
-            && stderr.contains("1 read(s) a cache: run `morpholog refresh derived`"),
+        stderr.contains(" base, 1 derived") && stderr.lines().count() == 1,
         "got: {stderr}"
     );
 }
@@ -284,7 +278,7 @@ fn out_and_describe_together_write_both() {
     let sql = std::fs::read_to_string(&out).unwrap();
     let surface: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&described).unwrap()).unwrap();
-    assert_eq!(surface["format"], 5);
+    assert_eq!(surface["format"], 6);
     let hash = surface["model_hash"].as_str().unwrap();
     assert!(sql.contains(&format!("-- model hash: {hash}")));
     for view in surface["views"].as_array().unwrap() {
@@ -353,79 +347,11 @@ fn a_refusal_writes_no_description() {
     assert!(!out.exists() && !described.exists());
 }
 
-const LIVE_FIXTURE: &str = "program live_fixture
-predicate Part(part: Subject)
-predicate StockItem(item: Subject, part: Subject, quantity: Decimal)
-predicate SalesAllocation(allocation: Subject, item: Subject, quantity: Decimal)
-predicate PartAllocated(part: Subject, quantity: Decimal)
-derived PartAllocated(part):
-    over Part(part: part)
-    value quantity = sum(q | SalesAllocation(_, i, q) and StockItem(i, part, _))
-transformation allocate(allocation, item, quantity):
-    admit SalesAllocation(allocation, item, quantity)
-";
-
-/// `--derived live` renders a derived view from its definition and the
-/// description says so; the default stays the cache, byte for byte.
+/// A derived claim SQL cannot compute refuses the run by name, with the
+/// construct or the kind that is the cause and the way out, and writes
+/// nothing.
 #[test]
-fn derived_live_renders_from_the_definition_and_describes_it() {
-    let (dir, file) = refusal_fixture(LIVE_FIXTURE);
-    let described = dir.path().join("views.json");
-    let live = Command::new(bin())
-        .args([
-            "generate",
-            "views",
-            file.to_str().unwrap(),
-            "--derived",
-            "live",
-            "--describe",
-            described.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        live.status.success(),
-        "{}",
-        String::from_utf8_lossy(&live.stderr)
-    );
-    let sql = String::from_utf8(live.stdout).unwrap();
-    assert!(
-        sql.contains("computed from its definition at read time"),
-        "{sql}"
-    );
-    assert!(sql.contains("SELECT DISTINCT ON ("), "{sql}");
-    assert!(
-        !sql.contains("morpholog_read."),
-        "a live view never reads the cache"
-    );
-    let surface: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&described).unwrap()).unwrap();
-    let derived: Vec<&serde_json::Value> = surface["views"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|v| v["kind"] == "derived")
-        .collect();
-    assert_eq!(derived[0]["source"], "live");
-    assert_eq!(derived[0]["columns"][1]["name"], "_morpholog_error");
-
-    let cached = Command::new(bin())
-        .args(["generate", "views", file.to_str().unwrap()])
-        .output()
-        .unwrap();
-    let cached_sql = String::from_utf8(cached.stdout).unwrap();
-    assert!(
-        cached_sql.contains("morpholog_read.derived_claims"),
-        "the default reads the cache"
-    );
-    assert!(!cached_sql.contains("DISTINCT ON"));
-}
-
-/// A derived claim the renderer cannot express refuses the live run by
-/// name, with the construct or the kind that is the cause and the way
-/// out, and writes nothing.
-#[test]
-fn derived_live_refuses_a_definition_outside_the_fragment_by_name() {
+fn a_derived_claim_sql_cannot_compute_refuses_the_run_by_name() {
     for (declared, value, reason) in [
         (
             "Decimal",
@@ -457,15 +383,16 @@ fn derived_live_refuses_a_definition_outside_the_fragment_by_name() {
         let out = dir.path().join("views.sql");
         let result = Command::new(bin())
             .args(["generate", "views", file.to_str().unwrap()])
-            .args(["--derived", "live", "--out", out.to_str().unwrap()])
+            .args(["--out", out.to_str().unwrap()])
             .output()
             .unwrap();
         assert!(!result.status.success());
         let stderr = String::from_utf8(result.stderr).unwrap();
         assert!(
             stderr.contains(&format!(
-                "derived `View` cannot be read live: {reason}; respell it, or \
-                 read it with `morpholog inspect derived`"
+                "derived `View` cannot be a view: {reason}; respell it, or leave it out \
+                 with `--allow-unsupported-derived View` and read it with \
+                 `morpholog inspect derived`"
             )),
             "{declared} {value}\n{stderr}"
         );
@@ -474,8 +401,8 @@ fn derived_live_refuses_a_definition_outside_the_fragment_by_name() {
     }
 }
 
-/// `LIVE_FIXTURE` plus a derived claim the live renderer refuses: a
-/// lookup inside arithmetic.
+/// Two derived claims, one of which SQL cannot compute: a lookup inside
+/// arithmetic.
 const MIXED_FIXTURE: &str = "program mixed_fixture
 predicate Part(part: Subject)
 predicate StockItem(item: Subject, part: Subject, quantity: Decimal)
@@ -494,8 +421,8 @@ transformation allocate(allocation, item, quantity):
 ";
 
 /// Generate the mixed fixture with `args`: the status, stdout, stderr,
-/// and each derived view's source as described.
-fn generate_mixed(args: &[&str]) -> (bool, String, String, Vec<(String, String)>) {
+/// and the description, where one was written.
+fn generate_mixed(args: &[&str]) -> (bool, String, String, Option<serde_json::Value>) {
     let (dir, file) = refusal_fixture(MIXED_FIXTURE);
     let described = dir.path().join("views.json");
     let out = Command::new(bin())
@@ -504,111 +431,64 @@ fn generate_mixed(args: &[&str]) -> (bool, String, String, Vec<(String, String)>
         .args(args)
         .output()
         .unwrap();
-    let sources = std::fs::read(&described)
+    let surface = std::fs::read(&described)
         .ok()
-        .map(|bytes| {
-            let surface: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            surface["views"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|v| v["kind"] == "derived")
-                .map(|v| {
-                    (
-                        v["predicate"].as_str().unwrap().to_string(),
-                        v["source"].as_str().unwrap().to_string(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap());
     (
         out.status.success(),
         String::from_utf8(out.stdout).unwrap(),
         String::from_utf8(out.stderr).unwrap(),
-        sources,
+        surface,
     )
 }
 
-/// One claim live and one cached, spelt from either default: the same
-/// script byte for byte, each view reading from its own source and
-/// described so, and the summary giving the split.
+/// A claim named as an exception has no view. The run says so and why, on
+/// stderr and in the description, and writes the others.
 #[test]
-fn derived_source_chooses_live_or_cache_per_claim() {
-    let (ok, from_cache, stderr, sources) =
-        generate_mixed(&["--derived-source", "PartAllocated=live"]);
+fn a_claim_named_as_an_exception_is_left_out_and_reported() {
+    let (ok, sql, stderr, surface) =
+        generate_mixed(&["--allow-unsupported-derived", "PartReorder"]);
     assert!(ok, "{stderr}");
-    assert_eq!(
-        sources,
-        [
-            ("PartAllocated".to_string(), "live".to_string()),
-            ("PartReorder".to_string(), "cache".to_string()),
-        ]
+    assert!(sql.contains("\"part_allocated\"") && !sql.contains("part_reorder"));
+    let reason = "`value lookup` is outside the compiled fragment";
+    assert!(
+        stderr.contains(&format!(
+            "no view of derived `PartReorder`: {reason}; read it with `morpholog inspect derived`"
+        )) && stderr.contains("1 derived"),
+        "{stderr}"
     );
-    assert!(stderr.contains("2 derived (1 live, 1 cached)"), "{stderr}");
-    let view = |sql: &str, name: &str| {
-        let start = sql
-            .find(&format!(
-                "CREATE OR REPLACE VIEW \"morpholog_views\".\"{name}\""
-            ))
-            .unwrap();
-        let end = sql[start..].find(";\n").unwrap();
-        sql[start..start + end].to_string()
-    };
-    let allocated = view(&from_cache, "part_allocated");
-    assert!(allocated.contains("SELECT DISTINCT ON (") && !allocated.contains("morpholog_read."));
-    assert!(view(&from_cache, "part_reorder").contains("morpholog_read.derived_claims"));
-
-    let (ok, from_live, stderr, _) =
-        generate_mixed(&["--derived", "live", "--derived-source", "PartReorder=cache"]);
-    assert!(ok, "{stderr}");
-    assert_eq!(from_live, from_cache);
+    assert_eq!(
+        surface.expect("described")["left_out"],
+        serde_json::json!([{ "derived": "PartReorder", "reason": reason }])
+    );
 }
 
-/// A name the programme does not derive, or a claim named twice, is
-/// refused by name and nothing is written.
+/// The exception covers the claim it names and no other, and the options
+/// that chose a source say they are gone. Nothing is written.
 #[test]
-fn derived_source_refuses_a_name_it_cannot_place() {
+fn an_exception_that_does_not_fit_and_a_retired_option_are_refused() {
+    let gone = "every derived view is computed at read time now, so `--derived` and \
+                `--derived-source` are gone; remove them";
     for (args, expected) in [
+        (&[][..], "derived `PartReorder` cannot be a view"),
         (
-            &["--derived-source", "Part=live"][..],
-            "`--derived-source` names `Part`, which this programme does not derive",
+            &["--allow-unsupported-derived", "PartAllocated"][..],
+            "names `PartAllocated`, which can be a view; remove the option",
         ),
         (
-            &["--derived-source", "Nothing=cache"][..],
-            "`--derived-source` names `Nothing`, which this programme does not derive",
+            &["--allow-unsupported-derived", "Part"][..],
+            "names `Part`, which this programme does not derive",
         ),
-        (
-            &[
-                "--derived-source",
-                "PartAllocated=live",
-                "--derived-source",
-                "PartAllocated=cache",
-            ][..],
-            "--derived-source names `PartAllocated` twice",
-        ),
+        (&["--derived", "live"][..], gone),
+        (&["--derived-source", "PartAllocated=cache"][..], gone),
     ] {
-        let (ok, stdout, stderr, sources) = generate_mixed(args);
+        let (ok, stdout, stderr, surface) = generate_mixed(args);
         assert!(!ok && stderr.contains(expected), "{args:?}: {stderr}");
         assert!(
-            stdout.is_empty() && sources.is_empty(),
+            stdout.is_empty() && surface.is_none(),
             "{args:?} wrote output"
         );
     }
-}
-
-/// A claim chosen live that the renderer cannot express is refused by
-/// name, never read from the cache instead.
-#[test]
-fn derived_source_live_never_falls_back_to_the_cache() {
-    let (ok, stdout, stderr, sources) = generate_mixed(&["--derived-source", "PartReorder=live"]);
-    assert!(!ok);
-    assert!(
-        stderr.contains("derived `PartReorder` cannot be read live")
-            && stderr.contains("`morpholog inspect derived`"),
-        "{stderr}"
-    );
-    assert!(stdout.is_empty() && sources.is_empty());
 }
 
 /// `--history` adds a history view per base predicate, catalogued and

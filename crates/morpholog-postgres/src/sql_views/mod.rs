@@ -1,7 +1,7 @@
 //! `morpholog generate views` - render a programme's predicates as a
 //! typed, read-only SQL view surface: BASE predicates over
-//! `morpholog.claims`, DERIVED predicates over the `morpholog_read` cache
-//! that `morpholog refresh derived` populates.
+//! `morpholog.claims`, DERIVED predicates computed from their definitions
+//! at read time.
 //!
 //! Plain relational SQL that any BI tool can read: the read-side
 //! counterpart of `morpholog schema`. The renderer is **pure** (no
@@ -26,13 +26,12 @@
 //!   5. **Whole** - after the script, the generated views in the schema are
 //!      the ones it creates, and they are one programme's.
 //!
-//! Refusal is whole-run: every bad identifier across base and derived
-//! predicates is collected first, and any finding fails the run with
-//! nothing written. A derived view shows only the active generation built
-//! from the same model hash, so a read of it fails until `morpholog refresh
-//! derived` runs for this programme.
+//! Refusal is whole-run: every bad identifier, and every derived claim SQL
+//! cannot compute, is collected first, and any finding fails the run with
+//! nothing written. Such a claim is left out only where the caller names
+//! it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 use morpholog_core::schema::{DECIMAL_PATTERN, DURATION_PATTERN};
@@ -53,7 +52,8 @@ pub struct RenderedViews {
     pub sql: String,
     /// Views over `morpholog.claims` (one per non-derived predicate).
     pub base_view_count: usize,
-    /// Views over the `morpholog_read` cache (one per derived head).
+    /// Views computed from a definition (one per derived head not left
+    /// out).
     pub derived_view_count: usize,
     /// History views over `morpholog.audit` (one per non-derived
     /// predicate when asked for, else none).
@@ -64,28 +64,10 @@ pub struct RenderedViews {
 /// The format of [`ViewSurface`] as written. Moves when the description's
 /// shape changes, apart from the model hash, which moves with the
 /// programme. 2 added `source` on a derived view; 3 added the `history`
-/// kind; 4 made `identity` the column sets that identify a row.
-pub const VIEW_SURFACE_FORMAT: u32 = 5;
-
-/// Where a derived predicate's view reads from: the `morpholog_read`
-/// cache `refresh derived` fills, or the claims themselves, computed at
-/// read time from the derived claim's definition. Chosen per claim; a
-/// claim chosen `Live` whose definition the renderer cannot express
-/// refuses the run by name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DerivedSource {
-    Cache,
-    Live,
-}
-
-impl DerivedSource {
-    fn label(self) -> &'static str {
-        match self {
-            DerivedSource::Cache => "cache",
-            DerivedSource::Live => "live",
-        }
-    }
-}
+/// kind; 4 made `identity` the column sets that identify a row; 6 dropped
+/// `source`, since every derived view is computed at read time, and added
+/// `left_out`.
+pub const VIEW_SURFACE_FORMAT: u32 = 6;
 
 /// What `generate views` creates, for a consumer that builds its own
 /// models from it: the programme and model hash the deployed catalogue
@@ -100,6 +82,15 @@ pub struct ViewSurface {
     pub catalog: String,
     pub seal_table: String,
     pub views: Vec<ViewDescription>,
+    /// The derived claims the caller chose to have no view of.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A derived claim with no view, and why SQL cannot compute it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LeftOut {
+    pub derived: String,
+    pub reason: String,
 }
 
 /// One generated view. `identity` lists the column sets whose values
@@ -109,17 +100,14 @@ pub struct ViewSurface {
 /// declared, since two identical claims are one; for a derived view, its
 /// keys. A set holding a timestamp or a duration is left out, since its
 /// column keeps microseconds where the claim keeps nanoseconds; then a
-/// view with the exact `_morpholog_arguments` column names that. A live
+/// view with the exact `_morpholog_arguments` column names that. A
 /// derived view has no such column and may have none. A history view's
-/// is the operation's place in the log. A derived view says where
-/// it reads from, `live` or `cache`; the others say nothing.
+/// is the operation's place in the log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ViewDescription {
     pub predicate: String,
     pub view: String,
     pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
     pub columns: Vec<ColumnDescription>,
     pub identity: Vec<Vec<String>>,
     /// For a history view, a function per declared key that returns one
@@ -175,11 +163,15 @@ pub enum ViewRefusal {
     /// The `--schema` value is not a safe unquoted identifier, or is
     /// over-long.
     InvalidSchema { schema: String },
-    /// A derived claim chosen live whose definition the renderer cannot
-    /// express, with the renderer's reason.
+    /// A derived claim whose definition the renderer cannot express, with
+    /// the renderer's reason.
     Live { derived: String, reason: String },
-    /// A source chosen for a name the programme does not derive.
+    /// A claim to leave out that the programme does not derive.
     NotDerived { name: String },
+    /// A claim to leave out that SQL can compute. Kept, the exception
+    /// would drop the claim's view without a word if a later change put it
+    /// out of SQL's reach.
+    NeedlesslyLeftOut { name: String },
 }
 
 impl std::fmt::Display for ViewRefusal {
@@ -214,12 +206,18 @@ impl std::fmt::Display for ViewRefusal {
             ),
             ViewRefusal::Live { derived, reason } => write!(
                 f,
-                "derived `{derived}` cannot be read live: {reason}; respell it, or \
-                 read it with `morpholog inspect derived`"
+                "derived `{derived}` cannot be a view: {reason}; respell it, or leave it out \
+                 with `--allow-unsupported-derived {derived}` and read it with \
+                 `morpholog inspect derived`"
             ),
             ViewRefusal::NotDerived { name } => write!(
                 f,
-                "`--derived-source` names `{name}`, which this programme does not derive"
+                "`--allow-unsupported-derived` names `{name}`, which this programme does not derive"
+            ),
+            ViewRefusal::NeedlesslyLeftOut { name } => write!(
+                f,
+                "`--allow-unsupported-derived` names `{name}`, which can be a view; \
+                 remove the option"
             ),
         }
     }
@@ -428,38 +426,25 @@ fn comment_text(s: &str) -> String {
         .replace('\n', "\\n")
 }
 
-/// Which state a view projects: base predicates read `morpholog.claims`;
-/// derived predicates read the `morpholog_read` cache. The columns are the
-/// same; only the source and the metadata columns differ.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ViewKind {
-    Base,
-    Derived,
-}
+/// The `kind` a view over claims carries in the catalogue and the
+/// description.
+const BASE_KIND: &str = "base";
 
-impl ViewKind {
-    /// The `kind` value the catalogue records for this view.
-    fn label(self) -> &'static str {
-        match self {
-            ViewKind::Base => "base",
-            ViewKind::Derived => "derived",
-        }
-    }
-}
+/// The `kind` a view computed from a definition carries there.
+const DERIVED_KIND: &str = "derived";
 
 /// Render the atomic `CREATE VIEW` script for `program` into `schema`: one
 /// typed view per base predicate, one per derived predicate, with
 /// `history` one more per base predicate over the operations the audit
 /// log records on it, and the `_morpholog_catalog` inventory. A derived
-/// view reads from `derived_source`, unless `overrides` names its
-/// predicate. Pure: identical inputs give byte-identical output. On any
-/// refusal, returns every finding and renders nothing.
+/// claim SQL cannot compute refuses the run unless `left_out` names it.
+/// Pure: identical inputs give byte-identical output. On any refusal,
+/// returns every finding and renders nothing.
 pub fn render_views(
     program: &ValidatedProgram<'_>,
     schema: &str,
     model_hash: &str,
-    derived_source: DerivedSource,
-    overrides: &BTreeMap<String, DerivedSource>,
+    left_out: &BTreeSet<String>,
     history: bool,
 ) -> Result<RenderedViews, Vec<ViewRefusal>> {
     let program = program.as_program();
@@ -479,25 +464,22 @@ pub fn render_views(
     let derived: Vec<&PredicateDecl> = program
         .predicates
         .iter()
-        .filter(|p| derived_heads.contains(p.name.as_str()))
+        .filter(|p| derived_heads.contains(p.name.as_str()) && !left_out.contains(p.name.as_str()))
         .collect();
 
     let with_history: &[&PredicateDecl] = if history { &base } else { &[] };
     let mut refusals = sweep(schema, &base, &derived, with_history);
-    for name in overrides.keys() {
+    for name in left_out {
         if !derived_heads.contains(name.as_str()) {
             refusals.push(ViewRefusal::NotDerived { name: name.clone() });
         }
     }
-    let sources: BTreeMap<&str, DerivedSource> = derived_heads
-        .iter()
-        .map(|&name| (name, overrides.get(name).copied().unwrap_or(derived_source)))
-        .collect();
 
-    // Each derived claim chosen live, as the renderer expresses it; a
-    // refusal names the claim. Collected with the sweep's, so the author
-    // sees every finding at once and nothing is written.
+    // Each derived claim as the renderer expresses it. A refusal names the
+    // claim, and is collected with the sweep's, so the author sees every
+    // finding at once.
     let mut live: BTreeMap<&str, String> = BTreeMap::new();
+    let mut without: Vec<LeftOut> = Vec::new();
     let decls: BTreeMap<&str, &PredicateDecl> = program
         .predicates
         .iter()
@@ -509,19 +491,27 @@ pub fn render_views(
         .map(|d| (d.name.as_str(), d))
         .collect();
     for claim in &program.derived_claims {
-        if sources[claim.predicate.as_str()] != DerivedSource::Live {
-            continue;
-        }
         // A validated programme declares every derived head.
         let Some(head) = decls.get(claim.predicate.as_str()) else {
             continue;
         };
-        match compile_derived(claim, head, &decls, &defs, model_hash) {
-            Ok(body) => {
-                live.insert(claim.predicate.as_str(), body.select);
+        let name = claim.predicate.as_str();
+        match (
+            compile_derived(claim, head, &decls, &defs, model_hash),
+            left_out.contains(name),
+        ) {
+            (Ok(body), false) => {
+                live.insert(name, body.select);
             }
-            Err(reason) => refusals.push(ViewRefusal::Live {
-                derived: claim.predicate.to_string(),
+            (Ok(_), true) => refusals.push(ViewRefusal::NeedlesslyLeftOut {
+                name: name.to_string(),
+            }),
+            (Err(reason), true) => without.push(LeftOut {
+                derived: name.to_string(),
+                reason: reason.to_string(),
+            }),
+            (Err(reason), false) => refusals.push(ViewRefusal::Live {
+                derived: name.to_string(),
                 reason: reason.to_string(),
             }),
         }
@@ -549,7 +539,6 @@ pub fn render_views(
         &derived,
         with_history,
         &derived_keys,
-        &sources,
         &live,
     );
     Ok(RenderedViews {
@@ -565,6 +554,7 @@ pub fn render_views(
             catalog: CATALOG_VIEW.to_string(),
             seal_table: VIEW_DEFS_TABLE.to_string(),
             views,
+            left_out: without,
         },
     })
 }
@@ -667,7 +657,6 @@ fn render(
     derived: &[&PredicateDecl],
     history: &[&PredicateDecl],
     derived_keys: &BTreeMap<&str, Vec<String>>,
-    sources: &BTreeMap<&str, DerivedSource>,
     live: &BTreeMap<&str, String>,
 ) -> (String, Vec<ViewDescription>) {
     let mut out = String::new();
@@ -713,14 +702,7 @@ fn render(
             declared
         };
         let identity = identity_of(predicate, declared, Some(ARGUMENTS_COLUMN));
-        views.push(render_view(
-            &mut out,
-            schema,
-            model_hash,
-            predicate,
-            ViewKind::Base,
-            identity,
-        ));
+        views.push(render_view(&mut out, schema, predicate, identity));
     }
     for predicate in derived {
         let keys: Vec<Vec<String>> = derived_keys
@@ -728,21 +710,14 @@ fn render(
             .cloned()
             .map(|keys| vec![keys])
             .unwrap_or_default();
-        let exact = (!live.contains_key(predicate.name.as_str())).then_some(ARGUMENTS_COLUMN);
-        let identity = identity_of(predicate, keys, exact);
-        let mut description = match live.get(predicate.name.as_str()) {
-            Some(select) => render_live_view(&mut out, schema, predicate, select, identity),
-            None => render_view(
-                &mut out,
-                schema,
-                model_hash,
-                predicate,
-                ViewKind::Derived,
-                identity,
-            ),
+        // Every derived claim to be rendered compiled above.
+        let Some(select) = live.get(predicate.name.as_str()) else {
+            continue;
         };
-        description.source = Some(sources[predicate.name.as_str()].label().to_string());
-        views.push(description);
+        let identity = identity_of(predicate, keys, None);
+        views.push(render_live_view(
+            &mut out, schema, predicate, select, identity,
+        ));
     }
 
     for predicate in history {
@@ -759,8 +734,8 @@ fn render(
     (out, views)
 }
 
-/// The raw arguments column of a base or cached derived view: the claim
-/// itself, exact, so it identifies a row on its own.
+/// The raw arguments column of a base view: the claim itself, exact, so it
+/// identifies a row on its own.
 const ARGUMENTS_COLUMN: &str = "_morpholog_arguments";
 
 /// The column sets among `declared` that identify a row, once each, in
@@ -958,116 +933,35 @@ fn render_seal(out: &mut String, schema: &str, names: &[String]) {
     out.push_str(") AS v(name);\n");
 }
 
-/// Render one predicate's view block: the read-only view, then its
+/// Render one base predicate's view block: the read-only view, then its
 /// `COMMENT ON VIEW` / `COMMENT ON COLUMN` metadata. Returns the view's
 /// description, read off the same column list.
 fn render_view(
     out: &mut String,
     schema: &str,
-    model_hash: &str,
     predicate: &PredicateDecl,
-    kind: ViewKind,
     identity: Vec<Vec<String>>,
 ) -> ViewDescription {
     let name = predicate.name.as_str();
     let view = snake_case(name);
     let qualified = format!("{}.{}", quote_ident(schema), quote_ident(&view));
 
-    let _ = writeln!(out, "\n-- View for {} predicate `{name}`.", kind.label());
+    let _ = writeln!(out, "\n-- View for base predicate `{name}`.");
     let _ = writeln!(out, "CREATE OR REPLACE VIEW {qualified} AS");
 
-    // The CTE binds `arguments` plus the source's metadata columns, each
-    // with the type the source gives it. The top-level `WITH` makes the
-    // view read-only.
-    let (cte_name, mut selects): (&str, Vec<(String, String, &str)>) = match kind {
-        ViewKind::Base => {
-            out.push_str("WITH governed_claims AS (\n");
-            out.push_str("    SELECT arguments, asserted_in, asserted_at\n");
-            out.push_str("    FROM morpholog.claims\n");
-            let _ = writeln!(out, "    WHERE predicate_name = {}", quote_literal(name));
-            out.push_str(")\n");
-            (
-                "governed_claims",
-                vec![
-                    (
-                        "asserted_in".into(),
-                        "_morpholog_asserted_in".into(),
-                        "uuid",
-                    ),
-                    (
-                        "asserted_at".into(),
-                        "_morpholog_asserted_at".into(),
-                        "timestamptz",
-                    ),
-                    ("arguments".into(), "_morpholog_arguments".into(), "jsonb"),
-                ],
-            )
-        }
-        ViewKind::Derived => {
-            // A cache never refreshed for this programme is not an empty
-            // answer, so the view raises. The failing cast is what raises,
-            // with the message as its text: a view has no other way
-            // without a function of its own. The generation is one row
-            // whatever the cache holds, found before any claim is read,
-            // and each `OFFSET 0` keeps a reader's filter from being tried
-            // first, which would hide the failure.
-            let unfilled = quote_literal(&format!(
-                "{name} is not computed for this programme, so this is not an empty answer: \
-                 run `morpholog refresh derived`, or generate the views with `--derived live`. \
-                 Refreshes found: "
-            ));
-            let _ = write!(
-                out,
-                "WITH governed_derived AS (
-    SELECT c.arguments, g.refreshed_at, g.model_hash,
-           g.source_snapshot_transition_id, g.source_snapshot_committed_at
-    FROM (
-        SELECT CASE WHEN count(*) = 0 THEN ({unfilled} || count(*))::uuid
-                    ELSE (array_agg(r.refresh_id))[1] END AS refresh_id,
-               max(r.refreshed_at) AS refreshed_at,
-               max(r.model_hash) AS model_hash,
-               (array_agg(r.source_snapshot_transition_id))[1] AS source_snapshot_transition_id,
-               max(r.source_snapshot_committed_at) AS source_snapshot_committed_at
-        FROM morpholog_read.derived_active a
-        JOIN morpholog_read.derived_refreshes r ON r.refresh_id = a.refresh_id
-        WHERE r.model_hash = {hash}
-        OFFSET 0
-    ) g
-    CROSS JOIN LATERAL (
-        SELECT d.arguments
-        FROM morpholog_read.derived_claims d
-        WHERE d.refresh_id = g.refresh_id AND d.predicate_name = {predicate}
-        OFFSET 0
-    ) c
-)
-",
-                hash = quote_literal(model_hash),
-                predicate = quote_literal(name),
-            );
-            (
-                "governed_derived",
-                vec![
-                    (
-                        "refreshed_at".into(),
-                        "_morpholog_refreshed_at".into(),
-                        "timestamptz",
-                    ),
-                    ("model_hash".into(), "_morpholog_model_hash".into(), "text"),
-                    (
-                        "source_snapshot_transition_id".into(),
-                        "_morpholog_source_snapshot_transition_id".into(),
-                        "uuid",
-                    ),
-                    (
-                        "source_snapshot_committed_at".into(),
-                        "_morpholog_source_snapshot_committed_at".into(),
-                        "timestamptz",
-                    ),
-                    ("arguments".into(), "_morpholog_arguments".into(), "jsonb"),
-                ],
-            )
-        }
-    };
+    // The top-level `WITH` makes the view read-only.
+    out.push_str("WITH governed_claims AS (\n");
+    out.push_str("    SELECT arguments, asserted_in, asserted_at\n");
+    out.push_str("    FROM morpholog.claims\n");
+    let _ = writeln!(out, "    WHERE predicate_name = {}", quote_literal(name));
+    out.push_str(")\n");
+    let mut selects: Vec<(String, String, &str)> = [
+        ("asserted_in", "_morpholog_asserted_in", "uuid"),
+        ("asserted_at", "_morpholog_asserted_at", "timestamptz"),
+        ("arguments", ARGUMENTS_COLUMN, "jsonb"),
+    ]
+    .map(|(expr, alias, sql_type)| (expr.to_string(), alias.to_string(), sql_type))
+    .into();
     out.push_str("SELECT\n");
 
     // Metadata first, then fields in declaration order, then the flag:
@@ -1105,20 +999,12 @@ fn render_view(
         let comma = if idx + 1 < selects.len() { "," } else { "" };
         let _ = writeln!(out, "    {expr} AS {}{comma}", quote_ident(alias));
     }
-    let _ = writeln!(out, "FROM {cte_name};");
+    let _ = writeln!(out, "FROM governed_claims;");
 
-    let view_comment = match kind {
-        ViewKind::Base => format!("Generated by Morpholog; predicate={name}"),
-        ViewKind::Derived => format!(
-            "Generated by Morpholog; derived predicate={name}; \
-             populated by `morpholog refresh derived`; a read fails until a \
-             refresh for this model hash"
-        ),
-    };
     let _ = writeln!(
         out,
         "COMMENT ON VIEW {qualified} IS {};",
-        quote_literal(&view_comment)
+        quote_literal(&format!("Generated by Morpholog; predicate={name}"))
     );
     for (field, comment) in column_comments {
         let _ = writeln!(
@@ -1131,8 +1017,7 @@ fn render_view(
     ViewDescription {
         predicate: name.to_string(),
         view,
-        kind: kind.label().to_string(),
-        source: None,
+        kind: BASE_KIND.to_string(),
         columns,
         identity,
         lookups: Vec::new(),
@@ -1200,8 +1085,7 @@ fn render_live_view(
     ViewDescription {
         predicate: name.to_string(),
         view,
-        kind: ViewKind::Derived.label().to_string(),
-        source: None,
+        kind: DERIVED_KIND.to_string(),
         columns,
         identity,
         lookups: Vec::new(),
@@ -1528,7 +1412,6 @@ fn render_history_view(
         predicate: name.to_string(),
         view,
         kind: HISTORY_KIND.to_string(),
-        source: None,
         columns,
         identity: vec![vec![
             "_morpholog_transition_id".to_string(),
@@ -1660,9 +1543,9 @@ fn render_catalog(
     // above.
     let rows: Vec<(&str, String, &str)> = base
         .iter()
-        .map(|p| (p.name.as_str(), ViewKind::Base))
-        .chain(derived.iter().map(|p| (p.name.as_str(), ViewKind::Derived)))
-        .map(|(name, kind)| (name, snake_case(name), kind.label()))
+        .map(|p| (p.name.as_str(), BASE_KIND))
+        .chain(derived.iter().map(|p| (p.name.as_str(), DERIVED_KIND)))
+        .map(|(name, kind)| (name, snake_case(name), kind))
         .chain(history.iter().map(|p| {
             let name = p.name.as_str();
             (name, history_view_name(name), HISTORY_KIND)
@@ -1719,7 +1602,7 @@ fn render_catalog(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Every (predicate, position) a live derived view would seek on, with
 /// the derived claim that needs it: the index needs of the definitions

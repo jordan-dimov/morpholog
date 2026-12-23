@@ -2726,22 +2726,33 @@
       ]
     },
     "view_surface": {
-      "description": "What `generate views --describe` writes: the generated view surface, for a host that builds its read models from it instead of restating them. `model_hash` is what every row of the deployed catalogue must carry; `format` moves when this description's shape changes, apart from the programme; 2 added `source` on a derived view, 3 the `history` kind, 4 made `identity` the column sets that identify a row, 5 added `lookups` on a history view.",
+      "description": "What `generate views --describe` writes: the generated view surface, for a host that builds its read models from it instead of restating them. `model_hash` is what every row of the deployed catalogue must carry; `format` moves when this description's shape changes, apart from the programme; 2 added `source` on a derived view, 3 the `history` kind, 4 made `identity` the column sets that identify a row, 5 added `lookups` on a history view, 6 dropped `source`, since every derived view is computed at read time, and added `left_out`: the derived claims the run was told to write no view of, each with why SQL cannot compute it.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["format", "programme", "model_hash", "schema", "catalog", "seal_table", "views"],
+      "required": ["format", "programme", "model_hash", "schema", "catalog", "seal_table", "views", "left_out"],
       "properties": {
-        "format": { "const": 5 },
+        "format": { "const": 6 },
         "programme": { "type": "string" },
         "model_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
         "schema": { "type": "string" },
         "catalog": { "type": "string" },
         "seal_table": { "type": "string" },
-        "views": { "type": "array", "items": { "$ref": "#/$defs/view_description" } }
+        "views": { "type": "array", "items": { "$ref": "#/$defs/view_description" } },
+        "left_out": { "type": "array", "items": { "$ref": "#/$defs/view_left_out" } }
+      }
+    },
+    "view_left_out": {
+      "description": "A derived claim with no view, since SQL cannot compute it, and why. `inspect derived` reads it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["derived", "reason"],
+      "properties": {
+        "derived": { "type": "string" },
+        "reason": { "type": "string" }
       }
     },
     "view_description": {
-      "description": "One generated view: its predicate, name and kind, its columns in the view's order, and `identity`, the column sets whose values identify a row of the view, each listed once. For a base view: each field set the programme guarantees unique (`unique by`, `current pointer by`, an `effective by` key with its date), or every field when none is declared, since two identical claims are one. For a derived view: its keys. A set holding a timestamp or a duration is left out, since its column keeps microseconds where the claim keeps nanoseconds; a view with the exact `_morpholog_arguments` column then names that alone. A live derived view has no such column, so its identity may be empty. A `history` view, generated with `--history`, holds the operations the audit log records on the predicate; its identity is the operation's place in the log, and `lookups` names a function per declared key (`unique by`, `current pointer by`, an `effective by` key without its date) that returns one entity's rows of the view, taking the key's fields in the order listed. A history view of a predicate that declares no key has no lookups.",
+      "description": "One generated view: its predicate, name and kind, its columns in the view's order, and `identity`, the column sets whose values identify a row of the view, each listed once. For a base view: each field set the programme guarantees unique (`unique by`, `current pointer by`, an `effective by` key with its date), or every field when none is declared, since two identical claims are one. For a derived view: its keys. A set holding a timestamp or a duration is left out, since its column keeps microseconds where the claim keeps nanoseconds; a view with the exact `_morpholog_arguments` column then names that alone. A derived view has no such column, so its identity may be empty. A `history` view, generated with `--history`, holds the operations the audit log records on the predicate; its identity is the operation's place in the log, and `lookups` names a function per declared key (`unique by`, `current pointer by`, an `effective by` key without its date) that returns one entity's rows of the view, taking the key's fields in the order listed. A history view of a predicate that declares no key has no lookups.",
       "type": "object",
       "additionalProperties": false,
       "required": ["predicate", "view", "kind", "columns", "identity"],
@@ -2749,7 +2760,6 @@
         "predicate": { "type": "string" },
         "view": { "type": "string" },
         "kind": { "enum": ["base", "derived", "history"] },
-        "source": { "enum": ["live", "cache"] },
         "columns": { "type": "array", "items": { "$ref": "#/$defs/view_column" } },
         "identity": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
         "lookups": { "type": "array", "items": { "$ref": "#/$defs/view_lookup" } }

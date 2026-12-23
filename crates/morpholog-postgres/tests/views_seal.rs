@@ -31,7 +31,6 @@ async fn apply_views(pool: &PgPool) {
         &program.validated().unwrap(),
         SCHEMA,
         &canonical_hash(&program),
-        morpholog_postgres::DerivedSource::Cache,
         &Default::default(),
         false,
     )

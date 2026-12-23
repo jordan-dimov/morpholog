@@ -1,5 +1,5 @@
 {
-  "format": 5,
+  "format": 6,
   "programme": "double_entry_ledger",
   "model_hash": "sha256:c56d0c5df4f869ed4a7fcea5ba3c2ebc21422efa0aaa3a4fa7f26b42778ebb65",
   "schema": "morpholog_views",
@@ -219,32 +219,16 @@
       "predicate": "TrialBalanceRow",
       "view": "trial_balance_row",
       "kind": "derived",
-      "source": "cache",
       "columns": [
-        {
-          "name": "_morpholog_refreshed_at",
-          "role": "metadata",
-          "sql_type": "timestamptz"
-        },
         {
           "name": "_morpholog_model_hash",
           "role": "metadata",
           "sql_type": "text"
         },
         {
-          "name": "_morpholog_source_snapshot_transition_id",
+          "name": "_morpholog_error",
           "role": "metadata",
-          "sql_type": "uuid"
-        },
-        {
-          "name": "_morpholog_source_snapshot_committed_at",
-          "role": "metadata",
-          "sql_type": "timestamptz"
-        },
-        {
-          "name": "_morpholog_arguments",
-          "role": "metadata",
-          "sql_type": "jsonb"
+          "sql_type": "text"
         },
         {
           "name": "account",
@@ -259,11 +243,6 @@
           "kind": "Decimal",
           "sql_type": "numeric",
           "position": 1
-        },
-        {
-          "name": "_morpholog_shape_matches",
-          "role": "metadata",
-          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -657,5 +636,6 @@
         }
       ]
     }
-  ]
+  ],
+  "left_out": []
 }

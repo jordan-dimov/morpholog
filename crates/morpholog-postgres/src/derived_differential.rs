@@ -23,7 +23,7 @@ use crate::history_reference::Dice;
 use crate::load_differential::seed;
 use crate::program::PgProgram;
 use crate::propose::propose_against_pg;
-use crate::sql_views::{DerivedSource, render_views};
+use crate::sql_views::render_views;
 
 pub(crate) const SCHEMA: &str = "live_views";
 
@@ -625,7 +625,6 @@ pub(crate) async fn apply(pool: &PgPool, validated: &ValidatedProgram<'_>) -> Op
         validated,
         SCHEMA,
         &format!("sha256:{}", "0".repeat(64)),
-        DerivedSource::Live,
         &Default::default(),
         false,
     )
@@ -1719,14 +1718,7 @@ transformation enter(order):
         );
         let program = morpholog_surface::parse_program(&source).expect("parses");
         let validated = program.validated().expect("validates");
-        let refused = render_views(
-            &validated,
-            SCHEMA,
-            "sha256:0",
-            DerivedSource::Live,
-            &Default::default(),
-            false,
-        );
+        let refused = render_views(&validated, SCHEMA, "sha256:0", &Default::default(), false);
         refused.err().map(|r| r[0].to_string())
     };
     for (over, value, reason) in [
@@ -2649,7 +2641,6 @@ derived Weighted(order):
             &validated,
             SCHEMA,
             &format!("sha256:{}", "0".repeat(64)),
-            DerivedSource::Live,
             &Default::default(),
             false,
         ) else {
@@ -2699,7 +2690,6 @@ derived Open(order):
         &refused,
         SCHEMA,
         &format!("sha256:{}", "0".repeat(64)),
-        DerivedSource::Live,
         &Default::default(),
         false,
     ) else {
@@ -3357,7 +3347,6 @@ async fn a_live_value_past_the_budget_fails_as_the_kernel_fails_it() {
         &validated,
         SCHEMA,
         &format!("sha256:{}", "0".repeat(64)),
-        DerivedSource::Live,
         &Default::default(),
         false,
     ) {

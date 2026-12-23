@@ -1172,11 +1172,8 @@ class Morpholog:
 
     def refresh_derived(self) -> envelopes.RefreshDerivedReport:
         """Recompute every derived claim with the kernel and publish a
-        new generation of the ``morpholog_read`` cache that the
-        generated derived SQL views read. Operational, out of band:
-        run it after an import or on a schedule. It feeds only the SQL
-        views - the ``derived`` reads above compute live and never
-        need it."""
+        new generation of the ``morpholog_read`` cache. No generated
+        view and no read here uses it: each computes when it is read."""
         return envelopes.RefreshDerivedReport.from_json(
             self._json(
                 "refresh", "derived", self.file,

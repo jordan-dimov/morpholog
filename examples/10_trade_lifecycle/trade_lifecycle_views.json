@@ -1,5 +1,5 @@
 {
-  "format": 5,
+  "format": 6,
   "programme": "trade_lifecycle",
   "model_hash": "sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5",
   "schema": "morpholog_views",
@@ -643,32 +643,16 @@
       "predicate": "TermsTimeline",
       "view": "terms_timeline",
       "kind": "derived",
-      "source": "cache",
       "columns": [
-        {
-          "name": "_morpholog_refreshed_at",
-          "role": "metadata",
-          "sql_type": "timestamptz"
-        },
         {
           "name": "_morpholog_model_hash",
           "role": "metadata",
           "sql_type": "text"
         },
         {
-          "name": "_morpholog_source_snapshot_transition_id",
+          "name": "_morpholog_error",
           "role": "metadata",
-          "sql_type": "uuid"
-        },
-        {
-          "name": "_morpholog_source_snapshot_committed_at",
-          "role": "metadata",
-          "sql_type": "timestamptz"
-        },
-        {
-          "name": "_morpholog_arguments",
-          "role": "metadata",
-          "sql_type": "jsonb"
+          "sql_type": "text"
         },
         {
           "name": "trade",
@@ -704,11 +688,6 @@
           "kind": "Decimal",
           "sql_type": "numeric",
           "position": 4
-        },
-        {
-          "name": "_morpholog_shape_matches",
-          "role": "metadata",
-          "sql_type": "boolean"
         }
       ],
       "identity": [
@@ -720,5 +699,6 @@
         ]
       ]
     }
-  ]
+  ],
+  "left_out": []
 }

@@ -1951,3 +1951,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** the same replacement under a rule whose cases have different shapes: `Replaces(form, prior) and Submitted(form, slot, week, person) implies Submitted(prior, slot, week, person)` (#1066). The form names one claim, but each other field had an index of its own, the estimates tied, and PostgreSQL read every form of the slot.
 
 **Landed:** where the antecedent gives the whole of a `unique by` or `current pointer by` key, a consequent's claim is sought by the key's indexes alone. The other fields are still compared, by their keys and not by the digests the indexes hold, so claims that break the key are judged as before. A value the consequent itself binds keeps its index, since the planner may do better to start there.
+
+### Every derived view is computed when it is read
+
+**Forced by:** a cached view shows its last refresh, and says nothing of the acts since (#1012). One application's view of stale citations was never refreshed: it held no rows, and the kernel found 14. The one application that did refresh paid for the whole cache on each scoring run, to read one round.
+
+**Landed:** `generate views` has no choice of source. A derived claim SQL cannot compute refuses the run unless `--allow-unsupported-derived` names it, and the exception is per claim. A blanket one would let a later programme change drop a working view without a word, and so would an exception that outlives its cause, which is why one for a claim that can be a view is refused.

@@ -96,7 +96,7 @@ The binary moves, the programmes do not. The full account is
     such as the error kind `round_out_of_range`, gone from semantics
     version 9; read it with the client generated then.
 12. Regenerate every generated view surface,
-    `morpholog generate views a.morph --derived live --schema <schema> > views.sql`,
+    `morpholog generate views a.morph --schema <schema> > views.sql`,
     diff it against the one applied, and apply it when it differs.
     Generate it from the programme you trust, never from the views in the
     database: the seal records whatever is applied, so it would vouch for
@@ -104,10 +104,9 @@ The binary moves, the programmes do not. The full account is
     generated it did. When the semantics version moved, a view generated
     before may disagree with `inspect derived`; one the release retires
     fails naming this step.
-    A `cache` view reads what `refresh derived` last computed, so run the
-    refresh on the new binary too. A derived claim that now errs fails
-    the refresh, and the rows the old binary computed stay in place until
-    the programme is fixed and the refresh succeeds.
+    A derived view generated without `--derived live` by v0.0.24 or before
+    reads a cache, and has to be dropped before the script applies
+    ([derived views](embedder-integration.md#derived-views)).
 13. On the upgrade from v0.0.24 or before, once, as the role that ran
     `migrate`: `morpholog provision baseline old.morph a.morph b.morph
     --database-url "$DATABASE_URL"`, with every programme file that

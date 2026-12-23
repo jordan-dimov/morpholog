@@ -25,7 +25,8 @@ use crate::load_differential::seed;
 use crate::program::PgProgram;
 use crate::propose::propose_against_pg;
 use crate::sql_quote::quote_ident;
-use crate::sql_views::{DerivedSource, ViewDescription, column_sql_at, render_views};
+use crate::sql_views::tests::render_all_it_can;
+use crate::sql_views::{ViewDescription, column_sql_at};
 use crate::transact::propose_all_against_pg;
 
 const SCHEMA: &str = "history_views";
@@ -37,12 +38,10 @@ type TagRow = (Option<String>, Option<String>, Option<String>, bool, String);
 /// history views' descriptions; `None` where the programme's names
 /// cannot be rendered at all.
 async fn apply(pool: &PgPool, validated: &ValidatedProgram<'_>) -> Option<Vec<ViewDescription>> {
-    let rendered = render_views(
+    let rendered = render_all_it_can(
         validated,
         SCHEMA,
         &format!("sha256:{}", "0".repeat(64)),
-        DerivedSource::Cache,
-        &Default::default(),
         true,
     )
     .ok()?;
