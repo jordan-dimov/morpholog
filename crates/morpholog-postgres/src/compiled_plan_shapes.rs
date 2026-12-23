@@ -1306,6 +1306,88 @@ transformation submit(week, slot, form):
     );
 }
 
+/// A form replaced by the same person's next one, found by its unique
+/// name. The rule also compares the slot, the week and the person, and the
+/// act's two cases share none of them as a column, so PostgreSQL took the
+/// slot's index for as good as the form's and read every form of the slot
+/// (#1066).
+#[tokio::test]
+async fn a_claim_named_by_its_unique_key_is_not_looked_up_by_a_shared_field() {
+    const FORMS: &str = "program forms
+predicate Submitted(form: Subject, slot: Subject, week: Subject, person: Subject)
+    unique by (form)
+predicate Replaces(form: Subject, prior: Subject)
+    unique by (form)
+invariant replaced_form_is_the_persons_own:
+    Replaces(form, prior) and Submitted(form, slot, week, person)
+    implies Submitted(prior, slot, week, person)
+transformation replace(form, prior, slot, week):
+    admit Submitted(form, slot, week, actor)
+    admit Replaces(form, prior)
+";
+    const HELD: i64 = 5000;
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let program = morpholog_surface::parse_program(FORMS).expect("parses");
+    let pg = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+    provision_indexes(&pool, &[&pg], false).await.unwrap();
+    // Forty forms a week: five slots, four people, two forms each a slot.
+    // One more names a form nobody submitted.
+    sqlx::query(
+        "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+         SELECT c.p, (SELECT jsonb_agg(jsonb_build_object('type', 'subject', 'value', v) ORDER BY n)
+                      FROM unnest(vs) WITH ORDINALITY AS a(v, n)),
+                gen_random_uuid()
+         FROM (SELECT 'Submitted', ARRAY['f' || i, 's' || i / 8 % 5, 'w' || i / 40, 'p' || i % 4]
+               FROM generate_series(1, $1) i
+               UNION ALL
+               SELECT 'Replaces', ARRAY['f' || i + 4, 'f' || i]
+               FROM generate_series(1, $1) i WHERE i % 8 < 4
+               UNION ALL
+               VALUES ('Submitted', ARRAY['new', 's0', 'w50', 'p1']),
+                      ('Replaces', ARRAY['new', 'gone'])) c(p, vs)",
+    )
+    .bind(HELD)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("ANALYZE morpholog.claims")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let set = compiled_set(&program);
+    let inv = set
+        .invariants
+        .iter()
+        .find(|i| i.name.as_str() == "replaced_form_is_the_persons_own")
+        .unwrap();
+    for (form, prior, held) in [("f2005", "f2001", true), ("new", "gone", false)] {
+        let asserted = [
+            claim_instance(
+                "Submitted",
+                &[subj(form), subj("s0"), subj("w50"), subj("p1")],
+            ),
+            claim_instance("Replaces", &[subj(form), subj(prior)]),
+        ];
+        let CaseFilter::Bounded(cases) = inv.case_filter(&asserted, &[]) else {
+            panic!("a replaced form bounds the rule to its cases");
+        };
+        let sql = inv.violation_sql(Some(&cases.filter()));
+        let violated = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+            .is_some();
+        assert_eq!(violated, !held, "{prior}");
+        let handled = rows_handled(&pool, &sql).await;
+        assert!(
+            handled < 50.0,
+            "{handled} rows handled to look up {prior}, with {HELD} forms on record"
+        );
+    }
+}
+
 /// A view over a condition's name read every desk's orders to show one
 /// desk's, to ask whether any could not be decided (#1013). Named or
 /// written out, the condition is the same work.

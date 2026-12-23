@@ -3379,6 +3379,74 @@ transformation price_two(book, i1, p1, i2, p2):
     );
 }
 
+/// A prior form can have conflicting rows inherited from an older programme.
+/// Both exact matches must work. A mix of their fields matches neither row.
+/// Only the case-bound check must agree with the kernel on this history.
+#[tokio::test]
+async fn looking_up_a_prior_form_keeps_all_its_fields_together() {
+    let program = morpholog_surface::parse_program(
+        "program forms
+predicate Submitted(form: Subject, slot: Subject, week: Subject, person: Subject)
+    unique by (form)
+predicate Replaces(form: Subject, prior: Subject)
+    unique by (form)
+invariant replaced_form_is_the_persons_own:
+    Replaces(form, prior) and Submitted(form, slot, week, person)
+    implies Submitted(prior, slot, week, person)
+transformation replace(form, prior, slot, week, person):
+    admit Submitted(form, slot, week, person)
+    admit Replaces(form, prior)
+",
+    )
+    .expect("parses");
+    let validated = program.validated().expect("validates");
+    let sql_set = compile_invariants(&validated).expect("compiles");
+    let prepared = PreparedProgram::new(program).expect("valid");
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let prior = |s, w, p| serde_json::json!([subject("old"), subject(s), subject(w), subject(p)]);
+    insert_rows(
+        &pool,
+        "Submitted",
+        &[prior("s1", "w1", "ana"), prior("s2", "w2", "ben")],
+    )
+    .await;
+
+    for (key, slot, week, person, admit) in [
+        ("old", "s1", "w1", "ana", true),
+        ("old", "s2", "w2", "ben", true),
+        ("old", "s1", "w2", "ben", false),
+        ("old", "s2", "w1", "ben", false),
+        ("old", "s2", "w2", "ana", false),
+        ("missing", "s2", "w2", "ben", false),
+    ] {
+        let args = vec![subj("new"), subj(key), subj(slot), subj(week), subj(person)];
+        let obs = observe(&pool, &prepared, &sql_set, "replace", args).await;
+        let case = format!("{key} {slot} {week} {person}");
+        if admit {
+            assert!(
+                matches!(obs.kernel, Some(Outcome::Accepted { .. })),
+                "{case}"
+            );
+            assert!(obs.stage2.is_none(), "{case}: {:?}", obs.stage2);
+        } else {
+            let Some(Outcome::Rejected { reason }) = obs.kernel else {
+                panic!("expected a rejection for {case}");
+            };
+            assert!(
+                matches!(&reason, RejectionReason::Invariant { name, .. }
+                    if name.as_str() == "replaced_form_is_the_persons_own"),
+                "{case}: {reason:?}"
+            );
+            assert_eq!(
+                obs.stage2.map(RejectionReason::from),
+                Some(reason),
+                "{case}"
+            );
+        }
+    }
+}
+
 /// Outer rows each summing over a body that compares (#802). One sums
 /// past the decimal range with a well-typed body; the other's body meets
 /// a subject where it orders a quantity. The kernel evaluates the whole

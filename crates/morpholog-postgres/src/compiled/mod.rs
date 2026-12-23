@@ -71,10 +71,10 @@ use std::fmt::Write as _;
 
 use morpholog_core::{Admission, EffectiveDelta, State, execution};
 use morpholog_core::{
-    ClaimInstance, CompareOp, Compared, Definition, DefinitionName, EvalError, EvalValue, Impact,
-    ImpactPlan, Invariant, InvariantName, InvariantOrigin, OrderedDomain, PredicateArgKind,
-    PredicateDecl, PredicateName, Prop, RejectionReason, SumSeed, Term, Unit, ValidatedProgram,
-    Value, ValueExpr, Var, WitnessBinding, ordered_compare_error,
+    ClaimInstance, CompareOp, Compared, Definition, DefinitionName, Discipline, EvalError,
+    EvalValue, Impact, ImpactPlan, Invariant, InvariantName, InvariantOrigin, OrderedDomain,
+    PredicateArgKind, PredicateDecl, PredicateName, Prop, RejectionReason, SumSeed, Term, Unit,
+    ValidatedProgram, Value, ValueExpr, Var, WitnessBinding, ordered_compare_error,
 };
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -2119,7 +2119,7 @@ impl<'a> Ctx<'a> {
             decls,
             defs,
             in_sum: false,
-            in_consequent: false,
+            in_consequent: None,
             binding_calls: false,
             in_domain: false,
             live: false,
@@ -2131,6 +2131,14 @@ impl<'a> Ctx<'a> {
             numbers: Vec::new(),
             values: Vec::new(),
         }
+    }
+
+    /// Whether this renders in a consequent and the column is of a row its
+    /// antecedent matched.
+    fn antecedent_matched(&self, col: &ColRef) -> bool {
+        self.in_consequent
+            .as_ref()
+            .is_some_and(|aliases| aliases.contains(&col.alias))
     }
 }
 
@@ -2146,9 +2154,9 @@ struct Ctx<'a> {
     in_sum: bool,
     /// Rendering the rule's own consequent, the one place an `or`
     /// compiles: a disjunction there is a truth test over bindings
-    /// already made. Cleared under `not`, `exists`, a sum and a nested
-    /// implication.
-    in_consequent: bool,
+    /// already made. Holds the aliases of the rows the antecedent matched.
+    /// Cleared under `not`, `exists`, a sum and a nested implication.
+    in_consequent: Option<BTreeSet<String>>,
     /// A defined call that binds under a sum may render as the distinct
     /// projection of its body's branches: a live derived view's body,
     /// which reports no witness; an invariant's diagnosis reads claim
@@ -2801,7 +2809,9 @@ fn compile_denial(left: &Prop, right: &Prop, ctx: &mut Ctx<'_>) -> Result<Denial
         // denial.
         return generic_denial_implies(left, right, ctx);
     }
-    let cons = in_consequent(ctx, |ctx| render_prop(right, ant.env.clone(), ctx))?;
+    let cons = in_consequent(ctx, &ant.env, |ctx| {
+        render_prop(right, ant.env.clone(), ctx)
+    })?;
     if cons.closes_scope && !cons.from.is_empty() {
         return Err(CompileReason::SumShape {
             detail: "sum beside claim patterns in a consequent",
@@ -2845,7 +2855,7 @@ fn compile_denial(left: &Prop, right: &Prop, ctx: &mut Ctx<'_>) -> Result<Denial
         where_: where_.clone(),
         aliases: ant.aliases(),
     };
-    let diagnosis = in_consequent(ctx, |ctx| {
+    let diagnosis = in_consequent(ctx, &ant.env, |ctx| {
         diagnostic_level(
             &conjuncts_of(right),
             ant.env.clone(),
@@ -2917,7 +2927,7 @@ fn generic_denial_implies(
     ctx: &mut Ctx<'_>,
 ) -> Result<Denial, CompileReason> {
     let l = render_prop(left, Env::new(), ctx)?;
-    let r = in_consequent(ctx, |ctx| render_prop(right, l.env.clone(), ctx))?;
+    let r = in_consequent(ctx, &l.env, |ctx| render_prop(right, l.env.clone(), ctx))?;
     if l.closes_scope || r.closes_scope {
         return Err(CompileReason::SumShape {
             detail: "sum in a filter-only implication",
@@ -2951,7 +2961,7 @@ fn generic_denial_implies(
         aliases: Vec::new(),
     };
     let entry = l.env.iter().map(|(v, b)| (v.clone(), b.clone())).collect();
-    let diagnosis = in_consequent(ctx, |ctx| {
+    let diagnosis = in_consequent(ctx, &l.env, |ctx| {
         diagnostic_level(
             &conjuncts_of(right),
             l.env.clone(),
@@ -3276,7 +3286,7 @@ fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, Com
             OrderedDomain::Duration => Err(CompileReason::ComparisonDomain { domain: *domain }),
         },
         Prop::Or(branches) => {
-            if !ctx.in_consequent && !ctx.in_truth_test {
+            if ctx.in_consequent.is_none() && !ctx.in_truth_test {
                 if let Some(test) = exclusive_literal_test(branches, &env, ctx)? {
                     return Ok(Rendered {
                         where_: vec![test],
@@ -3804,9 +3814,11 @@ fn render_binding_call(
     })
 }
 
-/// Render under the consequent position, where an `or` compiles.
-fn in_consequent<T>(ctx: &mut Ctx<'_>, f: impl FnOnce(&mut Ctx<'_>) -> T) -> T {
-    let outside = std::mem::replace(&mut ctx.in_consequent, true);
+/// Render under the consequent position, where an `or` compiles, over
+/// what the antecedent bound.
+fn in_consequent<T>(ctx: &mut Ctx<'_>, bound: &Env, f: impl FnOnce(&mut Ctx<'_>) -> T) -> T {
+    let aliases = columns(bound).into_values().map(|col| col.alias).collect();
+    let outside = ctx.in_consequent.replace(aliases);
     let out = f(ctx);
     ctx.in_consequent = outside;
     out
@@ -3815,7 +3827,7 @@ fn in_consequent<T>(ctx: &mut Ctx<'_>, f: impl FnOnce(&mut Ctx<'_>) -> T) -> T {
 /// Render a nested scope that is not a consequent: an `or` there stays
 /// outside the fragment.
 fn outside_consequent<T>(ctx: &mut Ctx<'_>, f: impl FnOnce(&mut Ctx<'_>) -> T) -> T {
-    let outside = std::mem::replace(&mut ctx.in_consequent, false);
+    let outside = ctx.in_consequent.take();
     let out = f(ctx);
     ctx.in_consequent = outside;
     out
@@ -3830,6 +3842,38 @@ fn nested_test<T>(ctx: &mut Ctx<'_>, f: impl FnOnce(&mut Ctx<'_>) -> T) -> T {
     let out = outside_consequent(ctx, f);
     ctx.in_truth_test = outside;
     out
+}
+
+/// The positions of a key the predicate declares unique, where a claim in
+/// the consequent gives all of it in literals and what the antecedent
+/// matched. A value an earlier claim of the consequent binds does not
+/// count: the planner may do better to read this claim first.
+fn unique_key_given(
+    decl: &PredicateDecl,
+    args: &[Term],
+    env: &Env,
+    ctx: &Ctx<'_>,
+) -> Option<BTreeSet<usize>> {
+    let given = |field: &String| {
+        let i = decl.args.iter().position(|a| a.name == *field)?;
+        let given = match args.get(i)? {
+            Term::Literal(_) => true,
+            Term::Var(v) => match env.get(v)? {
+                Bound::Lit(_) => true,
+                Bound::Col(col) => ctx.antecedent_matched(col),
+            },
+            Term::Wildcard | Term::Actor | Term::DecidedAt => false,
+        };
+        given.then_some(i)
+    };
+    decl.disciplines.iter().find_map(|d| match d {
+        Discipline::UniqueBy { fields } | Discipline::CurrentPointerBy { fields } => {
+            fields.iter().map(given).collect()
+        }
+        Discipline::EffectiveBy { .. }
+        | Discipline::AppendOnly
+        | Discipline::SupersededVia { .. } => None,
+    })
 }
 
 fn render_claim(
@@ -3851,6 +3895,7 @@ fn render_claim(
         "{alias}.predicate_name = {}",
         quote_literal(predicate.as_str())
     )];
+    let key = unique_key_given(decl, args, &env, ctx);
     for (i, term) in args.iter().enumerate() {
         let kind = decl.args.get(i).map(|a| a.kind.clone()).ok_or_else(|| {
             CompileReason::UnvalidatedShape {
@@ -3877,6 +3922,14 @@ fn render_claim(
                 where_.push(literal_filter(&col, v, ctx)?);
             }
             Term::Var(v) => match env.get(v) {
+                // The key finds the claim. With an index matching each other
+                // field too, the planner can read by one every claim shares.
+                Some(Bound::Col(bound))
+                    if key.as_ref().is_some_and(|key| !key.contains(&i))
+                        && ctx.antecedent_matched(bound) =>
+                {
+                    where_.push(format!("({}) = ({})", key_sql(bound), key_sql(&col)));
+                }
                 Some(Bound::Col(bound)) => {
                     where_.push(col_eq(bound, &col));
                     ctx.required

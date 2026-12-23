@@ -715,6 +715,81 @@ fn a_case_column_is_a_required_index() {
     );
 }
 
+/// A consequent's claim is sought by its unique key alone only where the
+/// antecedent gives the whole key. What the consequent itself binds keeps
+/// its indexes, for PostgreSQL to start from either claim.
+#[test]
+fn only_a_key_the_antecedent_gives_is_the_one_index() {
+    let sought = |rule: &str| -> Vec<(String, usize)> {
+        let program = morpholog_surface::parse_program(&format!(
+            "program seeks
+predicate Submitted(form: Subject, slot: Subject, person: Subject)
+    unique by (form)
+predicate Graded(form: Subject, module: Subject, person: Subject)
+    unique by (form, module)
+predicate Moved(form: Subject, slot: Subject, person: Subject)
+predicate Needed(person: Subject)
+predicate Link(form: Subject, person: Subject)
+invariant rule:
+    {rule}
+"
+        ))
+        .expect("parses");
+        let set = compiled(&program);
+        let rule = set
+            .invariants
+            .iter()
+            .find(|i| i.name.as_str() == "rule")
+            .unwrap();
+        rule.required_indexes
+            .iter()
+            .flat_map(|s| s.positions.iter().map(|p| (s.predicate.to_string(), *p)))
+            .collect()
+    };
+    for (rule, expected) in [
+        (
+            "Moved(f, s, p) implies Submitted(f, s, p)",
+            vec![("Moved", 0), ("Submitted", 0)],
+        ),
+        // Half a key names no one claim.
+        (
+            "Moved(f, _, p) implies Graded(f, _, p)",
+            vec![("Graded", 0), ("Graded", 2), ("Moved", 0), ("Moved", 2)],
+        ),
+        (
+            "Moved(f, m, p) implies Graded(f, m, p)",
+            vec![("Graded", 0), ("Graded", 1), ("Moved", 0), ("Moved", 1)],
+        ),
+        // The consequent finds the key itself.
+        (
+            "Needed(p) implies Link(f, p) and Submitted(f, _, p)",
+            vec![
+                ("Link", 0),
+                ("Link", 1),
+                ("Needed", 0),
+                ("Submitted", 0),
+                ("Submitted", 2),
+            ],
+        ),
+        // The submission found by its form leads to the person's link.
+        (
+            "Moved(f, _, _) implies Link(_, p) and Submitted(f, _, p)",
+            vec![
+                ("Link", 1),
+                ("Moved", 0),
+                ("Submitted", 0),
+                ("Submitted", 2),
+            ],
+        ),
+    ] {
+        let expected: Vec<(String, usize)> = expected
+            .into_iter()
+            .map(|(predicate, position)| (predicate.to_string(), position))
+            .collect();
+        assert_eq!(sought(rule), expected, "{rule}");
+    }
+}
+
 fn new_shapes_program() -> morpholog_core::Program {
     morpholog_surface::parse_program(
         "program shapes
