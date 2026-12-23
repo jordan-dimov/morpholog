@@ -896,9 +896,13 @@ program both_products
 predicate A(x: Subject)
 predicate B(x: Subject)
 predicate N(x: Subject, n: Decimal)
+predicate Link(a: Subject, b: Subject)
 define both(x): A(x) and B(x)
 define nested(x): A(x) and both(x)
 define either(x): A(x) or B(x)
+define linked(a, b): Link(a, b)
+define reached(a, b): Link(a, b) and A(a)
+define loops(x): linked(y, y) and A(x)
 transformation claim(x):
     require g: A(x)
 transformation chain(x):
@@ -933,6 +937,14 @@ transformation bound(x):
     bind g: B(x)
 transformation bound_call(x):
     bind g: both(x)
+transformation call_repeats_a_name(x):
+    require g: linked(y, y)
+transformation call_repeats_a_name_in_a_chain(x):
+    require g: A(x) and reached(y, y)
+transformation call_repeats_a_name_inside(x):
+    require g: loops(x)
+transformation call_repeats_a_bound_name(x):
+    require g: linked(x, x)
 transformation raises(x):
     require g: N(x, n) and round(n, n - 5) > 0 and B(x)
 "#;
@@ -950,6 +962,7 @@ fn a_refused_gate_names_its_failing_part_and_its_missing_claim_together() {
         claim_instance("A", &[subj("a1")]),
         claim_instance("B", &[subj("b1")]),
         claim_instance("N", &[subj("a1"), dec(5)]),
+        claim_instance("Link", &[subj("a1"), subj("b1")]),
     ]);
     let cases: &[(&str, &str, Option<&str>, &[&str])] = &[
         ("claim", "b1", None, &["A(b1)"]),
@@ -989,6 +1002,27 @@ fn a_refused_gate_names_its_failing_part_and_its_missing_claim_together() {
         ("comparison", "a1", Some("n > 10"), &[]),
         ("bound", "a1", None, &["B(a1)"]),
         ("bound_call", "a1", Some("inside both(x): B(x)"), &["B(a1)"]),
+        // The body matches `Link(a1, b1)`; the repeated name does not.
+        ("call_repeats_a_name", "z", None, &[]),
+        (
+            "call_repeats_a_name_in_a_chain",
+            "a1",
+            Some("reached(y, y)"),
+            &[],
+        ),
+        (
+            "call_repeats_a_name_inside",
+            "a1",
+            Some("inside loops(x): linked(y, y)"),
+            &[],
+        ),
+        // Bound, so the body is asked for the very claim, and it is absent.
+        (
+            "call_repeats_a_bound_name",
+            "a1",
+            Some("inside linked(x, x): Link(a, b)"),
+            &["Link(a1, a1)"],
+        ),
     ];
     for (name, x, failing, missing) in cases {
         let t = transition(name, vec![subj(x)]);

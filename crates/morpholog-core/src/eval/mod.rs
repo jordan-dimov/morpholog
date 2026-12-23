@@ -2232,7 +2232,8 @@ pub(crate) fn compared_at(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Compared
 ///   first source match where it fails. Binding values are not
 ///   substituted into the rendering.
 /// - `Defined`: recurse into the body under the call's frame, rendered
-///   as `inside <call>: <body part>`.
+///   as `inside <call>: <body part>`. `None` when the body held and the
+///   call's own arguments are what no match fitted.
 /// - `Not`, `Exists`, `Or`, `Xor`, `Pre`: `None`. No single part is to
 ///   blame.
 /// - Leaf expressions: `None`; already as specific as possible.
@@ -2322,6 +2323,12 @@ pub(crate) fn find_failure(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Failure
             let body = def.body.as_prop()?;
             let frame = definition_call_frame(def, args, ctx).ok()?;
             let body_ctx = ctx.enter_definition(&frame);
+            // The body held, so it was the call's own arguments that no
+            // match fitted, as `linked(x, x)` over `Link(ann, bob)`: the
+            // call is what failed, and nothing in the body is missing.
+            if !find_matches(body, &body_ctx).ok()?.is_empty() {
+                return None;
+            }
             let inner =
                 find_failure(body, &body_ctx).unwrap_or_else(|| Failure::here(body, &body_ctx));
             Some(Failure {
