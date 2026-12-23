@@ -641,30 +641,6 @@ impl<'a> From<&'a morpholog_postgres::ProvisionReport> for ProvisionReport<'a> {
     }
 }
 
-/// `refresh snapshots`: what the refresh kept. `latest` is absent when no
-/// snapshot is kept, as on a log shorter than the interval.
-#[derive(Serialize)]
-pub struct RefreshSnapshotsReport {
-    pub built: u64,
-    pub every: u64,
-    pub kept: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub latest: Option<uuid::Uuid>,
-    pub removed: u64,
-}
-
-impl From<&morpholog_postgres::SnapshotRefresh> for RefreshSnapshotsReport {
-    fn from(r: &morpholog_postgres::SnapshotRefresh) -> Self {
-        Self {
-            built: r.built,
-            every: r.every,
-            kept: r.kept,
-            latest: r.latest,
-            removed: r.removed,
-        }
-    }
-}
-
 /// The `propose --trace` envelope: `{result, trace}`. Generic so the
 /// adapter's outcome and trace serialize by reference.
 #[derive(Serialize)]

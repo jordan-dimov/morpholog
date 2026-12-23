@@ -182,7 +182,7 @@ fn an_unauthorized_signed_anchor_is_judged_even_on_an_unsigned_chain() {
     };
     let verdict = verify_pack(&pack, Some(&anchor)).unwrap();
     assert!(
-        matches!(verdict, TreeVerification::UnauthorizedKey { .. }),
+        matches!(verdict, TreeVerification::UnauthorizedKey(_)),
         "the signed anchor's authority must be judged: {verdict:?}"
     );
 }
@@ -261,7 +261,7 @@ fn an_unauthorized_signature_on_the_chain_itself_is_judged() {
     };
     let verdict = verify_pack(&pack, None).unwrap();
     assert!(
-        matches!(verdict, TreeVerification::UnauthorizedKey { .. }),
+        matches!(verdict, TreeVerification::UnauthorizedKey(_)),
         "chain signatures must be judged without an anchor: {verdict:?}"
     );
 }

@@ -173,7 +173,7 @@ async fn a_genuine_signature_by_an_unauthorized_key_is_unauthorized_key() {
 
     assert!(matches!(
         verify_audit_tree(&pool, None).await.unwrap(),
-        TreeVerification::UnauthorizedKey { key_id, .. } if key_id == "k2"
+        TreeVerification::UnauthorizedKey(s) if s.key_id == "k2"
     ));
 }
 
@@ -234,7 +234,7 @@ async fn a_signed_anchor_with_a_corrupted_signature_is_caught() {
 
     assert!(matches!(
         verify_audit_tree(&pool, Some(anchor)).await.unwrap(),
-        TreeVerification::SignatureInvalid { key_id, .. } if key_id == "k1"
+        TreeVerification::SignatureInvalid(s) if s.key_id == "k1"
     ));
 }
 
@@ -252,6 +252,6 @@ async fn a_signed_anchor_by_an_unauthorized_key_is_caught() {
     };
     assert!(matches!(
         verify_audit_tree(&pool, Some(anchor)).await.unwrap(),
-        TreeVerification::UnauthorizedKey { key_id, .. } if key_id == "k2"
+        TreeVerification::UnauthorizedKey(s) if s.key_id == "k2"
     ));
 }

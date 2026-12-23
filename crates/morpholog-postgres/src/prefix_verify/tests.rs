@@ -141,8 +141,8 @@ fn variant(v: &TreeVerification) -> &'static str {
         TreeVerification::MalformedPack { .. } => "malformed_pack",
         TreeVerification::UnsupportedPack { .. } => "unsupported_pack",
         TreeVerification::ActivationFaulty { .. } => "activation_faulty",
-        TreeVerification::SignatureInvalid { .. } => "signature_invalid",
-        TreeVerification::UnauthorizedKey { .. } => "unauthorized_key",
+        TreeVerification::SignatureInvalid(_) => "signature_invalid",
+        TreeVerification::UnauthorizedKey(_) => "unauthorized_key",
         TreeVerification::SignatureRequired { .. } => "signature_required",
         TreeVerification::SigningKeyRequired { .. } => "signing_key_required",
     }
@@ -487,7 +487,7 @@ fn the_chain_key_is_named_before_the_anchor_key() {
         .find(|c| c.name == "a chain key outranks an anchor key")
         .unwrap();
     match streamed(&case.rows, &case.chain, case.anchor.as_ref()) {
-        TreeVerification::UnauthorizedKey { key_id, .. } => assert_eq!(key_id, "k1"),
+        TreeVerification::UnauthorizedKey(s) => assert_eq!(s.key_id, "k1"),
         other => panic!("expected the chain's key, got {other:?}"),
     }
 }

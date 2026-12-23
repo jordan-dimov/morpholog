@@ -36,9 +36,9 @@ use morpholog_core::{
 };
 use morpholog_postgres::{
     AnchorEvidence, AtomicAct, AuditRow, AuditedInvariantCheck, Checkpoint, CheckpointOutcome,
-    CheckpointWitnesses, OutboxRow, PackVerdict, PackVerificationReport, PgAtomicOutcome,
-    PgProposalOutcome, PrefixPackManifest, RebindingScope, ReplayConflict, RoleRebinding,
-    RoleRebindings, RowInclusionProof, SelectiveEvidencePack, SelectivePackManifest,
+    CheckpointWitnesses, JudgedSignature, OutboxRow, PackVerdict, PackVerificationReport,
+    PgAtomicOutcome, PgProposalOutcome, PrefixPackManifest, RebindingScope, ReplayConflict,
+    RoleRebinding, RoleRebindings, RowInclusionProof, SelectiveEvidencePack, SelectivePackManifest,
     SelectiveVerification, TreeHeadSignature, TreeVerification, VerifyOutcome, VerifyReport,
     ViewsVerification, WindowEvidencePack, WindowPackManifest, WindowVerification, WitnessScheme,
     WitnessStanding, WitnessVerdict, WitnessesReport,
@@ -2307,11 +2307,11 @@ fn claim_arrays_serialize_as_pinned() {
 // `refresh snapshots`: `latest` is absent when nothing is kept.
 #[test]
 fn refresh_snapshots_reports_serialize_as_pinned() {
-    use morpholog_cli::envelopes::RefreshSnapshotsReport;
+    use morpholog_postgres::SnapshotRefresh;
 
     assert_golden(
         "refresh_snapshots_report.json",
-        &to_value(&RefreshSnapshotsReport {
+        &to_value(&SnapshotRefresh {
             built: 2,
             every: 10_000,
             kept: 12,
@@ -2321,7 +2321,7 @@ fn refresh_snapshots_reports_serialize_as_pinned() {
     );
     assert_golden(
         "refresh_snapshots_report_none_kept.json",
-        &to_value(&RefreshSnapshotsReport {
+        &to_value(&SnapshotRefresh {
             built: 0,
             every: 10_000,
             kept: 0,
@@ -3081,21 +3081,21 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
     );
     assert_golden(
         "tree_verification_signature_invalid.json",
-        &to_value(&TreeVerification::SignatureInvalid {
+        &to_value(&TreeVerification::SignatureInvalid(JudgedSignature {
             tree_size: 2,
             key_id: "audit-2026-q3".into(),
             purpose: "audit_checkpoint_v1".into(),
             public_key: format!("ed25519-pub:{}", "c".repeat(64)),
-        }),
+        })),
     );
     assert_golden(
         "tree_verification_unauthorized_key.json",
-        &to_value(&TreeVerification::UnauthorizedKey {
+        &to_value(&TreeVerification::UnauthorizedKey(JudgedSignature {
             tree_size: 2,
             key_id: "audit-2026-q3".into(),
             purpose: "audit_checkpoint_v1".into(),
             public_key: format!("ed25519-pub:{}", "c".repeat(64)),
-        }),
+        })),
     );
     assert_golden(
         "tree_verification_signature_required.json",
@@ -3175,12 +3175,12 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
     );
     assert_golden(
         "window_verification_signature_invalid.json",
-        &to_value(&WindowVerification::SignatureInvalid {
+        &to_value(&WindowVerification::SignatureInvalid(JudgedSignature {
             tree_size: 3,
             key_id: "audit-2026-q3".into(),
             purpose: "audit_checkpoint_v1".into(),
             public_key: format!("ed25519-pub:{}", "c".repeat(64)),
-        }),
+        })),
     );
     assert_golden(
         "window_verification_signature_required.json",
@@ -3242,12 +3242,12 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
     );
     assert_golden(
         "selective_verification_signature_invalid.json",
-        &to_value(&SelectiveVerification::SignatureInvalid {
+        &to_value(&SelectiveVerification::SignatureInvalid(JudgedSignature {
             tree_size: 3,
             key_id: "audit-2026-q3".into(),
             purpose: "audit_checkpoint_v1".into(),
             public_key: format!("ed25519-pub:{}", "c".repeat(64)),
-        }),
+        })),
     );
     assert_golden(
         "selective_verification_signature_required.json",

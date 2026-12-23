@@ -210,7 +210,7 @@ async fn a_signed_checkpoint_verifies_and_a_corrupted_signature_is_caught() {
 
     assert!(matches!(
         verify_audit_tree(&pool, None).await.unwrap(),
-        TreeVerification::SignatureInvalid { key_id, .. } if key_id == "k1"
+        TreeVerification::SignatureInvalid(s) if s.key_id == "k1"
     ));
 }
 

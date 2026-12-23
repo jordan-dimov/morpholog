@@ -23,8 +23,8 @@ use uuid::Uuid;
 use crate::audit::AuditRow;
 use crate::audit_pages::AuditPages;
 use crate::checkpoints::{
-    AnchorEvidence, Checkpoint, TreeVerification, checkpoint_hash, load_checkpoint_chain,
-    same_tree_head, signature_crypto_violation,
+    AnchorEvidence, Checkpoint, JudgedSignature, TreeVerification, checkpoint_hash,
+    invalid_signature, load_checkpoint_chain, same_tree_head,
 };
 use crate::error::{PgError, classify};
 use crate::merkle::{
@@ -531,12 +531,7 @@ pub enum WindowVerification {
     },
     /// The to-checkpoint carries a signature that does not verify over its
     /// tree head (cryptographic check only; authority is not judged here).
-    SignatureInvalid {
-        tree_size: i64,
-        key_id: String,
-        purpose: String,
-        public_key: String,
-    },
+    SignatureInvalid(JudgedSignature),
     /// Signatures were required and the to-checkpoint has none. A policy
     /// verdict the verifier opts into, not tampering.
     SignatureRequired { tree_size: i64 },
@@ -708,19 +703,8 @@ pub fn verify_window(
 
     // The to-checkpoint's signatures must be genuine; the from-checkpoint is
     // trusted through the anchor.
-    if let Some(TreeVerification::SignatureInvalid {
-        tree_size,
-        key_id,
-        purpose,
-        public_key,
-    }) = signature_crypto_violation(to)
-    {
-        return Ok(WindowVerification::SignatureInvalid {
-            tree_size,
-            key_id,
-            purpose,
-            public_key,
-        });
+    if let Some(signature) = invalid_signature(to) {
+        return Ok(WindowVerification::SignatureInvalid(signature));
     }
 
     Ok(WindowVerification::Intact {
@@ -874,12 +858,7 @@ pub enum SelectiveVerification {
     },
     /// The checkpoint carries a signature that does not verify over its
     /// tree head (cryptographic check only; authority is not judged here).
-    SignatureInvalid {
-        tree_size: i64,
-        key_id: String,
-        purpose: String,
-        public_key: String,
-    },
+    SignatureInvalid(JudgedSignature),
     /// Signatures were required and the checkpoint has none: a policy
     /// verdict the verifier opts into.
     SignatureRequired { tree_size: i64 },
@@ -1030,19 +1009,8 @@ pub fn verify_selective(
         return Ok(SelectiveVerification::RowNotIncluded { leaf_index });
     }
 
-    if let Some(TreeVerification::SignatureInvalid {
-        tree_size,
-        key_id,
-        purpose,
-        public_key,
-    }) = signature_crypto_violation(cp)
-    {
-        return Ok(SelectiveVerification::SignatureInvalid {
-            tree_size,
-            key_id,
-            purpose,
-            public_key,
-        });
+    if let Some(signature) = invalid_signature(cp) {
+        return Ok(SelectiveVerification::SignatureInvalid(signature));
     }
 
     Ok(SelectiveVerification::Intact {

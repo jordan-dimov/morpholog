@@ -1,6 +1,5 @@
 //! `morpholog refresh snapshots` - keep the as-of snapshot grid.
 
-use morpholog_cli::envelopes::RefreshSnapshotsReport;
 use morpholog_postgres::refresh_state_snapshots;
 
 use crate::RefreshSnapshotsArgs;
@@ -12,7 +11,7 @@ pub(crate) async fn snapshots(args: &RefreshSnapshotsArgs) -> anyhow::Result<()>
     let pool = connect(&args.db.database_url).await?;
     let started = std::time::Instant::now();
     let refresh = refresh_state_snapshots(&pool, args.every).await?;
-    print_json(&RefreshSnapshotsReport::from(&refresh))?;
+    print_json(&refresh)?;
     eprintln!(
         "snapshots every {} rows: {} built, {} kept, {} removed in {:?}",
         refresh.every,
