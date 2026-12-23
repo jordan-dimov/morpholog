@@ -891,7 +891,7 @@ derived OnHand(item):
     assert_eq!(refused.len(), 1);
     assert_eq!(
         refused[0].to_string(),
-        "derived `OnHand` cannot be read live: `value lookup` is outside the compiled fragment; read it from the cache (`--derived-source OnHand=cache`) or respell it"
+        "derived `OnHand` cannot be read live: `value lookup` is outside the compiled fragment; respell it, or read it with `morpholog inspect derived`"
     );
     assert!(
         render_views(
