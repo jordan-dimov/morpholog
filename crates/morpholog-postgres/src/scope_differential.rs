@@ -939,7 +939,7 @@ fn body_only_scope_stages_the_same_delta_as_full_state() {
                 };
                 let scope = compute_load_scope(
                     t,
-                    Some(&transition),
+                    &transition,
                     &program.invariants,
                     &program.definitions,
                     Reads::BODY,
@@ -993,7 +993,7 @@ fn scoped_loading_is_observationally_equivalent_to_full_state() {
                 };
                 let scope = compute_load_scope(
                     t,
-                    Some(&transition),
+                    &transition,
                     &program.invariants,
                     &program.definitions,
                     Reads::BodyAndInvariants,
@@ -1015,6 +1015,15 @@ fn scoped_loading_is_observationally_equivalent_to_full_state() {
                     "programme `{name}`, transformation `{}`, salt {salt}: \
                      the projected state changed the outcome - a walker \
                      dropped a predicate the evaluator reads (scope: {scope:?})",
+                    t.name
+                );
+                // What `explain` prints says more than the outcome: the
+                // failing part and the claims it is missing.
+                assert_eq!(
+                    prepared.explain(&transition, &full, &mut same_subjects()),
+                    prepared.explain(&transition, &projected, &mut same_subjects()),
+                    "programme `{name}`, transformation `{}`, salt {salt}: \
+                     the projected state changed the explanation (scope: {scope:?})",
                     t.name
                 );
                 cases += 1;
@@ -1300,7 +1309,7 @@ fn stage_over(
     };
     let scope = compute_load_scope(
         t,
-        Some(&transition),
+        &transition,
         &program.invariants,
         &program.definitions,
         Reads::BODY,
@@ -1609,7 +1618,7 @@ fn a_rebound_parameter_reads_its_predicate_whole() {
     };
     let scope = compute_load_scope(
         t,
-        Some(&transition),
+        &transition,
         &program.invariants,
         &program.definitions,
         Reads::BODY,
@@ -1666,7 +1675,7 @@ fn ship_a1_over(full: Vec<morpholog_core::ClaimInstance>) -> (String, State) {
     };
     let scope = compute_load_scope(
         t,
-        Some(&transition),
+        &transition,
         &program.invariants,
         &program.definitions,
         Reads::BODY,
@@ -1813,7 +1822,7 @@ transformation ship(a, warehouse):
     let scope = || {
         compute_load_scope(
             t,
-            Some(&transition),
+            &transition,
             &program.invariants,
             &program.definitions,
             Reads::BODY,
@@ -1871,12 +1880,12 @@ transformation ship(a):
     let t = &program.transformations[0];
     let mut alone = compute_load_scope(
         t,
-        Some(&morpholog_core::Transition {
+        &morpholog_core::Transition {
             transformation_name: t.name.clone(),
             args: vec![morpholog_test_support::subj("a1")],
             actor: morpholog_test_support::test_actor(),
             decided_at: None,
-        }),
+        },
         &program.invariants,
         &program.definitions,
         Reads::BODY,
@@ -2295,7 +2304,7 @@ fn a_proposition_key_through_an_earlier_admission_is_dropped() {
     };
     let mut scope = compute_load_scope(
         t,
-        Some(&transition),
+        &transition,
         &program.invariants,
         &program.definitions,
         Reads::BODY,
@@ -2331,7 +2340,7 @@ fn a_walk_up_the_tree_reads_whole_after_an_act_that_admits_what_it_follows() {
     let scope = || {
         compute_load_scope(
             t,
-            Some(&transition),
+            &transition,
             &program.invariants,
             &program.definitions,
             Reads::BODY,
@@ -2384,7 +2393,7 @@ fn a_mixed_execution_loads_only_what_its_interpreted_invariants_read() {
     };
     let scope = compute_load_scope(
         t,
-        Some(&transition),
+        &transition,
         &program.invariants,
         &program.definitions,
         Reads::BodyAnd(&[1]),
@@ -2639,7 +2648,7 @@ fn a_load_past_the_limit_widens_conservatively_and_decides_alike() {
 
     let scope = compute_load_scope(
         t,
-        Some(&transition),
+        &transition,
         &program.invariants,
         &program.definitions,
         Reads::BODY,

@@ -263,6 +263,18 @@ pub async fn explain_acts_against_pg(
         .explain_acts(&transitions, &state, &mut crate::runtime_subjects()))
 }
 
+/// Explain one act: [`explain_acts_against_pg`] of a list of one.
+pub async fn explain_against_pg(
+    pool: &PgPool,
+    program: &PgProgram,
+    proposal: &Proposal,
+) -> Result<Explanation, PgError> {
+    explain_acts_against_pg(pool, program, std::slice::from_ref(proposal))
+        .await?
+        .pop()
+        .ok_or_else(|| PgError::InvalidState("an act was given no explanation".to_string()))
+}
+
 /// Roll the whole batch back, then record the refusing act. Its witness
 /// may carry values the rolled-back acts staged: it describes this act
 /// against them, not against history.

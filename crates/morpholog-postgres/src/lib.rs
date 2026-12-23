@@ -118,8 +118,8 @@ pub use checkpoints::{
 pub use claim_key::{arguments_hash, claim_key_v1};
 pub use claims::{
     ClaimFilter, ClaimRead, StoredShape, list_claims, list_claims_for_predicates,
-    list_claims_where, load_explanation_state, read_claims, read_claims_for_predicates,
-    read_claims_where, stored_claim_shapes,
+    list_claims_where, read_claims, read_claims_for_predicates, read_claims_where,
+    stored_claim_shapes,
 };
 #[doc(hidden)]
 pub use compiled::fetch_diagnostic;
@@ -198,7 +198,9 @@ pub use signing::{
     tree_head_signing_bytes, tree_head_witness_bytes, verify_tree_head,
 };
 pub use snapshots::{SnapshotRefresh, refresh_state_snapshots};
-pub use transact::{AtomicAct, PgAtomicOutcome, explain_acts_against_pg, propose_all_against_pg};
+pub use transact::{
+    AtomicAct, PgAtomicOutcome, explain_acts_against_pg, explain_against_pg, propose_all_against_pg,
+};
 pub use verify::{
     VerifyOutcome, VerifyPass, VerifyProgress, VerifyReport, ViewsVerification, coverage_replay,
     verify_replay, verify_views,

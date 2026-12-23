@@ -531,13 +531,7 @@ async fn propose_against_pg_run_pausing(
     };
     let begin = elapsed(clock);
 
-    let scope = compute_load_scope(
-        transformation,
-        Some(transition),
-        invariants,
-        definitions,
-        reads,
-    );
+    let scope = compute_load_scope(transformation, transition, invariants, definitions, reads);
     let state = load_state(&mut tx, &scope).await?;
     let load = elapsed(clock) - begin;
     after_load().await;
@@ -772,7 +766,7 @@ pub(crate) async fn propose_against_pg_with_trace_inner(
     // Always interpreted, so the trace shows the specification's own steps.
     let scope = compute_load_scope(
         transformation,
-        Some(transition),
+        transition,
         invariants,
         definitions,
         Reads::BodyAndInvariants,
@@ -1410,6 +1404,7 @@ impl LoadScope {
     }
 
     /// The predicates in scope, whatever their filters.
+    #[cfg(test)]
     pub(crate) fn predicates(&self) -> Vec<PredicateName> {
         self.filters.keys().cloned().collect()
     }
@@ -1497,23 +1492,21 @@ fn key_values(key: &Key, full: &State) -> Vec<EvalValue> {
 ///   keyed the same way (the interpreter decides from its state whether
 ///   an admit changed anything).
 ///
-/// Without a transition the coordinates cannot be resolved, so every
-/// predicate is whole: the diagnostic reads. The promise is equivalence:
+/// The promise is equivalence:
 /// proposing against this projection behaves as against full state,
 /// pinned by the scope differential.
 pub(crate) fn compute_load_scope(
     transformation: &Transformation,
-    transition: Option<&Transition>,
+    transition: &Transition,
     invariants: &[Invariant],
     definitions: &[Definition],
     reads: Reads<'_>,
 ) -> LoadScope {
     let plan = ReadPlan::of(transformation, definitions);
-    let resolve =
-        |filter: &ReadFilter| match transition.and_then(|t| filter.resolve(transformation, t)) {
-            Some(patterns) => LoadFilter::Keyed(patterns),
-            None => LoadFilter::Whole,
-        };
+    let resolve = |filter: &ReadFilter| match filter.resolve(transformation, transition) {
+        Some(patterns) => LoadFilter::Keyed(patterns),
+        None => LoadFilter::Whole,
+    };
     let mut scope = LoadScope::default();
     for (predicate, filter) in &plan.reads {
         scope.add(predicate.clone(), resolve(filter));

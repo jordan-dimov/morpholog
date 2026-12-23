@@ -1969,3 +1969,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** migration 27 was staged to shorten the pause it caused, and `migrate --prepare` let an operator run its first part early. A review of the upgrade guide found that no released version could: `--prepare` applied a migration first, and the old binary was refused from then on. What was left was over 2,000 lines that only a database from v0.0.14, v0.0.15 or v0.0.16 would ever run.
 
 **Landed:** the baseline is v0.0.17's schema. An older database goes through v0.0.24 first, and the refusal names it. Reading and verifying a history that crossed the migration stays, since such records exist. Every release records each migration from 23 to its own head, so a record with a gap below the baseline is called altered, not mistaken for an old database and given advice. The table the staged migration kept its progress in is dropped, and the check made before the first migration now covers every table a pending one removes.
+
+### One act is explained as a list of one
+
+**Forced by:** `explain` of one act had its own loader (#1055). It read whole what a commit reads by key, and in admission order where a commit reads by digest. So with two cases failing one rule, a dry run could name one and the refusal the other, against what the embedder guide says.
+
+**Landed:** one path for one act and for several, the one a refusal's own explanation already used. What the invariants name is still read whole, since the kernel judges every invariant; only what the act's body reads is keyed.

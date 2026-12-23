@@ -87,7 +87,7 @@ async fn the_loader_fetches_exactly_the_rows_the_plan_admits() {
                 for reads in [Reads::BODY, Reads::BodyAndInvariants] {
                     let scope = compute_load_scope(
                         t,
-                        Some(&transition),
+                        &transition,
                         &program.invariants,
                         &program.definitions,
                         reads,
@@ -150,12 +150,12 @@ transformation probe(k, n):
     let load = |args: Vec<EvalValue>| {
         compute_load_scope(
             t,
-            Some(&Transition {
+            &Transition {
                 transformation_name: t.name.clone(),
                 args,
                 actor: test_actor(),
                 decided_at: None,
-            }),
+            },
             &program.invariants,
             &program.definitions,
             Reads::BODY,
@@ -199,7 +199,7 @@ async fn the_loader_follows_a_chain_of_binds_to_the_rows_the_links_name() {
     };
     let scope = compute_load_scope(
         t,
-        Some(&transition),
+        &transition,
         &program.invariants,
         &program.definitions,
         Reads::BODY,
@@ -260,7 +260,7 @@ fn posting_scope(id: &str, reads: Reads) -> LoadScope {
     };
     compute_load_scope(
         t,
-        Some(&transition),
+        &transition,
         &program.invariants,
         &program.definitions,
         reads,
@@ -450,7 +450,7 @@ fn shipment(a: &str, item: &str) -> Contender {
     Contender {
         scope: compute_load_scope(
             t,
-            Some(&transition),
+            &transition,
             &program.invariants,
             &program.definitions,
             Reads::BODY,
@@ -550,7 +550,7 @@ fn completion(order: &str) -> Contender {
     Contender {
         scope: compute_load_scope(
             t,
-            Some(&transition),
+            &transition,
             &program.invariants,
             &program.definitions,
             Reads::BODY,
@@ -674,7 +674,7 @@ fn merge_scope(t: &str, others: &[&str]) -> LoadScope {
     let program = merges_program();
     compute_load_scope(
         program.transformation("merge").unwrap(),
-        Some(&merge_transition(t, others)),
+        &merge_transition(t, others),
         &program.invariants,
         &program.definitions,
         Reads::BODY,
@@ -728,7 +728,7 @@ async fn the_loader_fetches_a_collection_parameter_s_rows_at_every_size() {
     };
     let scope = compute_load_scope(
         program.transformation("merge").unwrap(),
-        Some(&transition),
+        &transition,
         &program.invariants,
         &program.definitions,
         Reads::BODY,
@@ -904,7 +904,7 @@ async fn the_loader_follows_a_walk_up_the_tree_to_the_chain() {
         };
         let scope = compute_load_scope(
             t,
-            Some(&transition),
+            &transition,
             &program.invariants,
             &program.definitions,
             Reads::BODY,
@@ -992,7 +992,7 @@ fn filling(item: &str, line_part: &str) -> Contender {
     Contender {
         scope: compute_load_scope(
             t,
-            Some(&transition),
+            &transition,
             &program.invariants,
             &program.definitions,
             Reads::BODY,
@@ -1168,7 +1168,7 @@ transformation fill(ancestor, part):
     };
     let scope = compute_load_scope(
         t,
-        Some(&transition),
+        &transition,
         &program.invariants,
         &program.definitions,
         Reads::BODY,

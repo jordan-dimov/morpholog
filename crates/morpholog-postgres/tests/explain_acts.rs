@@ -12,18 +12,19 @@
 )]
 
 use morpholog_core::{
-    Compared, EvalValue, Explanation, Program, Rejection, Subject, Transition, Verdict,
-    WitnessBinding,
+    ClaimInstance, Compared, EvalValue, Explanation, Program, Rejection, State, Subject,
+    Transition, Verdict, WitnessBinding,
 };
 use morpholog_postgres::{
     PgAtomicOutcome, PgError, PgPool, PgProgram, Proposal, explain_acts_against_pg,
-    propose_all_against_pg,
+    explain_against_pg, propose_against_pg_with_rejection_state, propose_all_against_pg,
 };
 use morpholog_surface::parse_program;
+use morpholog_test_support::differential::{normalize_uuids, sample_args, sample_state};
 use morpholog_test_support::{dec, subj};
 
 mod common;
-use common::{reset_db, test_pool};
+use common::{reset_db, seed_claims, test_pool};
 
 const FIXTURE: &str = r#"
 program explain_acts_fixture
@@ -374,4 +375,130 @@ async fn a_figure_an_earlier_act_stages_is_blamed_as_transact_blames_it() {
     assert!(!witness.is_empty(), "{explained:?}");
     let compared = compared.expect("the sum against the cap");
     assert_eq!((compared.left, compared.right), (dec(11), dec(10)));
+}
+
+/// The whole record in the order a commit reads its claims, which decides
+/// which of several failing cases is named.
+async fn in_a_commit_s_order(pool: &PgPool) -> Vec<ClaimInstance> {
+    let rows: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT predicate_name, arguments FROM morpholog.claims
+         ORDER BY predicate_name, arguments_hash",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    rows.into_iter()
+        .map(|(predicate, args)| ClaimInstance {
+            predicate: predicate.as_str().into(),
+            args: serde_json::from_value(args).unwrap(),
+        })
+        .collect()
+}
+
+/// Every gallery act explained from the database is what the kernel says
+/// over the whole record: a load that dropped or reordered a claim the
+/// explanation shows would differ.
+#[tokio::test]
+async fn one_gallery_act_is_explained_as_over_the_whole_record() {
+    let pool = test_pool().await;
+    let (mut admissible, mut refused, mut skipped) = (0usize, 0usize, 0usize);
+    for program in morpholog_examples::all_programs() {
+        let pg = common::pg_program(program.clone());
+        for t in &program.transformations {
+            for salt in 0..2u64 {
+                let Some(args) = sample_args(&program, t, salt) else {
+                    skipped += 1;
+                    continue;
+                };
+                // A sampled state may hold a claim twice; the table holds it once.
+                let mut seeded: Vec<ClaimInstance> = sample_state(&program, 2, salt)
+                    .claims()
+                    .iter()
+                    .cloned()
+                    .collect();
+                seeded.sort_by_key(|c| format!("{c:?}"));
+                seeded.dedup();
+                reset_db(&pool).await;
+                seed_claims(&pool, &seeded).await;
+                let mut transition = Transition {
+                    transformation_name: t.name.clone(),
+                    args,
+                    actor: Subject::from("alex"),
+                    decided_at: None,
+                };
+                let explained = explain_against_pg(&pool, &pg, &Proposal::gateway(&transition))
+                    .await
+                    .unwrap();
+                transition.decided_at = explained.transition.decided_at;
+                let whole = State::from_claims(in_a_commit_s_order(&pool).await);
+                let over_whole = pg.prepared().explain(
+                    &transition,
+                    &whole,
+                    &mut morpholog_postgres::runtime_subjects(),
+                );
+                let text = |e: &Explanation| normalize_uuids(&serde_json::to_string(e).unwrap());
+                assert_eq!(
+                    text(&explained),
+                    text(&over_whole),
+                    "programme `{}`, transformation `{}`, salt {salt}",
+                    program.name,
+                    t.name
+                );
+                match explained.verdict {
+                    Verdict::Admissible => admissible += 1,
+                    Verdict::Rejected(_) => refused += 1,
+                }
+            }
+        }
+    }
+    assert!(
+        admissible > 20 && refused > 20,
+        "{admissible} admissible, {refused} refused, {skipped} skipped"
+    );
+}
+
+/// Of two cases that fail one rule, an explanation names the one the
+/// refusal names, whichever was admitted first.
+#[tokio::test]
+async fn an_explanation_blames_the_case_the_refusal_blames() {
+    const TWO_FAIL: &str = r#"
+program two_cases_fail
+
+predicate Item(id: Subject, n: Decimal)
+predicate Shipped(ref: Subject)
+
+transformation add(id, n):
+    admit Item(id, n)
+
+transformation ship(ref):
+    require all_small: forall i in Item(id, n): n <= 10
+    admit Shipped(ref)
+"#;
+    let pool = test_pool().await;
+    let pg = common::pg_program(parse_program(TWO_FAIL).unwrap());
+    let shipping = Transition {
+        transformation_name: "ship".into(),
+        args: vec![subj("s1")],
+        actor: Subject::from("alex"),
+        decided_at: None,
+    };
+    let ship = Proposal::gateway(&shipping);
+    for order in [["a", "b"], ["b", "a"]] {
+        reset_db(&pool).await;
+        for id in order {
+            let add = act("add", vec![subj(id), dec(20)]);
+            let added = propose_all_against_pg(&pool, &pg, &[add]).await.unwrap();
+            assert!(matches!(added, PgAtomicOutcome::Committed { .. }));
+        }
+        let explained = explain_against_pg(&pool, &pg, &ship).await.unwrap();
+        let refusal = propose_against_pg_with_rejection_state(&pool, &pg, &ship)
+            .await
+            .unwrap();
+        let refused = refusal
+            .explanation(pg.prepared(), &shipping)
+            .expect("the shipment is refused");
+        assert_eq!(refused_by(&explained).as_deref(), Some("all_small"));
+        assert!(!blamed(&explained).0.is_empty());
+        assert_eq!(blamed(&explained), blamed(&refused), "admitted {order:?}");
+    }
 }

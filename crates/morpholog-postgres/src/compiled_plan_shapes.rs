@@ -510,7 +510,7 @@ async fn the_loader_seeks_through_the_provisioned_indexes() {
     for reads in [Reads::BODY, Reads::BodyAndInvariants] {
         let scope = compute_load_scope(
             post,
-            Some(&transition),
+            &transition,
             &program.invariants,
             &program.definitions,
             reads,
@@ -571,7 +571,7 @@ async fn the_loader_seeks_a_bind_keyed_read_through_its_index() {
     };
     let scope = compute_load_scope(
         ship,
-        Some(&transition),
+        &transition,
         &program.invariants,
         &program.definitions,
         Reads::BODY,
@@ -617,7 +617,7 @@ async fn the_loader_seeks_an_element_keyed_read_through_its_index_at_every_size(
     for others in [vec![], vec!["i2", "i3", "i4"], big] {
         let scope = compute_load_scope(
             merge,
-            Some(&merge_transition("i1", &others)),
+            &merge_transition("i1", &others),
             &program.invariants,
             &program.definitions,
             Reads::BODY,
