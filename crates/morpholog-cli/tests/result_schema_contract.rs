@@ -2914,10 +2914,12 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
         submitted_to: "http://other.example/tsr".into(),
     });
     let attested = "2026-09-16T10:20:05Z".parse::<jiff::Timestamp>().unwrap();
+    let half_a_second_later = "2026-09-16T10:20:05.5Z".parse::<jiff::Timestamp>().unwrap();
     let standings = [
-        (WitnessStanding::Verified, None),
+        (WitnessStanding::Verified, Some(half_a_second_later), None),
         (
             WitnessStanding::Untrusted,
+            None,
             Some("signer `CN=Other TSA` chains to none of the supplied anchors".to_owned()),
         ),
     ];
@@ -2928,11 +2930,12 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
                 .witnesses
                 .iter()
                 .zip(standings)
-                .map(|(stored, (status, detail))| WitnessVerdict {
+                .map(|(stored, (status, no_later_than, detail))| WitnessVerdict {
                     scheme: stored.scheme,
                     submitted_to: stored.submitted_to.clone(),
                     status,
                     attested_at: Some(attested),
+                    no_later_than,
                     detail,
                 })
                 .collect(),
@@ -3033,6 +3036,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
             submitted_to: "http://timestamp.example/tsr".into(),
             status: WitnessStanding::Invalid,
             attested_at: None,
+            no_later_than: None,
             detail: Some("the token's message imprint is not this head's witness payload".into()),
         }),
     );
@@ -3043,6 +3047,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
             submitted_to: "http://timestamp.example/tsr".into(),
             status: WitnessStanding::Unverified,
             attested_at: Some(attested),
+            no_later_than: None,
             detail: Some("no trust anchors were supplied".into()),
         }),
     );
@@ -3053,6 +3058,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
             submitted_to: "http://timestamp.example/tsr".into(),
             status: WitnessStanding::Unsupported,
             attested_at: None,
+            no_later_than: None,
             detail: Some(
                 "signature algorithm 1.2.840.10045.4.3.4 is not one this verifier checks".into(),
             ),

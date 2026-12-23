@@ -42,13 +42,13 @@ pub morpholog_witness::WitnessStatus::Invalid::detail: alloc::string::String
 pub morpholog_witness::WitnessStatus::Unsupported
 pub morpholog_witness::WitnessStatus::Unsupported::detail: alloc::string::String
 pub morpholog_witness::WitnessStatus::Untrusted
-pub morpholog_witness::WitnessStatus::Untrusted::attested_at: jiff::timestamp::Timestamp
+pub morpholog_witness::WitnessStatus::Untrusted::attested: morpholog_witness::Attested
 pub morpholog_witness::WitnessStatus::Untrusted::reason: alloc::string::String
 pub morpholog_witness::WitnessStatus::Untrusted::signer: alloc::string::String
 pub morpholog_witness::WitnessStatus::Unverified
-pub morpholog_witness::WitnessStatus::Unverified::attested_at: jiff::timestamp::Timestamp
+pub morpholog_witness::WitnessStatus::Unverified::attested: morpholog_witness::Attested
 pub morpholog_witness::WitnessStatus::Verified
-pub morpholog_witness::WitnessStatus::Verified::attested_at: jiff::timestamp::Timestamp
+pub morpholog_witness::WitnessStatus::Verified::attested: morpholog_witness::Attested
 impl core::clone::Clone for morpholog_witness::WitnessStatus
 pub fn morpholog_witness::WitnessStatus::clone(&self) -> morpholog_witness::WitnessStatus
 impl core::cmp::Eq for morpholog_witness::WitnessStatus
@@ -77,6 +77,27 @@ impl core::marker::Unpin for morpholog_witness::Anchors
 impl core::marker::UnsafeUnpin for morpholog_witness::Anchors
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_witness::Anchors
 impl core::panic::unwind_safe::UnwindSafe for morpholog_witness::Anchors
+pub struct morpholog_witness::Attested
+pub morpholog_witness::Attested::at: jiff::timestamp::Timestamp
+pub morpholog_witness::Attested::no_later_than: core::option::Option<jiff::timestamp::Timestamp>
+impl core::clone::Clone for morpholog_witness::Attested
+pub fn morpholog_witness::Attested::clone(&self) -> morpholog_witness::Attested
+impl core::clone::TrivialClone for morpholog_witness::Attested
+impl core::cmp::Eq for morpholog_witness::Attested
+pub fn morpholog_witness::Attested::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_witness::Attested
+pub fn morpholog_witness::Attested::eq(&self, &morpholog_witness::Attested) -> bool
+impl core::fmt::Debug for morpholog_witness::Attested
+pub fn morpholog_witness::Attested::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for morpholog_witness::Attested
+impl core::marker::StructuralPartialEq for morpholog_witness::Attested
+impl core::marker::Freeze for morpholog_witness::Attested
+impl core::marker::Send for morpholog_witness::Attested
+impl core::marker::Sync for morpholog_witness::Attested
+impl core::marker::Unpin for morpholog_witness::Attested
+impl core::marker::UnsafeUnpin for morpholog_witness::Attested
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_witness::Attested
+impl core::panic::unwind_safe::UnwindSafe for morpholog_witness::Attested
 pub struct morpholog_witness::Checked
 pub morpholog_witness::Checked::attested_at: jiff::timestamp::Timestamp
 impl core::clone::Clone for morpholog_witness::Checked

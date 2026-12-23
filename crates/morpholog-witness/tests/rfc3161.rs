@@ -11,7 +11,7 @@
 )]
 
 use morpholog_witness::{
-    Anchors, Refusal, WitnessStatus, build_request, check_response, verify_rfc3161,
+    Anchors, Attested, Refusal, WitnessStatus, build_request, check_response, verify_rfc3161,
 };
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -21,6 +21,15 @@ fn fixture(name: &str) -> Vec<u8> {
             .join(name),
     )
     .unwrap()
+}
+
+/// What a token states: its time and, where it states an accuracy, the
+/// latest time that leaves.
+fn stated(at: &str, no_later_than: Option<&str>) -> Attested {
+    Attested {
+        at: at.parse().unwrap(),
+        no_later_than: no_later_than.map(|t| t.parse().unwrap()),
+    }
 }
 
 fn digicert_anchors() -> Anchors {
@@ -37,7 +46,7 @@ fn a_digicert_token_over_the_genesis_head_verifies_against_its_chain() {
     assert_eq!(
         status,
         WitnessStatus::Verified {
-            attested_at: "2026-09-16T10:20:05Z".parse::<jiff::Timestamp>().unwrap(),
+            attested: stated("2026-09-16T10:20:05Z", None),
         }
     );
 }
@@ -129,21 +138,17 @@ fn a_genuine_token_this_implementation_cannot_judge_is_unsupported_never_invalid
 /// it: re-encoded, its hash no longer matches what the signature names.
 #[test]
 fn a_token_whose_certificate_is_ecdsa_signed_is_judged_on_the_carried_bytes() {
-    let attested = "2026-10-06T18:33:14Z".parse::<jiff::Timestamp>().unwrap();
+    let attested = stated("2026-10-06T18:33:14Z", Some("2026-10-06T18:33:15Z"));
     let proof = fixture("ecdsa_sha512_prime256v1.tsr");
     let payload = fixture("genesis_payload.bin");
     let ca = Anchors::from_pem(&fixture("ecdsa_sha512_prime256v1_ca.pem")).unwrap();
     assert_eq!(
         verify_rfc3161(&proof, &payload, Some(&ca)),
-        WitnessStatus::Verified {
-            attested_at: attested
-        }
+        WitnessStatus::Verified { attested }
     );
     assert_eq!(
         verify_rfc3161(&proof, &payload, None),
-        WitnessStatus::Unverified {
-            attested_at: attested
-        }
+        WitnessStatus::Unverified { attested }
     );
 }
 
@@ -151,7 +156,7 @@ fn a_token_whose_certificate_is_ecdsa_signed_is_judged_on_the_carried_bytes() {
 /// anchor the token is verified; with no trust material it is genuine and unverified.
 #[test]
 fn a_freetsa_token_is_judged() {
-    let freetsa = "2026-09-16T10:20:06Z".parse::<jiff::Timestamp>().unwrap();
+    let freetsa = stated("2026-09-16T10:20:06Z", None);
     let root = Anchors::from_pem(&fixture("freetsa_ca.pem")).unwrap();
     assert_eq!(
         verify_rfc3161(
@@ -159,9 +164,7 @@ fn a_freetsa_token_is_judged() {
             &fixture("genesis_payload.bin"),
             Some(&root)
         ),
-        WitnessStatus::Verified {
-            attested_at: freetsa
-        }
+        WitnessStatus::Verified { attested: freetsa }
     );
     assert_eq!(
         verify_rfc3161(
@@ -169,19 +172,16 @@ fn a_freetsa_token_is_judged() {
             &fixture("genesis_payload.bin"),
             None
         ),
-        WitnessStatus::Unverified {
-            attested_at: freetsa
-        }
+        WitnessStatus::Unverified { attested: freetsa }
     );
 }
 
 /// FreeTSA states its accuracy in milliseconds alone, since December 2026:
-/// its answer is accepted before it is stored, and judged afterwards.
+/// its answer is accepted before it is stored, and judged afterwards. The
+/// latest time it supports is half a second after the one it states.
 #[test]
 fn a_token_accurate_to_milliseconds_is_judged() {
-    let attested_at = "2026-12-23T00:04:22.466Z"
-        .parse::<jiff::Timestamp>()
-        .unwrap();
+    let attested = stated("2026-12-23T00:04:22.466Z", Some("2026-12-23T00:04:22.966Z"));
     let request =
         morpholog_witness::testing::request_from_der(&fixture("millis_freetsa.tsq")).unwrap();
     let (reply, payload) = (
@@ -190,13 +190,40 @@ fn a_token_accurate_to_milliseconds_is_judged() {
     );
     assert_eq!(
         check_response(&request, &reply, &payload).map(|c| c.attested_at),
-        Ok(attested_at)
+        Ok(attested.at)
     );
     let root = Anchors::from_pem(&fixture("freetsa_ca.pem")).unwrap();
     assert_eq!(
         verify_rfc3161(&reply, &payload, Some(&root)),
-        WitnessStatus::Verified { attested_at }
+        WitnessStatus::Verified { attested }
     );
+}
+
+/// Tokens that name their authority, state all three parts of an accuracy
+/// and carry an extension (`generate_extensions.sh`; OpenSSL verifies
+/// both). One that is not critical is no obstacle; an unknown critical one
+/// is beyond this verifier, unless the token is not genuine to begin with.
+#[test]
+fn an_extension_is_an_obstacle_only_when_critical() {
+    let payload = fixture("genesis_payload.bin");
+    let ca = Anchors::from_pem(&fixture("extensions_ca.pem")).unwrap();
+    assert_eq!(
+        verify_rfc3161(&fixture("extension_plain.tsr"), &payload, Some(&ca)),
+        WitnessStatus::Verified {
+            attested: stated("2026-12-23T12:00:00Z", Some("2026-12-23T12:00:01.5001Z"))
+        }
+    );
+    let mut critical = fixture("extension_critical.tsr");
+    assert!(matches!(
+        verify_rfc3161(&critical, &payload, Some(&ca)),
+        WitnessStatus::Unsupported { detail } if detail.contains("critical extension 1.2.3.4.5")
+    ));
+    let last = critical.len() - 1;
+    critical[last] ^= 0x01;
+    assert!(matches!(
+        verify_rfc3161(&critical, &payload, Some(&ca)),
+        WitnessStatus::Invalid { .. }
+    ));
 }
 
 #[test]

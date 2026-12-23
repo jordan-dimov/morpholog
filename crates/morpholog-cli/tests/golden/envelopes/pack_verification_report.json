@@ -15,7 +15,8 @@
             "scheme": "rfc3161",
             "submitted_to": "http://timestamp.example/tsr",
             "status": "verified",
-            "attested_at": "2026-09-16T10:20:05Z"
+            "attested_at": "2026-09-16T10:20:05Z",
+            "no_later_than": "2026-09-16T10:20:05.500Z"
           },
           {
             "scheme": "rfc3161",

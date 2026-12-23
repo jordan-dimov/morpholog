@@ -3672,12 +3672,16 @@ class WitnessVerdict:
     supplied), ``unsupported`` (this verifier cannot check it), or
     ``invalid`` (it does not vouch for this checkpoint - the one standing
     that fails the command). ``attested_at`` is the authority's time,
-    present whenever the token could be read."""
+    present whenever the token could be read. ``no_later_than`` is the
+    latest time the token supports, ``attested_at`` plus the accuracy it
+    states, and the one to compare with a deadline; absent when the token
+    states no accuracy."""
 
     scheme: str
     submitted_to: str
     status: str
     attested_at: datetime | None = None
+    no_later_than: datetime | None = None
     detail: str | None = None
 
     @classmethod
@@ -3686,7 +3690,7 @@ class WitnessVerdict:
             "witness verdict",
             payload,
             {"scheme", "submitted_to", "status"},
-            optional={"attested_at", "detail"},
+            optional={"attested_at", "no_later_than", "detail"},
         )
         return cls(
             scheme=data.member("scheme", {"rfc3161"}),
@@ -3695,6 +3699,7 @@ class WitnessVerdict:
                 "status", {"verified", "untrusted", "unverified", "unsupported", "invalid"}
             ),
             attested_at=data.optional_timestamp("attested_at"),
+            no_later_than=data.optional_timestamp("no_later_than"),
             detail=data.optional_text("detail"),
         )
 
@@ -3719,8 +3724,7 @@ class CheckpointWitnesses:
 class WitnessesReport:
     """What the external witnesses on a chain of checkpoints prove.
     ``earliest_attested_at`` is the earliest time any VERIFIED witness
-    attests - the figure a "no later than" claim can rest on; absent when
-    none verified."""
+    states; absent when none verified."""
 
     checkpoints: list[CheckpointWitnesses]
     earliest_attested_at: datetime | None = None

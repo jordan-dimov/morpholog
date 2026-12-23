@@ -22,11 +22,12 @@ use cryptographic_message_syntax::asn1::rfc5652::{
     OID_ID_SIGNED_DATA, SignedData as Asn1SignedData, SignerInfo as Asn1SignerInfo,
 };
 use cryptographic_message_syntax::{CmsError, SignedData, SignerInfo};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use x509_certificate::asn1time::GeneralizedTime;
-use x509_certificate::rfc5280::{AlgorithmIdentifier, Extension};
+use x509_certificate::rfc3280::GeneralName;
+use x509_certificate::rfc5280::{AlgorithmIdentifier, Extension, Extensions};
 use x509_certificate::{
     CapturedX509Certificate, KeyAlgorithm, SignatureAlgorithm, X509CertificateError,
 };
@@ -111,24 +112,35 @@ impl Anchors {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WitnessStatus {
     /// Genuine, over this head, and signed by an anchor or a chain to one.
-    Verified { attested_at: Timestamp },
+    Verified { attested: Attested },
     /// Genuine and over this head, but no certification path from the
     /// signer to a supplied anchor validates; `reason` says where it
     /// failed.
     Untrusted {
-        attested_at: Timestamp,
+        attested: Attested,
         signer: String,
         reason: String,
     },
     /// Genuine and over this head; no trust material was supplied, so
     /// nothing is said about the signer.
-    Unverified { attested_at: Timestamp },
+    Unverified { attested: Attested },
     /// A primitive this implementation lacks stands between the verifier
     /// and a judgement. Not a verdict on the proof.
     Unsupported { detail: String },
     /// Judged, and wrong: malformed, refused by the authority, not over
     /// this head, or a signature that does not verify.
     Invalid { detail: String },
+}
+
+/// The time a token states, and how exact the authority says it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attested {
+    /// The stated time.
+    pub at: Timestamp,
+    /// The stated time plus the stated accuracy: the latest the token can
+    /// have been made. `None` where the token states no accuracy, which
+    /// is then a matter of the authority's policy (RFC 3161 section 2.4.2).
+    pub no_later_than: Option<Timestamp>,
 }
 
 /// Verify a stored RFC 3161 response over the head's witness payload,
@@ -140,7 +152,7 @@ pub fn verify_rfc3161(proof: &[u8], payload: &[u8], anchors: Option<&Anchors>) -
     };
     let Some(anchors) = anchors else {
         return WitnessStatus::Unverified {
-            attested_at: examined.attested_at,
+            attested: examined.attested,
         };
     };
     match validate_path(
@@ -150,10 +162,10 @@ pub fn verify_rfc3161(proof: &[u8], payload: &[u8], anchors: Option<&Anchors>) -
         examined.validity_at,
     ) {
         Ok(()) => WitnessStatus::Verified {
-            attested_at: examined.attested_at,
+            attested: examined.attested,
         },
         Err(PathFailure::Untrusted(reason)) => WitnessStatus::Untrusted {
-            attested_at: examined.attested_at,
+            attested: examined.attested,
             signer: common_name(&examined.signer),
             reason,
         },
@@ -229,7 +241,7 @@ pub fn check_response(
 ) -> Result<Checked, Refusal> {
     match examine(response, payload, Some(&request.nonce)) {
         Ok(e) => Ok(Checked {
-            attested_at: e.attested_at,
+            attested_at: e.attested.at,
         }),
         Err(WitnessStatus::Unsupported { detail }) => Err(Refusal::Unsupported { detail }),
         Err(WitnessStatus::Invalid { detail }) => Err(Refusal::Invalid { detail }),
@@ -240,7 +252,7 @@ pub fn check_response(
 }
 
 struct Examined {
-    attested_at: Timestamp,
+    attested: Attested,
     /// The same instant in the certificate library's clock type, for
     /// judging certificate validity.
     validity_at: DateTime<Utc>,
@@ -254,13 +266,16 @@ fn invalid(detail: impl Into<String>) -> WitnessStatus {
     }
 }
 
-/// What a token says that a verdict reads. The CMS crate's own reader
-/// refuses an accuracy in milliseconds, which RFC 3161 allows and FreeTSA
-/// sends, so the fields no verdict reads are passed over here.
+/// The parts of a token's content a verdict reads. The CMS crate's own
+/// reader takes the accuracy's milliseconds and microseconds, and the
+/// extensions, as explicitly tagged; RFC 3161 tags them implicitly, so it
+/// refuses the tokens FreeTSA sends.
 struct TstInfo {
     message_imprint: MessageImprint,
     gen_time: GeneralizedTime,
+    accuracy: Option<SignedDuration>,
     nonce: Option<Integer>,
+    extensions: Extensions,
 }
 
 impl TstInfo {
@@ -271,21 +286,39 @@ impl TstInfo {
             let message_imprint = MessageImprint::take_from(cons)?;
             let _serial_number = Integer::take_from(cons)?;
             let gen_time = GeneralizedTime::take_from_allow_fractional_z(cons)?;
-            cons.take_opt_sequence(|accuracy| {
-                while accuracy.skip_one()?.is_some() {}
-                Ok(())
-            })?;
+            let accuracy = cons.take_opt_sequence(accuracy)?;
             let _ordering = cons.take_opt_bool()?;
             let nonce = cons.take_opt_primitive_if(Tag::INTEGER, Integer::from_primitive)?;
-            // The authority's name and the extensions.
-            cons.skip_all()?;
+            // A `GeneralName` is a choice, so its tag is explicit all the same.
+            let _tsa = cons.take_opt_constructed_if(Tag::CTX_0, GeneralName::take_from)?;
+            let extensions = cons
+                .take_opt_constructed_if(Tag::CTX_1, Extensions::from_sequence)?
+                .unwrap_or_default();
             Ok(Self {
                 message_imprint,
                 gen_time,
+                accuracy,
                 nonce,
+                extensions,
             })
         })
     }
+}
+
+/// `Accuracy`, whose missing fields each mean zero.
+fn accuracy<S: Source>(cons: &mut Constructed<S>) -> Result<SignedDuration, DecodeError<S::Error>> {
+    let seconds = cons.take_opt_u32()?;
+    let mut thousandths = |tag| {
+        cons.take_opt_primitive_if(tag, |prim| match prim.to_u16()? {
+            n @ 1..=999 => Ok(n),
+            n => Err(prim.content_err(format!("an accuracy part of {n} is not 1 to 999"))),
+        })
+    };
+    let millis = thousandths(Tag::CTX_0)?;
+    let micros = thousandths(Tag::CTX_1)?;
+    Ok(SignedDuration::from_secs(seconds.unwrap_or(0).into())
+        + SignedDuration::from_millis(millis.unwrap_or(0).into())
+        + SignedDuration::from_micros(micros.unwrap_or(0).into()))
 }
 
 /// Everything about a response that needs no trust material: decode,
@@ -356,13 +389,22 @@ fn examine(
         }
     }
     let validity_at: DateTime<Utc> = tst.gen_time.into();
-    let attested_at = Timestamp::new(
+    let unrepresentable = |_| WitnessStatus::Unsupported {
+        detail: format!("the token's time `{validity_at}` is not a representable instant"),
+    };
+    let at = Timestamp::new(
         validity_at.timestamp(),
         i32::try_from(validity_at.timestamp_subsec_nanos()).unwrap_or(i32::MAX),
     )
-    .map_err(|_| WitnessStatus::Unsupported {
-        detail: format!("the token's time `{validity_at}` is not a representable instant"),
-    })?;
+    .map_err(unrepresentable)?;
+    let attested = Attested {
+        at,
+        no_later_than: tst
+            .accuracy
+            .map(|accuracy| at.checked_add(accuracy))
+            .transpose()
+            .map_err(unrepresentable)?,
+    };
 
     for signer in asn1_sd.signer_infos.iter() {
         if let Some(name) = ecdsa_with_parameters(&signer.signature_algorithm) {
@@ -429,8 +471,17 @@ fn examine(
              usage as its only usage",
         ));
     }
+    // Last, so a token that is not genuine is `invalid` and never this.
+    if let Some(unknown) = tst.extensions.iter().find(|e| e.critical == Some(true)) {
+        return Err(WitnessStatus::Unsupported {
+            detail: format!(
+                "the token carries the critical extension {}, which this verifier does not know",
+                unknown.id
+            ),
+        });
+    }
     Ok(Examined {
-        attested_at,
+        attested,
         validity_at,
         signer,
         carried,
@@ -1092,6 +1143,47 @@ mod tests {
 
     fn anchors_of(certs: &[CapturedX509Certificate]) -> Anchors {
         Anchors(certs.to_vec())
+    }
+
+    /// Each combination of 1 s, 500 ms and 100 us, in RFC 3161's bytes. A
+    /// part outside its range, an explicitly tagged one or an unknown one
+    /// is refused.
+    #[test]
+    fn an_accuracy_is_the_sum_of_its_parts_and_nothing_else() {
+        let read = |der: &[u8]| {
+            Constructed::decode(der, Mode::Ber, |cons| cons.take_opt_sequence(accuracy))
+                .map(|a| a.unwrap().as_micros())
+                .map_err(|e| e.to_string())
+        };
+        let parts: [(&[u8], i128); 3] = [
+            (&[0x02, 0x01, 0x01], 1_000_000),
+            (&[0x80, 0x02, 0x01, 0xf4], 500_000),
+            (&[0x81, 0x01, 0x64], 100),
+        ];
+        for present in 0..8_u8 {
+            let (mut der, mut total) = (vec![0x30, 0], 0);
+            for (i, (bytes, micros)) in parts.iter().enumerate() {
+                if present & (1 << i) != 0 {
+                    der.extend_from_slice(bytes);
+                    total += micros;
+                }
+            }
+            der[1] = u8::try_from(der.len() - 2).unwrap();
+            assert_eq!(read(&der), Ok(total), "{der:02x?}");
+        }
+        for (refused, why) in [
+            (&[0x30, 0x03, 0x80, 0x01, 0x00][..], "not 1 to 999"),
+            (&[0x30, 0x04, 0x81, 0x02, 0x03, 0xe8], "not 1 to 999"),
+            (&[0x30, 0x03, 0x02, 0x01, 0xff], "invalid integer"),
+            (
+                &[0x30, 0x06, 0xa0, 0x04, 0x02, 0x02, 0x01, 0xf4],
+                "expected primitive value",
+            ),
+            (&[0x30, 0x03, 0x82, 0x01, 0x01], "trailing data"),
+        ] {
+            let e = read(refused).unwrap_err();
+            assert!(e.contains(why), "{refused:02x?}: {e}");
+        }
     }
 
     #[test]

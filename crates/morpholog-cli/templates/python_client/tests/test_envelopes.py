@@ -1349,6 +1349,8 @@ class TamperEvidence(unittest.TestCase):
         verified, untrusted = checkpoint.witnesses
         self.assertEqual(verified.status, "verified")
         self.assertEqual(verified.attested_at, axis.earliest_attested_at)
+        self.assertGreater(verified.no_later_than, verified.attested_at)
+        self.assertIsNone(untrusted.no_later_than)
         self.assertIsNone(verified.detail)
         self.assertEqual(untrusted.status, "untrusted")
         self.assertIn("none of the supplied anchors", untrusted.detail)
