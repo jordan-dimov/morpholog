@@ -607,6 +607,13 @@ async fn a_new_ledger_is_never_made_beside_the_old_ones_figures() {
         .unwrap();
     assert_eq!(total().await.unwrap().as_deref(), Some("5"));
     refused(&["init"], "morpholog_views.total");
+    // The schema file on its own is a way to make a ledger too.
+    let bare = sqlx::raw_sql(include_str!("../../morpholog-core/sql/schema.sql"))
+        .execute(&pool)
+        .await
+        .expect_err("the schema file refuses as well")
+        .to_string();
+    assert!(bare.contains("`morpholog_read`"), "{bare}");
     let printed = refused(reset, "morpholog_views.total");
     let made: bool = sqlx::query_scalar("SELECT to_regnamespace('morpholog') IS NOT NULL")
         .fetch_one(&pool)
@@ -628,7 +635,9 @@ async fn a_new_ledger_is_never_made_beside_the_old_ones_figures() {
 }
 
 /// Two views can read each other, though neither can then be read. The
-/// search for what reads the stored copies still ends.
+/// search for what reads the stored copies still ends. One statement drops
+/// views in any order, but a materialised view needs its own, and beside a
+/// circle no order of statements is sure: then nothing is printed to run.
 #[tokio::test(flavor = "current_thread")]
 async fn views_that_read_each_other_are_listed_once() {
     let Some(old) = common::release_binary(RELEASE, ASSETS) else {
@@ -639,19 +648,49 @@ async fn views_that_read_each_other_are_listed_once() {
     sqlx::raw_sql(
         "CREATE VIEW public.a AS SELECT account FROM morpholog_views.total;
          CREATE VIEW public.b AS SELECT account FROM public.a;
+         CREATE MATERIALIZED VIEW public.m AS
+             SELECT account FROM public.a UNION ALL SELECT account FROM public.b
+             WITH NO DATA;
+         CREATE VIEW public.c AS SELECT account FROM public.m;
          CREATE OR REPLACE VIEW public.a AS
              SELECT t.account FROM morpholog_views.total t JOIN public.b ON b.account = t.account;",
     )
     .execute(&pool)
     .await
     .unwrap();
-    let statements = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        morpholog_postgres::views_over_the_derived_cache(&pool),
-    )
-    .await
-    .expect("the search ends")
-    .unwrap();
+    let search = || async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            morpholog_postgres::views_over_the_derived_cache(&pool),
+        )
+        .await
+        .expect("the search ends")
+    };
+    let unsure = search().await.expect_err("no order is sure").to_string();
+    for args in [
+        &["migrate", "--check"][..],
+        &["migrate"][..],
+        &["init", "--reset", "--i-know-this-deletes-data"][..],
+    ] {
+        let out = db.new_run(args);
+        assert!(!out.status.success(), "{args:?}");
+        for view in ["public.a", "public.b", "public.c", "public.m"] {
+            assert!(unsure.contains(view), "{view}: {unsure}");
+        }
+        assert!(stderr(&out).contains(&unsure), "{args:?}: {}", stderr(&out));
+    }
+    let recorded: i32 = sqlx::query_scalar("SELECT max(version) FROM morpholog.schema_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(recorded, 41, "nothing was applied or dropped");
+
+    // With the materialised view gone by hand, one statement does the rest.
+    sqlx::raw_sql("DROP VIEW public.c; DROP MATERIALIZED VIEW public.m")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let statements = search().await.unwrap();
     let [statement] = &statements[..] else {
         panic!("one statement: {statements:?}");
     };

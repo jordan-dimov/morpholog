@@ -495,8 +495,10 @@ class Morpholog:
         `prepare` does everything except the one step that pauses writers:
         the plain migrations and every preparation step of the staged one,
         which then stays pending with its `activation_preflight` reporting
-        `ready`. A later plain `migrate()` completes it, in the window you
-        choose. `check` and `prepare` exclude each other.
+        `ready`. A later plain `migrate()` completes it. It does not
+        shorten an upgrade's window: it applies migrations, so the release
+        the database came from is refused from then on. `check` and
+        `prepare` exclude each other.
         """
         if check and prepare:
             raise ValueError("check and prepare exclude each other")

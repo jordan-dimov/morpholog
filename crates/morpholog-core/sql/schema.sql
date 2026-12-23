@@ -22,6 +22,20 @@
 -- The file records at its end that the database is at the migration head,
 -- and a half-applied schema must not say so. `morpholog init` applies it
 -- that way from the binary.
+
+-- Up to v0.0.24 the copies of derived claims were in a schema of their
+-- own, so they outlive a dropped ledger. A view over them would show the
+-- old ledger's figures beside the new one's records.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c
+                WHERE c.relnamespace = to_regnamespace('morpholog_read')
+                  AND c.relname IN ('derived_active', 'derived_claims', 'derived_refreshes'))
+    THEN
+        RAISE EXCEPTION 'this database still holds the `morpholog_read` tables of an older release, and a view over them would go on showing the old ledger''s figures; `morpholog init` prints the statements that remove them';
+    END IF;
+END $$;
+
 CREATE SCHEMA IF NOT EXISTS morpholog;
 
 SET search_path TO morpholog, public;

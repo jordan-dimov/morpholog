@@ -132,6 +132,15 @@ pub enum PgError {
          Save the definition and the grants of each view that is your own, then run: {removal}"
     )]
     DerivedCacheLeft { removal: String },
+    /// Views over the stored copies read each other in a circle, and one of
+    /// the views is materialised, so no order of statements surely drops
+    /// them all.
+    #[error(
+        "nothing was changed: some of the views that read the `morpholog_read` tables read each \
+         other in a circle, so there is no sure order to drop them in. Save the definition and \
+         the grants of each view that is your own, drop them by hand, then run this again: {views}"
+    )]
+    DerivedCacheCircle { views: String },
     /// The database does not record the baseline migration, v0.0.14's
     /// head: an older release made it, and this binary carries nothing
     /// that brings it forward.

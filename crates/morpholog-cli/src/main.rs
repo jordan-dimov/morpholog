@@ -567,8 +567,8 @@ pub(crate) struct MigrateArgs {
     /// Do everything except the one step that pauses writers: apply the
     /// plain migrations and every preparation step of the staged one,
     /// then stop with it pending. A later plain `migrate` completes it.
-    /// With the staged one already applied, from v0.0.17 on, this applies
-    /// every migration, so it belongs in the window.
+    /// It does not shorten an upgrade's window: it applies migrations, so
+    /// the release the database came from is refused from then on.
     #[arg(long)]
     pub(crate) prepare: bool,
 }

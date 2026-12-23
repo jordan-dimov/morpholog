@@ -386,7 +386,11 @@ pub async fn migration_status(pool: &PgPool) -> Result<MigrationReport, PgError>
 ///
 /// Only a view's own query is followed. A rule for INSERT, UPDATE or
 /// DELETE says nothing about what its table shows. Views can read each
-/// other in a circle, so the search goes no deeper than there are views.
+/// other in a circle, so the search stops one step deeper than there are
+/// views, which only a circle reaches. One statement drops views in any
+/// order, so a circle matters only where a materialised view needs a
+/// statement of its own: then no order is sure, and the views are named for
+/// a person to drop.
 pub async fn views_over_the_derived_cache(
     executor: impl sqlx::PgExecutor<'_>,
 ) -> Result<Vec<String>, PgError> {
@@ -402,10 +406,12 @@ pub async fn views_over_the_derived_cache(
                                  AND d.refobjid = x.oid AND d.classid = 'pg_rewrite'::regclass
                  JOIN pg_rewrite r ON r.oid = d.objid AND r.ev_class <> x.oid
                                   AND r.ev_type = '1'
-                WHERE x.depth < (SELECT count(*) FROM pg_class WHERE relkind IN ('v', 'm'))
+                WHERE x.depth <= (SELECT count(*) FROM pg_class WHERE relkind IN ('v', 'm'))
            )
            SELECT format('%I.%I', n.nspname, c.relname) AS "name!",
-                  c.relkind = 'm' AS "materialised!"
+                  c.relkind = 'm' AS "materialised!",
+                  max(x.depth) > (SELECT count(*) FROM pg_class
+                                   WHERE relkind IN ('v', 'm')) AS "circular!"
              FROM readers x
              JOIN pg_class c ON c.oid = x.oid AND c.relkind IN ('v', 'm')
              JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -415,6 +421,12 @@ pub async fn views_over_the_derived_cache(
     .fetch_all(executor)
     .await
     .map_err(classify_checked_query)?;
+    if views.iter().any(|v| v.circular) && views.iter().any(|v| v.materialised) {
+        let names: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+        return Err(PgError::DerivedCacheCircle {
+            views: names.join(", "),
+        });
+    }
     Ok(views
         .chunk_by(|a, b| a.materialised == b.materialised)
         .map(|run| {
