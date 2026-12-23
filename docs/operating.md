@@ -32,6 +32,14 @@ The binary moves, the programmes do not. The full account is
    `activation_preflight`: the estimated preparation time and writer
    pause, and what refuses the cutover now
    ([the canonical-order migration](install.md#running-the-migration-to-the-canonical-order)).
+   From v0.0.24 or before it may also report `drop_first`: the statements
+   that drop the views still reading the stored copies of derived claims,
+   which this release removes. They name every such view, your own over a
+   generated one included. Save the definition and the grants of each view
+   that is yours, then run them with every process stopped. Until then
+   steps 5 and 6 refuse and apply nothing, so the old binary still works.
+   Step 12 brings the generated views back; recreate yours after it, and
+   give the grants again.
 5. Optional: `morpholog migrate --prepare --database-url "$DATABASE_URL"`
    ahead of the window, so the window holds only the cutover.
 6. `morpholog migrate --database-url "$DATABASE_URL"`. It re-applies the

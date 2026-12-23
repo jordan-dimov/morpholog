@@ -82,22 +82,6 @@ pub(crate) async fn reset_db(pool: &PgPool) {
         .expect("failed to truncate test DB");
 }
 
-/// `reset_db` plus the `morpholog_read.*` derived cache. **Only** for the
-/// tests that exercise the derived read cache or SQL views; do not make
-/// this the default reset - everything else uses [`reset_db`].
-pub(crate) async fn reset_db_and_read_cache(pool: &PgPool) {
-    morpholog_postgres::testing::reset_database(pool)
-        .await
-        .expect("reset");
-    sqlx::raw_sql(
-        "TRUNCATE morpholog_read.derived_claims, morpholog_read.derived_active, \
-                  morpholog_read.derived_refreshes CASCADE;",
-    )
-    .execute(pool)
-    .await
-    .expect("reset");
-}
-
 /// Unwrap a committed outcome's transition id, panicking on rejection -
 /// the common shape for tests that set up state they expect to commit.
 pub(crate) fn expect_committed(outcome: PgProposalOutcome) -> Uuid {

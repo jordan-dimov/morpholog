@@ -915,33 +915,6 @@ fn generate_views_accepts_schema_and_out() {
     assert_eq!(args.out.as_deref(), Some(std::path::Path::new("views.sql")));
 }
 
-#[test]
-fn refresh_derived_takes_a_file_and_database_url() {
-    let cli = Cli::parse_from([
-        "morpholog",
-        "refresh",
-        "derived",
-        "model.morph",
-        "--database-url",
-        "postgres:///morpholog_dev",
-    ]);
-    let Command::Refresh {
-        what: RefreshCmd::Derived(args),
-    } = cli.command
-    else {
-        panic!("expected refresh derived, got {:?}", cli.command);
-    };
-    assert_eq!(args.file, std::path::Path::new("model.morph"));
-    assert_eq!(args.db.database_url, "postgres:///morpholog_dev");
-}
-
-#[test]
-fn refresh_derived_requires_a_file() {
-    let err = Cli::try_parse_from(["morpholog", "refresh", "derived"])
-        .expect_err("missing file should error");
-    assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
-}
-
 mod exit_path {
     use super::*;
 

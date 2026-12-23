@@ -125,20 +125,6 @@ pub(crate) fn stored_kind(
     })
 }
 
-/// Decode `(predicate_name, arguments)` rows into `ClaimInstance`s.
-pub(crate) fn decode_claim_rows(
-    rows: Vec<(String, serde_json::Value)>,
-) -> Result<Vec<ClaimInstance>, PgError> {
-    rows.into_iter()
-        .map(|(predicate, args_json)| {
-            Ok(ClaimInstance {
-                predicate: PredicateName::from(predicate),
-                args: serde_json::from_value(args_json)?,
-            })
-        })
-        .collect()
-}
-
 fn decode_claim_reads(
     rows: Vec<(String, serde_json::Value, Uuid)>,
 ) -> Result<Vec<ClaimRead>, PgError> {

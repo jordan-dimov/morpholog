@@ -12,7 +12,7 @@
 # `prepare --check` is the source of truth for floor compatibility.
 # Regenerate against a clean PG 18 database when you have one. Point
 # DATABASE_URL at a DISPOSABLE database - this script DROPS and recreates
-# the `morpholog` and `morpholog_read` schemas.
+# the `morpholog` schema.
 #
 # Usage:
 #   DATABASE_URL='postgres:///morpholog_dev?port=55432' ./scripts/sqlx-prepare.sh
@@ -35,7 +35,6 @@ fi
 
 echo "Resetting schema in $DATABASE_URL ..."
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q <<'SQL'
-DROP SCHEMA IF EXISTS morpholog_read CASCADE;
 DROP SCHEMA IF EXISTS morpholog CASCADE;
 SQL
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -q -f crates/morpholog-core/sql/schema.sql

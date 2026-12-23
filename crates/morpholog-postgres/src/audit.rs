@@ -843,26 +843,6 @@ impl AuditTail<'_> {
         self.pages.next_up_to(&mut self.tx, max).await
     }
 }
-/// The last row in log order that this connection's snapshot sees, if
-/// any.
-pub(crate) async fn latest_audit_position(
-    conn: &mut sqlx::PgConnection,
-) -> Result<Option<AuditPosition>, PgError> {
-    let row = sqlx::query!(
-        "SELECT transition_id, committed_at, audit_order, act_ordinal FROM morpholog.audit
-         ORDER BY audit_order DESC, act_ordinal DESC, committed_at DESC, transition_id DESC
-         LIMIT 1",
-    )
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(classify_checked_query)?;
-    Ok(row.map(|r| AuditPosition {
-        audit_order: r.audit_order.cast_unsigned(),
-        act_ordinal: r.act_ordinal.cast_unsigned(),
-        committed_at: r.committed_at.into(),
-        transition_id: r.transition_id,
-    }))
-}
 /// Resolve a transition id to its [`AuditPosition`], the keyset cursor
 /// every audit read orders by. An unknown id is
 /// [`PgError::TransitionNotFound`], so a typo never restarts a tail.

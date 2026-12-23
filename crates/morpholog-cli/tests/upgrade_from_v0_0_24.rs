@@ -160,6 +160,10 @@ struct Upgrade {
 
 impl Upgrade {
     async fn new(old: &Path, label: &str) -> Self {
+        Self::made_with(old, label, &["init"]).await
+    }
+
+    async fn made_with(old: &Path, label: &str, init: &[&str]) -> Self {
         let base = morpholog_postgres::with_connection_defaults(&common::database_url());
         let name = format!("morpholog_cli_v0024_{label}_{}", std::process::id());
         let admin = PgPool::connect(&common::with_database(&base, "postgres"))
@@ -175,7 +179,7 @@ impl Upgrade {
                 .unwrap();
         }
         let url = common::with_database(&base, &name);
-        let init = run(old, &url, &["init"]);
+        let init = run(old, &url, init);
         assert!(init.status.success(), "{}", stderr(&init));
         Self {
             old: old.to_path_buf(),
@@ -351,4 +355,172 @@ async fn a_database_with_one_programme_upgrades_without_a_word() {
     assert_eq!(approved["status"], "committed", "{approved}");
     drop(session);
     db.drop_it().await;
+}
+
+const TOTALS: &str = "program totals
+predicate Entry(entry: Subject, account: Subject, amount: Decimal)
+    unique by (entry)
+predicate Total(account: Subject, amount: Decimal)
+derived Total(account):
+    over Entry(account: account, ..)
+    value amount = sum(a | Entry(_, account, a))
+transformation post(entry, account, amount):
+    admit Entry(entry, account, amount)
+";
+
+fn entry(entry: &str, amount: &str) -> Value {
+    json!({"entry": entry, "account": "a", "amount": amount})
+}
+
+/// The release kept copies of derived claims, its generated views read
+/// them, and the application reads those views. This release drops the
+/// copies. It must find every reader before it applies the first
+/// migration: each commits on its own, and the release's processes stop
+/// working once one has. Refused, the database is as it was and the
+/// release goes on. The statements printed clear the way, and nothing of
+/// the application's is dropped for it.
+#[tokio::test(flavor = "current_thread")]
+async fn the_derived_cache_goes_only_once_nothing_reads_it() {
+    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+        return;
+    };
+    let file = common::write_fixture("totals", TOTALS);
+    let path = file.to_str().unwrap();
+    let prefix = |n: u8| format!("morpholog_cli_v0024_{}_{n}_", std::process::id());
+    let (first, second) = (prefix(1), prefix(2));
+    let reader = format!("{first}reader");
+    let init = ["init", "--least-privilege", "--role-prefix", &first];
+    let db = Upgrade::made_with(&old, "cache", &init).await;
+    let pool = PgPool::connect(&db.url).await.unwrap();
+    let sql = async |sql: String| {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    let release_commits = |name: &str| {
+        let posted = act(&old, &db.url, &file, "post", &entry(name, "1"));
+        assert_eq!(posted["status"], "committed", "{posted}");
+    };
+    let recorded = async || {
+        sqlx::query_scalar::<_, i32>("SELECT max(version) FROM morpholog.schema_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let refused_naming = async |what: &[String]| {
+        for args in [&["migrate"][..], &["migrate", "--prepare"][..]] {
+            let migrated = db.new_run(args);
+            let said = stderr(&migrated);
+            assert!(!migrated.status.success(), "{args:?}: {said}");
+            assert!(said.contains("nothing was migrated"), "{args:?}: {said}");
+            for name in what {
+                assert!(said.contains(name), "{args:?} does not name {name}: {said}");
+            }
+            assert_eq!(recorded().await, 41, "{args:?}");
+        }
+    };
+
+    release_commits("e1");
+    let views = run(&old, &db.url, &["generate", "views", path]);
+    assert!(views.status.success(), "{}", stderr(&views));
+    sql(String::from_utf8(views.stdout).unwrap()).await;
+    let refreshed = run(&old, &db.url, &["refresh", "derived", path]);
+    assert!(refreshed.status.success(), "{}", stderr(&refreshed));
+    sql("CREATE SCHEMA \"Reports\";
+         CREATE VIEW \"Reports\".\"Big Totals\" AS
+             SELECT account, amount FROM morpholog_views.total WHERE amount > 0;
+         CREATE MATERIALIZED VIEW \"Reports\".kept AS SELECT * FROM \"Reports\".\"Big Totals\";
+         CREATE VIEW \"Reports\".of_kept AS SELECT account FROM \"Reports\".kept;
+         CREATE VIEW \"Reports\".unrelated AS SELECT entry FROM morpholog_views.entry;"
+        .to_string())
+    .await;
+
+    // Asking changes nothing and gives every reader, in an order to drop.
+    let checked = db.new_run(&["migrate", "--check"]);
+    assert!(!checked.status.success());
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let statements: Vec<String> = serde_json::from_value(report["drop_first"].clone()).unwrap();
+    assert_eq!(
+        statements,
+        [
+            "DROP VIEW \"Reports\".of_kept;",
+            "DROP MATERIALIZED VIEW \"Reports\".kept;",
+            "DROP VIEW \"Reports\".\"Big Totals\", morpholog_views._morpholog_catalog, \
+             morpholog_views.total;",
+        ]
+    );
+    refused_naming(&statements).await;
+    release_commits("e2");
+
+    // Run as printed, they clear the views. A function that reads the
+    // tables is no view, and stops the run as early.
+    for statement in &statements {
+        sql(statement.clone()).await;
+    }
+    sql(
+        "CREATE FUNCTION \"Reports\".copies() RETURNS bigint LANGUAGE sql
+         BEGIN ATOMIC SELECT count(*) FROM morpholog_read.derived_claims; END;"
+            .to_string(),
+    )
+    .await;
+    refused_naming(&["copies()".to_string()]).await;
+    release_commits("e3");
+    sql("DROP FUNCTION \"Reports\".copies()".to_string()).await;
+
+    db.migrate();
+    let left: (bool, i64) = sqlx::query_as(
+        "SELECT to_regnamespace('morpholog_read') IS NULL,
+                (SELECT count(entry) FROM \"Reports\".unrelated)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(left, (true, 3), "the tables went and the rest stayed");
+
+    // The new views over the old record, read as the deployment's reader.
+    let views = db.new_run(&["generate", "views", path]);
+    assert!(views.status.success(), "{}", stderr(&views));
+    sql(String::from_utf8(views.stdout).unwrap()).await;
+    sql(format!(
+        "GRANT USAGE ON SCHEMA morpholog_views TO {reader};
+         GRANT SELECT ON ALL TABLES IN SCHEMA morpholog_views TO {reader};"
+    ))
+    .await;
+    let mut as_reader = pool.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {reader}")))
+        .execute(&mut *as_reader)
+        .await
+        .unwrap();
+    let total: (String, String, Option<String>) =
+        sqlx::query_as("SELECT account, amount::text, _morpholog_error FROM morpholog_views.total")
+            .fetch_one(&mut *as_reader)
+            .await
+            .unwrap();
+    as_reader.rollback().await.unwrap();
+    assert_eq!(total, ("a".to_string(), "3".to_string(), None));
+    let derived = db.new_run(&["inspect", "derived", path, "Total"]);
+    let derived: Value = serde_json::from_slice(&derived.stdout).unwrap();
+    assert_eq!(derived[0]["args"][1]["value"], "3", "{derived}");
+
+    // The move revokes the floor alone, so the grants on the views go first.
+    sql(format!(
+        "REVOKE ALL ON ALL TABLES IN SCHEMA morpholog_views FROM {reader};
+         REVOKE ALL ON SCHEMA morpholog_views FROM {reader};"
+    ))
+    .await;
+    let moved = db.new_run(&["roles", "move", "--role-prefix", &second]);
+    assert!(moved.status.success(), "{}", stderr(&moved));
+
+    pool.close().await;
+    let admin = db.admin.clone();
+    db.drop_it().await;
+    for role in ["writer", "reader", "executor"] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP ROLE IF EXISTS {first}{role}, {second}{role}"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
 }

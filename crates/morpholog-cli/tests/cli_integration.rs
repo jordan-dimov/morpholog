@@ -2477,68 +2477,6 @@ async fn inspect_derived_named_composes_with_as_of() {
 }
 
 // ============================================================
-// `refresh derived`
-// ============================================================
-
-#[tokio::test(flavor = "current_thread")]
-async fn refresh_derived_emits_the_typed_report() {
-    reset_db().await;
-    post_balanced_entry("entry_001", 100);
-    let ledger = ledger_morph();
-
-    let (status, stdout, stderr) = run_cli(&["refresh", "derived", &ledger]);
-    assert!(status.success(), "refresh derived should succeed; {stderr}");
-    let report: Value = serde_json::from_str(&stdout).expect("stdout is the typed report");
-    // The ledger declares exactly one derived predicate, so the report's
-    // total can be compared with one `inspect derived` read.
-    assert_eq!(report["derived_predicate_count"], 1, "{report}");
-    assert!(
-        report["model_hash"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256:"),
-        "{report}"
-    );
-    assert!(
-        report["source_snapshot_transition_id"].is_string()
-            && report["source_snapshot_committed_at"].is_string(),
-        "a populated ledger carries the snapshot pair together: {report}"
-    );
-    assert!(
-        stderr.contains("refreshed"),
-        "the human summary stays on stderr: {stderr}"
-    );
-
-    let (status, stdout, _stderr) = run_cli(&["inspect", "derived", &ledger, "TrialBalanceRow"]);
-    assert!(status.success());
-    let rows: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(
-        report["derived_claim_count"].as_u64().unwrap(),
-        rows.as_array().unwrap().len() as u64,
-        "the report's count matches the sole derived predicate's rows"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn refresh_derived_report_without_transitions_omits_snapshot_pair() {
-    reset_db().await;
-    let ledger = ledger_morph();
-
-    let (status, stdout, stderr) = run_cli(&["refresh", "derived", &ledger]);
-    assert!(
-        status.success(),
-        "refresh on an empty ledger succeeds; {stderr}"
-    );
-    let report: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(report["derived_claim_count"], 0, "{report}");
-    assert!(
-        report.get("source_snapshot_transition_id").is_none()
-            && report.get("source_snapshot_committed_at").is_none(),
-        "no committed transitions: the snapshot pair is absent together: {report}"
-    );
-}
-
-// ============================================================
 // `refresh snapshots`
 // ============================================================
 

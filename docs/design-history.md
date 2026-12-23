@@ -1957,3 +1957,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** a cached view shows its last refresh, and says nothing of the acts since (#1012). One application's view of stale citations was never refreshed: it held no rows, and the kernel found 14. The one application that did refresh paid for the whole cache on each scoring run, to read one round.
 
 **Landed:** `generate views` has no choice of source. A derived claim SQL cannot compute refuses the run unless `--allow-unsupported-derived` names it, and the exception is per claim. A blanket one would let a later programme change drop a working view without a word, and so would an exception that outlives its cause, which is why one for a claim that can be a view is refused.
+
+### The stored copies of derived claims are gone
+
+**Forced by:** with every derived view computed when it is read, nothing generated reads the cache, and `refresh derived` only kept tables an operator had to remember (#1012).
+
+**Landed:** the command, its report and the `morpholog_read` schema are removed. A migration that can refuse has to be judged before the first of its run: each commits on its own, so a refusal at the last would leave a database the old binary no longer opens and the new one will not finish. So `migrate` looks for the views that read the cache, at any depth, and then tries the removal and rolls it back, before it applies anything. It names what to drop and drops nothing itself, since some of it is the application's.

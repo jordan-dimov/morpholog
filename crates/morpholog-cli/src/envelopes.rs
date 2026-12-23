@@ -641,26 +641,6 @@ impl<'a> From<&'a morpholog_postgres::ProvisionReport> for ProvisionReport<'a> {
     }
 }
 
-/// `refresh derived`: the published read-model generation.
-///
-/// The snapshot pair is the latest audit transition the refresh saw. It is
-/// a rough freshness marker, not a resume cursor: a writer still in flight
-/// is missed until the next refresh (`inspect audit` resumes losslessly).
-/// Both are absent on an empty ledger. Timings go to stderr, not here.
-#[derive(Serialize)]
-pub struct RefreshDerivedReport {
-    pub derived_claim_count: usize,
-    pub derived_predicate_count: usize,
-    pub model_hash: String,
-    pub refresh_id: uuid::Uuid,
-    pub source_claim_count: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(with = "morpholog_postgres::wire_time::option")]
-    pub source_snapshot_committed_at: Option<jiff::Timestamp>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_snapshot_transition_id: Option<uuid::Uuid>,
-}
-
 /// `refresh snapshots`: what the refresh kept. `latest` is absent when no
 /// snapshot is kept, as on a log shorter than the interval.
 #[derive(Serialize)]
@@ -681,30 +661,6 @@ impl From<&morpholog_postgres::SnapshotRefresh> for RefreshSnapshotsReport {
             kept: r.kept,
             latest: r.latest,
             removed: r.removed,
-        }
-    }
-}
-
-impl From<&morpholog_postgres::RefreshSummary> for RefreshDerivedReport {
-    fn from(s: &morpholog_postgres::RefreshSummary) -> Self {
-        // Both come from one audit row. A one-sided pair is an upstream
-        // bug, not an empty ledger.
-        let snapshot = match (
-            s.source_snapshot_transition_id,
-            s.source_snapshot_committed_at,
-        ) {
-            (Some(tid), Some(at)) => Some((tid, at)),
-            (None, None) => None,
-            _ => unreachable!("refresh snapshot coordinates must be paired"),
-        };
-        Self {
-            derived_claim_count: s.derived_claim_count,
-            derived_predicate_count: s.derived_predicate_count,
-            model_hash: s.model_hash.clone(),
-            refresh_id: s.refresh_id,
-            source_claim_count: s.source_claim_count,
-            source_snapshot_committed_at: snapshot.map(|(_, at)| at),
-            source_snapshot_transition_id: snapshot.map(|(tid, _)| tid),
         }
     }
 }

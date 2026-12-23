@@ -2856,6 +2856,9 @@ class MigrationReport:
     # Claims the table held twice: while migration 38 is pending, what it
     # would merge; after it ran, what it merged. `first` is the one kept.
     respelt: list[RespeltClaim] = field(default_factory=list)
+    # The statements that drop the views still reading tables a pending
+    # migration removes, in order. `migrate` applies nothing until then.
+    drop_first: list[str] = field(default_factory=list)
 
     @property
     def is_current(self) -> bool:
@@ -2872,7 +2875,7 @@ class MigrationReport:
             payload,
             {"recorded_version_before", "recorded_version_after", "binary_version",
              "applied", "pending"},
-            {"unknown", "below_baseline", "activation_preflight", "respelt"},
+            {"unknown", "below_baseline", "activation_preflight", "respelt", "drop_first"},
         )
         return cls(
             recorded_version_before=data.integer("recorded_version_before"),
@@ -2886,6 +2889,11 @@ class MigrationReport:
                 "activation_preflight", ActivationPreflight.from_json
             ),
             respelt=data.optional_array("respelt", RespeltClaim.from_json, non_empty=True),
+            drop_first=data.optional_array(
+                "drop_first",
+                lambda item: _text("migration report.drop_first", item),
+                non_empty=True,
+            ),
         )
 
 
@@ -3129,53 +3137,6 @@ class InitReport:
             status=data.member("status", {"initialised", "already-initialised"}),
             schema="morpholog",
             least_privilege=data.optional_nested("least_privilege", LeastPrivilege.from_json),
-        )
-
-
-@dataclass(frozen=True)
-class RefreshDerivedReport:
-    """The published read-model generation (`refresh derived`). The
-    snapshot pair is the latest audit transition visible in the
-    refresh's read snapshot - a coarse freshness marker, never a
-    lossless audit-resume cursor (a writer in flight at snapshot time
-    is excluded and folded in by the next refresh; lossless resume is
-    the audit tail). The pair is present or absent together."""
-
-    derived_claim_count: int
-    derived_predicate_count: int
-    model_hash: str
-    refresh_id: str
-    source_claim_count: int
-    source_snapshot_committed_at: datetime | None = None
-    source_snapshot_transition_id: str | None = None
-
-    @classmethod
-    def from_json(cls, payload: object) -> RefreshDerivedReport:
-        data = _strict(
-            "refresh derived report",
-            payload,
-            {
-                "derived_claim_count",
-                "derived_predicate_count",
-                "model_hash",
-                "refresh_id",
-                "source_claim_count",
-            },
-            {"source_snapshot_committed_at", "source_snapshot_transition_id"},
-        )
-        if ("source_snapshot_transition_id" in data) != ("source_snapshot_committed_at" in data):
-            raise EnvelopeError(
-                "refresh derived report: the snapshot pair must be present "
-                f"or absent together, got {payload!r}"
-            )
-        return cls(
-            derived_claim_count=data.integer("derived_claim_count", minimum=0),
-            derived_predicate_count=data.integer("derived_predicate_count", minimum=0),
-            model_hash=_hash(data, "model_hash"),
-            refresh_id=data.text("refresh_id"),
-            source_claim_count=data.integer("source_claim_count", minimum=0),
-            source_snapshot_committed_at=data.optional_timestamp("source_snapshot_committed_at"),
-            source_snapshot_transition_id=data.optional_text("source_snapshot_transition_id"),
         )
 
 

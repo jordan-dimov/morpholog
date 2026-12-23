@@ -383,7 +383,7 @@ the bindings in scope at the part of the gate the walk blames, the actor
 never among them.
 
 **A derived claim is a read model, and no rule may name one.** Derived
-claims are computed from admitted claims and refreshed out of band; the
+claims are computed from admitted claims when they are read; the
 kernel evaluates rules against admitted claims, and nothing admits a
 derived. So `bind`, `require`, `for`, an invariant body, and another
 derived's domain are all refused at check time when they name one - and
@@ -401,8 +401,8 @@ view is computed from, or make the figure a claim of its own.
 
 A derived output cannot carry a claim discipline either. Disciplines
 promise how governed state behaves - what may be retracted, which claims
-agree, which pointer is current - and a read model replaced wholesale on
-refresh honours none of them. The refusal lands on the declaration, where
+agree, which pointer is current - and a read model, computed afresh on
+every read, honours none of them. The refusal lands on the declaration, where
 the clause was written: `unique by` lowers to a generated invariant, so
 refusing it there would name a rule nobody typed, and `append only`
 lowers to nothing at all and would pass unnoticed.

@@ -8,7 +8,6 @@ use sqlx::{PgPool, Postgres, Transaction};
 pub(crate) enum TxIsolation {
     Serializable,
     SerializableReadOnlyDeferrable,
-    RepeatableRead,
     RepeatableReadReadOnly,
 }
 
@@ -21,7 +20,6 @@ impl TxIsolation {
             TxIsolation::SerializableReadOnlyDeferrable => {
                 "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE"
             }
-            TxIsolation::RepeatableRead => "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
             TxIsolation::RepeatableReadReadOnly => {
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             }

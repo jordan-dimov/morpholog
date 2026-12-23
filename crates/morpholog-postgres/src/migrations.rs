@@ -124,6 +124,11 @@ pub(crate) const MIGRATIONS: &[(i32, &str, &str)] = &[
         "program_fit",
         include_str!("../sql/migrations/042_program_fit.sql"),
     ),
+    (
+        43,
+        "no_derived_cache",
+        include_str!("../sql/migrations/043_no_derived_cache.sql"),
+    ),
 ];
 
 /// Whether `migrate` stops before the one transaction that pauses writers.
@@ -145,6 +150,11 @@ const ACTIVATION_VERSION: i32 = crate::preparation::CANONICAL_ORDER_VERSION;
 /// The migration that keys a claim by value, after merging the claims the
 /// table held twice.
 const CLAIM_KEY_VERSION: i32 = 38;
+
+/// The migration that drops the copies of derived claims. A view may still
+/// read them, and the migrations before this one stay applied when it
+/// refuses, so what it needs is checked before the first of them.
+const CACHE_REMOVAL_VERSION: i32 = 43;
 
 /// The newest migration this binary carries.
 pub fn head_version() -> i32 {
@@ -194,6 +204,11 @@ pub struct MigrationReport {
     /// would merge; after it ran, what it merged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub respelt: Vec<RespeltClaim>,
+    /// The statements that drop every view still reading the copies of
+    /// derived claims that a pending migration removes, in an order that
+    /// works. `migrate` applies nothing until they have been run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop_first: Vec<String>,
 }
 
 /// A database an older release made, which a binary of release
@@ -220,6 +235,7 @@ impl MigrationReport {
             unknown: Vec::new(),
             activation_preflight: None,
             respelt: Vec::new(),
+            drop_first: Vec::new(),
             below_baseline: Some(BelowBaseline {
                 baseline: BASELINE_VERSION,
                 recorded,
@@ -359,7 +375,90 @@ pub async fn migration_status(pool: &PgPool) -> Result<MigrationReport, PgError>
         below_baseline: None,
         activation_preflight: None,
         respelt: Vec::new(),
+        drop_first: Vec::new(),
     })
+}
+
+/// The statements that drop the views reading `morpholog_read`, at any
+/// depth: a generated view, the catalogue over it, an application's own.
+/// A view is dropped after every view that reads it, and a materialised
+/// view needs a statement of its own kind.
+pub async fn views_over_the_derived_cache(pool: &PgPool) -> Result<Vec<String>, PgError> {
+    let views = sqlx::query!(
+        r#"WITH RECURSIVE readers(oid, depth) AS (
+               SELECT c.oid, 0 FROM pg_class c
+                WHERE c.relnamespace = to_regnamespace('morpholog_read')
+               UNION
+               SELECT r.ev_class, x.depth + 1
+                 FROM readers x
+                 JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass
+                                 AND d.refobjid = x.oid AND d.classid = 'pg_rewrite'::regclass
+                 JOIN pg_rewrite r ON r.oid = d.objid AND r.ev_class <> x.oid
+           )
+           SELECT format('%I.%I', n.nspname, c.relname) AS "name!",
+                  c.relkind = 'm' AS "materialised!"
+             FROM readers x
+             JOIN pg_class c ON c.oid = x.oid AND c.relkind IN ('v', 'm')
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+            GROUP BY n.nspname, c.relname, c.relkind
+            ORDER BY max(x.depth) DESC, c.relkind, n.nspname, c.relname"#
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(classify_checked_query)?;
+    Ok(views
+        .chunk_by(|a, b| a.materialised == b.materialised)
+        .map(|run| {
+            let names: Vec<&str> = run.iter().map(|v| v.name.as_str()).collect();
+            let kind = if run[0].materialised {
+                "MATERIALIZED VIEW"
+            } else {
+                "VIEW"
+            };
+            format!("DROP {kind} {};", names.join(", "))
+        })
+        .collect())
+}
+
+/// Refuse while anything still reads the copies the removal drops. The
+/// views are named with the statements that drop them. For the rest, a
+/// function or a foreign key, the removal is tried and rolled back, so
+/// what would stop it stops the run before anything is applied.
+async fn refuse_if_the_cache_is_read(pool: &PgPool) -> Result<(), PgError> {
+    let statements = views_over_the_derived_cache(pool).await?;
+    if !statements.is_empty() {
+        return Err(PgError::DerivedCacheRead {
+            detail: format!(
+                "save the definition and the grants of each view that is your own, then run: {}",
+                statements.join(" ")
+            ),
+        });
+    }
+    let removal = MIGRATIONS
+        .iter()
+        .find(|m| m.0 == CACHE_REMOVAL_VERSION)
+        .map_or("", |m| m.2);
+    let mut tx = pool.begin().await.map_err(classify)?;
+    let tried = sqlx::raw_sql(removal).execute(&mut *tx).await;
+    tx.rollback().await.map_err(classify)?;
+    match tried {
+        Ok(_) => Ok(()),
+        Err(err) => match still_depended_on(&err) {
+            Some(detail) => Err(PgError::DerivedCacheRead {
+                detail: format!("remove these first: {detail}"),
+            }),
+            None => Err(classify(err)),
+        },
+    }
+}
+
+/// What PostgreSQL lists when a drop is refused because something depends
+/// on what it would drop.
+fn still_depended_on(err: &sqlx::Error) -> Option<String> {
+    let db = err
+        .as_database_error()?
+        .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()?;
+    (db.code() == "2BP01").then(|| db.detail().unwrap_or(db.message()).replace('\n', "; "))
 }
 
 /// Apply every migration the database has not recorded, in order, then
@@ -407,6 +506,13 @@ pub async fn apply_migrations_paused(
         lock = Some(take_migration_lock(pool).await?);
         before = migration_status(pool).await?;
         refuse_if_ahead(&before)?;
+        if before
+            .pending
+            .iter()
+            .any(|p| p.version == CACHE_REMOVAL_VERSION)
+        {
+            refuse_if_the_cache_is_read(pool).await?;
+        }
     }
     let mut applied = Vec::new();
     let mut preflight = None;
@@ -473,6 +579,7 @@ pub async fn apply_migrations_paused(
         below_baseline: None,
         activation_preflight: preflight,
         respelt,
+        drop_first: Vec::new(),
     })
 }
 

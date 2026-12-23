@@ -221,7 +221,7 @@ fn with_database_only_moves_the_last_segment() {
 async fn the_bare_schema_file_records_the_baseline() {
     let pool = test_pool().await;
     reset_db(&pool).await;
-    sqlx::raw_sql("DROP SCHEMA morpholog CASCADE; DROP SCHEMA IF EXISTS morpholog_read CASCADE")
+    sqlx::raw_sql("DROP SCHEMA morpholog CASCADE")
         .execute(&pool)
         .await
         .expect("a bare database");
@@ -468,51 +468,53 @@ async fn schema_but_order(pool: &PgPool) -> Vec<String> {
          FROM pg_attribute a
          JOIN pg_class c ON c.oid = a.attrelid
          LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-         WHERE c.relnamespace IN ('morpholog'::regnamespace, 'morpholog_read'::regnamespace)
+         WHERE c.relnamespace = 'morpholog'::regnamespace
            AND c.relkind IN ('r', 'p', 'v', 'm')
            AND a.attnum > 0 AND NOT a.attisdropped
          UNION ALL
+         SELECT 'schema ' || nspname FROM pg_namespace WHERE nspname LIKE 'morpholog%'
+         UNION ALL
          SELECT 'view ' || c.oid::regclass || ' ' || pg_get_viewdef(c.oid)
          FROM pg_class c
-         WHERE c.relnamespace IN ('morpholog'::regnamespace, 'morpholog_read'::regnamespace)
+         WHERE c.relnamespace = 'morpholog'::regnamespace
            AND c.relkind IN ('v', 'm')
          UNION ALL
          SELECT 'constraint ' || conrelid::regclass || ' ' || conname || ' '
                 || pg_get_constraintdef(oid)
          FROM pg_constraint
-         WHERE connamespace IN ('morpholog'::regnamespace, 'morpholog_read'::regnamespace)
+         WHERE connamespace = 'morpholog'::regnamespace
          UNION ALL
          SELECT 'index ' || indexdef FROM pg_indexes
-         WHERE schemaname IN ('morpholog', 'morpholog_read')
+         WHERE schemaname = 'morpholog'
          UNION ALL
          SELECT 'function ' || pg_get_functiondef(p.oid) || ' marked '
                 || coalesce(obj_description(p.oid, 'pg_proc'), '')
          FROM pg_proc p
-         WHERE p.pronamespace IN ('morpholog'::regnamespace, 'morpholog_read'::regnamespace)
+         WHERE p.pronamespace = 'morpholog'::regnamespace
            AND p.prokind IN ('f', 'p')
          UNION ALL
          SELECT 'aggregate ' || a.aggfnoid::regprocedure || ' ' || a.aggtransfn::regprocedure
                 || ' ' || a.aggfinalfn::regprocedure || ' ' || coalesce(a.agginitval, '')
                 || ' marked ' || coalesce(obj_description(a.aggfnoid, 'pg_proc'), '')
          FROM pg_aggregate a JOIN pg_proc p ON p.oid = a.aggfnoid
-         WHERE p.pronamespace IN ('morpholog'::regnamespace, 'morpholog_read'::regnamespace)
+         WHERE p.pronamespace = 'morpholog'::regnamespace
          UNION ALL
          SELECT 'trigger ' || pg_get_triggerdef(t.oid)
          FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
          WHERE NOT t.tgisinternal
-           AND c.relnamespace IN ('morpholog'::regnamespace, 'morpholog_read'::regnamespace)
+           AND c.relnamespace = 'morpholog'::regnamespace
          UNION ALL
          SELECT 'grant ' || table_schema || '.' || table_name || ' ' || privilege_type
                 || ' to ' || grantee
          FROM information_schema.role_table_grants
-         WHERE table_schema IN ('morpholog', 'morpholog_read')
+         WHERE table_schema = 'morpholog'
            AND grantee <> current_user
          UNION ALL
          SELECT 'policy ' || schemaname || '.' || tablename || ' ' || policyname || ' '
                 || permissive || ' ' || cmd || ' ' || coalesce(qual, '') || ' '
                 || coalesce(with_check, '')
          FROM pg_policies
-         WHERE schemaname IN ('morpholog', 'morpholog_read')
+         WHERE schemaname = 'morpholog'
          ORDER BY 1",
     )
     .fetch_all(&mut *conn)

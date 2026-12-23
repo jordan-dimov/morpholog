@@ -949,17 +949,11 @@ fn least_privilege_sql(roles: &DeploymentRoles) -> String {
     let r = quote_ident(&roles.reader);
     let mut out = String::new();
     let _ = writeln!(out, "REVOKE ALL ON SCHEMA morpholog FROM PUBLIC;");
-    let _ = writeln!(out, "REVOKE ALL ON SCHEMA morpholog_read FROM PUBLIC;");
     let _ = writeln!(
         out,
         "REVOKE ALL ON ALL TABLES IN SCHEMA morpholog FROM PUBLIC;"
     );
-    let _ = writeln!(
-        out,
-        "REVOKE ALL ON ALL TABLES IN SCHEMA morpholog_read FROM PUBLIC;"
-    );
     let _ = writeln!(out, "GRANT USAGE ON SCHEMA morpholog TO {w}, {r};");
-    let _ = writeln!(out, "GRANT USAGE ON SCHEMA morpholog_read TO {w}, {r};");
     // The resume horizon, which the tail and checkpoints both read, and
     // the one an as-of timestamp settles by.
     let _ = writeln!(
@@ -972,7 +966,7 @@ fn least_privilege_sql(roles: &DeploymentRoles) -> String {
     );
     // The write set: assert is INSERT, retract is DELETE (claims);
     // audit is append-only; the outbox lease and checkpoint co-sign
-    // paths UPDATE; refresh derived owns the read cache.
+    // paths UPDATE.
     let _ = writeln!(
         out,
         "GRANT SELECT, INSERT, DELETE ON morpholog.claims TO {w};"
@@ -1023,15 +1017,7 @@ fn least_privilege_sql(roles: &DeploymentRoles) -> String {
     );
     let _ = writeln!(
         out,
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA morpholog_read TO {w};"
-    );
-    let _ = writeln!(
-        out,
         "GRANT SELECT ON ALL TABLES IN SCHEMA morpholog TO {r};"
-    );
-    let _ = writeln!(
-        out,
-        "GRANT SELECT ON ALL TABLES IN SCHEMA morpholog_read TO {r};"
     );
     if let Some(executor) = roles.executor() {
         let e = quote_ident(executor);

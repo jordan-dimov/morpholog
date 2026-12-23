@@ -1038,9 +1038,8 @@ class Morpholog:
 
     def derived(self, name: str, *, as_of: str | None = None) -> list[envelopes.ClaimInstance]:
         """Compute a read-side view (a derived claim) directly from the
-        admitted claims - the authoritative, always-live read; it never
-        consults the ``refresh_derived`` cache. Rows are tagged
-        ``ClaimInstance``s, the same shape ``claims`` returns.
+        admitted claims - the authoritative, always-live read. Rows are
+        tagged ``ClaimInstance``s, the same shape ``claims`` returns.
 
         `as_of` computes the view over the state as it was at a past
         moment - a transition id, or an RFC 3339 timestamp resolved to
@@ -1166,17 +1165,6 @@ class Morpholog:
             self._json(
                 "inspect", "coverage", self.file,
                 "--json",
-                "--database-url", self.database_url,
-            )
-        )
-
-    def refresh_derived(self) -> envelopes.RefreshDerivedReport:
-        """Recompute every derived claim with the kernel and publish a
-        new generation of the ``morpholog_read`` cache. No generated
-        view and no read here uses it: each computes when it is read."""
-        return envelopes.RefreshDerivedReport.from_json(
-            self._json(
-                "refresh", "derived", self.file,
                 "--database-url", self.database_url,
             )
         )

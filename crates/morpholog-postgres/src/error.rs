@@ -116,6 +116,13 @@ pub enum PgError {
     /// reason names its remedy.
     #[error("the migration cannot activate the canonical order yet: {}", reasons.join("; "))]
     CutoverRefused { reasons: Vec<String> },
+    /// This release removes the stored copies of derived claims, and
+    /// something in the database still reads them.
+    #[error(
+        "nothing was migrated: this release removes the `morpholog_read` tables, and something \
+         here still reads them; {detail}"
+    )]
+    DerivedCacheRead { detail: String },
     /// The database does not record the baseline migration, v0.0.14's
     /// head: an older release made it, and this binary carries nothing
     /// that brings it forward.

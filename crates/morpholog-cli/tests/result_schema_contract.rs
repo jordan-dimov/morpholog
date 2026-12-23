@@ -1428,6 +1428,7 @@ fn migration_reports_serialize_as_pinned() {
         unknown: Vec::new(),
         below_baseline: None,
         respelt: Vec::new(),
+        drop_first: Vec::new(),
         activation_preflight: None,
         pending: vec![
             morpholog_postgres::MigrationRef {
@@ -1451,6 +1452,7 @@ fn migration_reports_serialize_as_pinned() {
         unknown: Vec::new(),
         below_baseline: None,
         respelt: Vec::new(),
+        drop_first: Vec::new(),
         activation_preflight: None,
     };
     assert_golden("migration_report_applied.json", &to_value(&applied));
@@ -1460,6 +1462,19 @@ fn migration_reports_serialize_as_pinned() {
         ..applied
     };
     assert_golden("migration_report_respelt.json", &to_value(&merged));
+    // Views that read what a pending migration removes, for `--check`.
+    let blocked = morpholog_postgres::MigrationReport {
+        applied: Vec::new(),
+        pending: behind.pending.clone(),
+        recorded_version_after: 23,
+        respelt: Vec::new(),
+        drop_first: vec![
+            "DROP MATERIALIZED VIEW analytics.daily;".to_string(),
+            "DROP VIEW morpholog_views._morpholog_catalog, morpholog_views.total;".to_string(),
+        ],
+        ..merged
+    };
+    assert_golden("migration_report_drop_first.json", &to_value(&blocked));
     // A database prepared for the staged migration, with the cutover
     // still ahead: `migrate --prepare` reports this, and so does `--check`.
     let prepared = morpholog_postgres::MigrationReport {
@@ -1474,6 +1489,7 @@ fn migration_reports_serialize_as_pinned() {
         unknown: Vec::new(),
         below_baseline: None,
         respelt: Vec::new(),
+        drop_first: Vec::new(),
         activation_preflight: Some(morpholog_postgres::ActivationPreflight {
             state: morpholog_postgres::PreparationState::Ready,
             steps_done: ["columns", "constraints", "indexes", "objects", "frontier"]
@@ -1506,6 +1522,7 @@ fn migration_reports_serialize_as_pinned() {
         }],
         below_baseline: None,
         respelt: Vec::new(),
+        drop_first: Vec::new(),
         activation_preflight: None,
     };
     assert!(!ahead.is_current(), "an ahead database is not current");
@@ -2323,39 +2340,6 @@ fn claim_arrays_serialize_as_pinned() {
     );
 }
 
-// `refresh derived`: the snapshot pair is present or absent together, and
-// the schema enforces that too.
-#[test]
-fn refresh_derived_reports_serialize_as_pinned() {
-    use morpholog_cli::envelopes::RefreshDerivedReport;
-
-    let committed_at = "2026-06-01T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
-    assert_golden(
-        "refresh_derived_report.json",
-        &to_value(&RefreshDerivedReport {
-            derived_claim_count: 4,
-            derived_predicate_count: 1,
-            model_hash: format!("sha256:{}", "0".repeat(64)),
-            refresh_id: sample_uuid(),
-            source_claim_count: 12,
-            source_snapshot_committed_at: Some(committed_at),
-            source_snapshot_transition_id: Some(sample_uuid()),
-        }),
-    );
-    assert_golden(
-        "refresh_derived_report_no_transitions.json",
-        &to_value(&RefreshDerivedReport {
-            derived_claim_count: 0,
-            derived_predicate_count: 1,
-            model_hash: format!("sha256:{}", "0".repeat(64)),
-            refresh_id: sample_uuid(),
-            source_claim_count: 0,
-            source_snapshot_committed_at: None,
-            source_snapshot_transition_id: None,
-        }),
-    );
-}
-
 // `refresh snapshots`: `latest` is absent when nothing is kept.
 #[test]
 fn refresh_snapshots_reports_serialize_as_pinned() {
@@ -2381,25 +2365,6 @@ fn refresh_snapshots_reports_serialize_as_pinned() {
             removed: 0,
         }),
     );
-}
-
-// The schema refuses a one-sided snapshot pair via dependentRequired, and
-// the validator enforces it.
-#[test]
-fn refresh_derived_report_rejects_one_sided_snapshot() {
-    let schema = result_schema();
-    let defs = schema.get("$defs").unwrap();
-    let entry = defs.get("refresh_derived_report").unwrap();
-    let one_sided = serde_json::json!({
-        "derived_claim_count": 1,
-        "derived_predicate_count": 1,
-        "model_hash": format!("sha256:{}", "0".repeat(64)),
-        "refresh_id": "01900000-0000-7000-8000-000000000001",
-        "source_claim_count": 1,
-        "source_snapshot_transition_id": "01900000-0000-7000-8000-000000000002"
-    });
-    let err = validate(&one_sided, entry, defs, "one_sided").unwrap_err();
-    assert!(err.contains("dependentRequired"), "unexpected error: {err}");
 }
 
 // The rehearsal report, pinned byte for byte: one row of every class the
@@ -4050,6 +4015,7 @@ async fn every_golden_validates_against_its_defs_entry() {
         ("migration_report_behind.json", "migration_report"),
         ("migration_report_applied.json", "migration_report"),
         ("migration_report_respelt.json", "migration_report"),
+        ("migration_report_drop_first.json", "migration_report"),
         ("migration_report_prepared.json", "migration_report"),
         ("roles_move_report.json", "roles_move_report"),
         ("migration_report_ahead.json", "migration_report"),
@@ -4097,11 +4063,6 @@ async fn every_golden_validates_against_its_defs_entry() {
         ("named_claims.json", "named_claim_array"),
         ("claim_reads.json", "claim_read_array"),
         ("named_claim_reads.json", "named_claim_read_array"),
-        ("refresh_derived_report.json", "refresh_derived_report"),
-        (
-            "refresh_derived_report_no_transitions.json",
-            "refresh_derived_report",
-        ),
         ("refresh_snapshots_report.json", "refresh_snapshots_report"),
         (
             "refresh_snapshots_report_none_kept.json",
@@ -4569,14 +4530,6 @@ fn the_manual_schema_intent_ledger_holds() {
                         props.get("invariant_version").is_none() && props.get("witness").is_some()
                     })
                 }),
-        ),
-        (
-            Intent::StricterThanRust,
-            "refresh_derived_report: the source snapshot is paired both ways (two independent options in Rust)",
-            defs["refresh_derived_report"]["dependentRequired"]["source_snapshot_committed_at"]
-                == serde_json::json!(["source_snapshot_transition_id"])
-                && defs["refresh_derived_report"]["dependentRequired"]["source_snapshot_transition_id"]
-                    == serde_json::json!(["source_snapshot_committed_at"]),
         ),
         (
             Intent::StricterThanRust,

@@ -125,7 +125,7 @@ pub use claims::{
 #[doc(hidden)]
 pub use compiled::fetch_diagnostic;
 pub use compiled::{CompileReason, CompileRefusal};
-pub use derived::{RefreshSummary, list_derived, list_derived_at, refresh_derived};
+pub use derived::{list_derived, list_derived_at};
 pub use error::PgError;
 pub use fit::{
     Misfit, MisfitKind, declare_fields, declared_fields, program_misfits, require_program_fits,
@@ -142,7 +142,7 @@ pub use merkle::{Digest, DigestError};
 pub use migrations::{
     BASELINE_VERSION, BelowBaseline, MigrateMode, MigrationRef, MigrationReport, apply_migrations,
     apply_migrations_paused, apply_migrations_with, head_version, migration_status,
-    require_current_schema,
+    require_current_schema, views_over_the_derived_cache,
 };
 pub use outbox::{
     CompensationSpec, Deliverer, DeliveryOutcome, OutboxRow, OutboxStatus, OutboxUpdate,
