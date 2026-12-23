@@ -11,43 +11,95 @@ serves.
 The binary moves, the programmes do not. The full account is
 [upgrading an existing database](install.md#upgrading-an-existing-database).
 
+**Before anything stops,** if you generate views, generate each
+programme's script and description once, with the new binary:
+`morpholog generate views a.morph --schema <schema> --out a.sql --describe a.json`.
+This needs no database. Keep the options you deploy with: another
+`--schema` makes a second set of views, and without `--history` the script
+drops the history views and their lookups. A derived claim SQL cannot
+compute refuses here, not in the window. Either respell it, or name it with
+`--allow-unsupported-derived` and read it with `inspect derived`
+([derived views](embedder-integration.md#derived-views)). Compare both files
+with the ones in place. Step 12 applies this same `a.sql`, on the trial and
+on the live database.
+
+**From v0.0.24 or before,** also:
+
+- Leave out `--derived` and `--derived-source`: every derived view is now
+  computed when it is read, and the run refuses them.
+- A derived view that read the stored copies loses `_morpholog_refreshed_at`,
+  `_morpholog_source_snapshot_transition_id`,
+  `_morpholog_source_snapshot_committed_at`, `_morpholog_arguments` and
+  `_morpholog_shape_matches`, and gains `_morpholog_error`. Stop reading
+  the ones that go. Where `_morpholog_arguments` told rows apart, use the
+  columns `a.json` lists as the view's `identity`. Where it lists none, two
+  claims can show the same row, so read them with `inspect derived` if you
+  must tell them apart. Read `_morpholog_error`: a row that could not be
+  computed stands beside the good ones.
+- Take `morpholog refresh derived`, and the client's `refresh_derived()`,
+  out of your code and schedules. Search for `morpholog_read` too:
+  `migrate` finds the views that read it, not a query in an application.
+
 1. Stop every process on the database: resident sessions, `serve`, outbox
    workers, the service. A process that keeps running writes under the old schema
    until it restarts.
-2. Back up: `pg_dump "$DATABASE_URL" > before-upgrade.sql`. Then, with the
-   old binary, save a checkpoint for step 8:
+2. With the old binary, save a checkpoint for step 7:
    `morpholog audit checkpoint --database-url "$DATABASE_URL" > before-upgrade.json`.
    If your checkpoints are signed, sign this one too. Keep the file away
    from the database's host: anyone who can rewrite the database could
-   rewrite a copy kept next to it.
-3. Try the release on a copy first: `createdb -T live trial`, run steps
-   4 to 13 on it with the new binary, then drop it. Only then run those
-   steps on the live database
-   ([why the copy warns about roles](install.md#upgrading-an-existing-database)).
-   Optional for a large record, to time the migration. Required when the
-   release notes say the semantics version moved, since what changed on
-   the copy changes on the live database too.
-4. `morpholog migrate --check --database-url "$DATABASE_URL"`. Exit 1
-   until the schema is current. A staged migration reports
-   `activation_preflight`: the estimated preparation time and writer
+   rewrite a copy kept next to it. Then back up:
+   `pg_dump "$DATABASE_URL" > before-upgrade.sql`. In that order, so a
+   restored backup holds the checkpoint and still verifies against it.
+3. With the new binary, `morpholog migrate --check --database-url "$DATABASE_URL"`.
+   It only reads. Exit 1 until the schema is current. A staged migration
+   reports `activation_preflight`: the estimated preparation time and writer
    pause, and what refuses the cutover now
    ([the canonical-order migration](install.md#running-the-migration-to-the-canonical-order)).
    From v0.0.24 or before it may also report `drop_first`: the statements
    that drop the views still reading the stored copies of derived claims,
    which this release removes. They name every such view, your own over a
    generated one included. Save the definition and the grants of each view
-   that is yours, then run them with every process stopped. Until then
-   steps 5 and 6 refuse and apply nothing, so the old binary still works.
-   Step 12 brings the generated views back; recreate yours after it, and
-   give the grants again.
-5. Optional: `morpholog migrate --prepare --database-url "$DATABASE_URL"`
-   ahead of the window, so the window holds only the cutover.
-6. `morpholog migrate --database-url "$DATABASE_URL"`. It re-applies the
+   that is yours.
+4. Try the release on a copy first. Required when step 3 reports
+   `drop_first`, and when the release notes say the semantics version
+   moved, since what changes on the copy changes on the live database too.
+   Otherwise optional, to time the migration of a large record. Make an
+   empty database on the same server, since the backup names its roles, and
+   put its URL in `TRIAL_URL`. Run the whole trial in one subshell, where
+   `$DATABASE_URL` is the trial's:
+
+   ```bash
+   (
+     export DATABASE_URL="${TRIAL_URL:?set the URL of an empty trial database}"
+     psql -v ON_ERROR_STOP=1 -f before-upgrade.sql "$DATABASE_URL" &&
+       old-morpholog audit verify --anchor-file before-upgrade.json --database-url "$DATABASE_URL" &&
+       bash --norc   # steps 5 to 12 but 6, with the new binary, then `exit`
+   )
+   ```
+
+   `--norc` keeps your shell's start-up file from setting the live URL
+   again. `old-morpholog` is the binary you are leaving. That it verifies the
+   restored backup is your way back, so see it work. Under `drop_first` the
+   trial includes your own views, recreated with their grants, and a read
+   of each as the role that reads it live. Drop the trial database before
+   you go on
+   ([why it warns about roles](install.md#upgrading-an-existing-database)).
+   Skip step 6 in the trial, and any `roles move`: a role belongs to the
+   whole server, so one made there outlives the trial database, and the live
+   step 6 then refuses it. To rehearse role creation as well, use a
+   disposable server with the same roles.
+   Steps 2 to 4 change nothing in the live database but the checkpoint, so
+   the trial can come days before the window, with everything still
+   running. Take a new checkpoint and backup in the window.
+5. Run the statements step 3 listed as `drop_first`, if any. Until then
+   `migrate` refuses and applies nothing, so the old binary still works.
+   Step 12 brings the generated views back. Then
+   `morpholog migrate --database-url "$DATABASE_URL"`. It re-applies the
    privilege floor, so a narrowed grant takes effect here. It always ends
    with a hint to run `provision indexes --check`: it cannot see the
    programmes, and a new binary can change what indexes they need with no
    migration at all. Step 10's exit code is the verdict.
-7. When the release notes name a new least-privilege role:
+6. When the release notes name a new least-privilege role:
    `morpholog init --skip-if-exists --least-privilege --role-prefix <prefix> --database-url "$DATABASE_URL"`
    with the deployment's own prefix. It creates and records only the
    missing role, and prints the grant to make
@@ -60,7 +112,7 @@ The binary moves, the programmes do not. The full account is
    writer login still delivers, since the writer keeps `UPDATE` on the
    delivery columns. The executor is for when no process that can
    propose should hold the external credential.
-8. `morpholog audit verify --anchor-file before-upgrade.json --database-url "$DATABASE_URL"`.
+7. `morpholog audit verify --anchor-file before-upgrade.json --database-url "$DATABASE_URL"`.
    `passes` true: the record still agrees with itself, and the upgrade
    changed none of the history before it. `tree_size` counts every
    audit row, the migration's control rows included. If you signed the
@@ -68,6 +120,16 @@ The binary moves, the programmes do not. The full account is
    `audit keygen` wrote, so the signature must be by the key you expect;
    add `--require-signatures-from <tree_size>` if earlier checkpoints are
    unsigned.
+8. On the upgrade from v0.0.24 or before, once, as the role that ran
+   `migrate`: `morpholog provision baseline old.morph a.morph b.morph
+   --database-url "$DATABASE_URL"`, with every programme file that
+   admitted claims the database still holds, old versions included. A
+   database that only ever had one version of one programme can skip
+   this. Otherwise step 9's `check --database-url` fails and proposals
+   are refused until it is done. The refusal names the missing hashes, and
+   says when the record is older than the hashes and it takes
+   `--declare <reason>` as well
+   ([a programme must fit to commit](embedder-integration.md#a-programme-must-fit-to-commit)).
 9. On every upgrade, `morpholog check` each programme you serve,
    unchanged, on the copy, and each one a receipt you keep was decided
    under. A release can refuse a programme the last one accepted without
@@ -83,16 +145,18 @@ The binary moves, the programmes do not. The full account is
    | `morpholog rehearse a.morph --database-url "$DATABASE_URL"` | Every past proposal re-decided: a `would_error` row is one that errors under this binary when re-decided against the prefix before it ([what each row class means](embedder-integration.md#when-the-programme-changes-and-the-ledger-stays)). |
    | `morpholog inspect derived a.morph <Derived> --database-url "$DATABASE_URL"`, for every derived claim | Each derived claim still computes from today's state. A rehearsal re-decides proposals and never reads a derived claim, so it cannot show this. |
    | step 12, the views | Each live view still reads. |
-   | step 8, `audit verify` | The record still agrees with itself, and the history before the upgrade is unchanged. |
+   | step 7, `audit verify` | The record still agrees with itself, and the history before the upgrade is unchanged. |
 
    A derived claim that errors errs whole: `inspect derived` without
    `--where` returns no rows, only the error, because the kernel computes
    the claim as one answer. Its live view reports the same failure row by row, in
    `_morpholog_error`, beside the rows that compute.
 10. `morpholog provision indexes --check a.morph b.morph --database-url "$DATABASE_URL"`,
-   then without `--check` if it exits non-zero. A new binary can need
-   different indexes with no migration at all
-   ([the deploy sequence](embedder-integration.md#the-deploy-sequence)).
+    then without `--check` if it exits non-zero. A new binary can need
+    different indexes with no migration at all, and fewer: an index
+    nothing needs any more is reported stale and fails `--check` until
+    `--prune` drops it
+    ([the deploy sequence](embedder-integration.md#the-deploy-sequence)).
 11. Regenerate every generated client package:
     `morpholog generate python-client a.morph --out <package> --check`,
     then without `--check`. On every upgrade, not only one that lists
@@ -103,9 +167,9 @@ The binary moves, the programmes do not. The full account is
     saved under an older binary may carry what the new client refuses,
     such as the error kind `round_out_of_range`, gone from semantics
     version 9; read it with the client generated then.
-12. Regenerate every generated view surface,
-    `morpholog generate views a.morph --schema <schema> > views.sql`,
-    diff it against the one applied, and apply it when it differs.
+12. Apply every view script you generated before the start, where it
+    differs from the one in place:
+    `psql -v ON_ERROR_STOP=1 -f a.sql "$DATABASE_URL"`.
     Generate it from the programme you trust, never from the views in the
     database: the seal records whatever is applied, so it would vouch for
     a view someone had altered. A view computes in SQL as the binary that
@@ -114,17 +178,17 @@ The binary moves, the programmes do not. The full account is
     fails naming this step.
     A derived view generated without `--derived live` by v0.0.24 or before
     reads a cache, and has to be dropped before the script applies
-    ([derived views](embedder-integration.md#derived-views)).
-13. On the upgrade from v0.0.24 or before, once, as the role that ran
-    `migrate`: `morpholog provision baseline old.morph a.morph b.morph
-    --database-url "$DATABASE_URL"`, with every programme file that
-    admitted claims the database still holds, old versions included. A
-    database that only ever had one version of one programme can skip
-    this. Otherwise proposals are refused until it is done, and the
-    refusal names the missing hashes, and says when the record is older
-    than the hashes and it takes `--declare <reason>` as well
-    ([a programme must fit to commit](embedder-integration.md#a-programme-must-fit-to-commit)).
-14. Start every process on the new binary.
+    ([derived views](embedder-integration.md#derived-views)). Then
+    recreate your own views over the generated ones, and give again every
+    grant on a view that was dropped.
+13. Start every process on the new binary.
+
+**Going back.** Each migration is saved on its own, so once one has been
+applied the old binary no longer opens the database, even if a later one
+failed. Going back is then restoring the backup from step 2 and starting
+the old binary. That loses nothing only while nothing has been written
+since: keep every writer and outbox worker stopped until steps 7 to 12
+pass. An intent delivered after the backup would be delivered again.
 
 ## Deploying a changed programme
 
@@ -159,9 +223,12 @@ stays](embedder-integration.md#when-the-programme-changes-and-the-ledger-stays).
    the one it replaces (two files with one programme name are refused),
    then without `--check` if it exits non-zero. A new rule can need a new
    index.
-7. If you read state as SQL:
-   `morpholog generate views new.morph | psql -v ON_ERROR_STOP=1 "$DATABASE_URL"`.
-   Without `ON_ERROR_STOP`, `psql` continues past a failed statement and
+7. If you read state as SQL, with the `--schema`, `--history` and
+   exceptions you already deploy with:
+   `morpholog generate views new.morph --out new.sql &&
+   psql -v ON_ERROR_STOP=1 -f new.sql "$DATABASE_URL"`.
+   In a pipe, `psql` would exit zero after a refusal to generate. Without
+   `ON_ERROR_STOP`, `psql` continues past a failed statement and
    exits zero while the transaction rolled back
    ([reading governed state as SQL](embedder-integration.md#reading-governed-state-as-sql-generate-views)).
 8. Restart every resident session and worker that holds the old
@@ -276,7 +343,7 @@ trust](embedder-integration.md#serving-callers-you-do-not-trust-morpholog-serve)
 The executor holds the external credential and places what the record
 admitted. The full account is [running the action outside the
 proposer](embedder-integration.md#running-the-action-outside-the-proposer).
-A deployment recorded before v0.0.18 has none until step 7 of
+A deployment recorded before v0.0.18 has none until step 6 of
 [upgrading](#upgrading-to-a-new-release) adds it, and one with no
 executor is a valid choice, as that step says.
 
@@ -294,7 +361,7 @@ executor is a valid choice, as that step says.
 5. Start the worker as that login, one per intent type, with no
    compensation spec. A failed row waits for a writer.
 6. Moving an existing worker off a writer login: stop it, provision the
-   executor (step 7 of [upgrading](#upgrading-to-a-new-release)), check the
+   executor (step 6 of [upgrading](#upgrading-to-a-new-release)), check the
    floor, switch its login, start it.
 
 ## What has an exit code, and what does not
