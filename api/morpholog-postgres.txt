@@ -56,6 +56,8 @@ impl core::marker::Unpin for morpholog_postgres::testing::AlwaysTransient
 impl core::marker::UnsafeUnpin for morpholog_postgres::testing::AlwaysTransient
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::testing::AlwaysTransient
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::testing::AlwaysTransient
+pub const morpholog_postgres::testing::CHUNK_BYTES: usize
+pub const morpholog_postgres::testing::CHUNK_CLAIMS: usize
 pub async fn morpholog_postgres::testing::accept_seeded_claims(&sqlx_postgres::PgPool) -> core::result::Result<(), morpholog_postgres::PgError>
 pub async fn morpholog_postgres::testing::activate(&sqlx_postgres::PgPool) -> core::result::Result<(), morpholog_postgres::PgError>
 pub async fn morpholog_postgres::testing::build_state_snapshot(&sqlx_postgres::PgPool, uuid::Uuid) -> core::result::Result<bool, morpholog_postgres::PgError>
@@ -64,6 +66,7 @@ pub async fn morpholog_postgres::testing::nearest_snapshot_pausing(&sqlx_postgre
 pub async fn morpholog_postgres::testing::read_claims_at_replayed(&sqlx_postgres::PgPool, uuid::Uuid, core::option::Option<&[alloc::string::String]>) -> core::result::Result<alloc::vec::Vec<morpholog_postgres::ClaimRead>, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::testing::reset_before_activation(&sqlx_postgres::PgPool) -> core::result::Result<(), morpholog_postgres::PgError>
 pub async fn morpholog_postgres::testing::reset_database(&sqlx_postgres::PgPool) -> core::result::Result<(), morpholog_postgres::PgError>
+pub async fn morpholog_postgres::testing::write_activation_record_with(&mut sqlx_core::transaction::Transaction<'_, sqlx_postgres::database::Postgres>, usize, usize) -> core::result::Result<(), morpholog_postgres::PgError>
 pub mod morpholog_postgres::wire_time
 pub mod morpholog_postgres::wire_time::option
 pub fn morpholog_postgres::wire_time::option::deserialize<'de, D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<core::option::Option<jiff::timestamp::Timestamp>, <D as serde_core::de::Deserializer>::Error>
@@ -384,26 +387,6 @@ impl<'a> core::marker::Unpin for morpholog_postgres::InvariantPlan<'a>
 impl<'a> core::marker::UnsafeUnpin for morpholog_postgres::InvariantPlan<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::InvariantPlan<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for morpholog_postgres::InvariantPlan<'a>
-pub enum morpholog_postgres::MigrateMode
-pub morpholog_postgres::MigrateMode::Complete
-pub morpholog_postgres::MigrateMode::Prepare
-impl core::clone::Clone for morpholog_postgres::MigrateMode
-pub fn morpholog_postgres::MigrateMode::clone(&self) -> morpholog_postgres::MigrateMode
-impl core::clone::TrivialClone for morpholog_postgres::MigrateMode
-impl core::cmp::Eq for morpholog_postgres::MigrateMode
-impl core::cmp::PartialEq for morpholog_postgres::MigrateMode
-pub fn morpholog_postgres::MigrateMode::eq(&self, &morpholog_postgres::MigrateMode) -> bool
-impl core::fmt::Debug for morpholog_postgres::MigrateMode
-pub fn morpholog_postgres::MigrateMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for morpholog_postgres::MigrateMode
-impl core::marker::StructuralPartialEq for morpholog_postgres::MigrateMode
-impl core::marker::Freeze for morpholog_postgres::MigrateMode
-impl core::marker::Send for morpholog_postgres::MigrateMode
-impl core::marker::Sync for morpholog_postgres::MigrateMode
-impl core::marker::Unpin for morpholog_postgres::MigrateMode
-impl core::marker::UnsafeUnpin for morpholog_postgres::MigrateMode
-impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::MigrateMode
-impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::MigrateMode
 pub enum morpholog_postgres::MisfitKind
 pub morpholog_postgres::MisfitKind::FieldCount
 pub morpholog_postgres::MisfitKind::FieldKind
@@ -636,8 +619,6 @@ pub morpholog_postgres::PgError::BaselineChunk
 pub morpholog_postgres::PgError::BaselineChunk::chunk: uuid::Uuid
 pub morpholog_postgres::PgError::BaselineChunk::record: uuid::Uuid
 pub morpholog_postgres::PgError::CommitOutcomeUnknown(sqlx_core::error::Error)
-pub morpholog_postgres::PgError::CutoverRefused
-pub morpholog_postgres::PgError::CutoverRefused::reasons: alloc::vec::Vec<alloc::string::String>
 pub morpholog_postgres::PgError::Database(sqlx_core::error::Error)
 pub morpholog_postgres::PgError::DeadlockDetected
 pub morpholog_postgres::PgError::DeploymentIdentityMissing
@@ -661,14 +642,11 @@ pub morpholog_postgres::PgError::LockNotAcquired::statement: alloc::string::Stri
 pub morpholog_postgres::PgError::MigrationRecordAltered
 pub morpholog_postgres::PgError::MigrationRecordAltered::baseline: i32
 pub morpholog_postgres::PgError::MigrationRecordAltered::newest: i32
+pub morpholog_postgres::PgError::MigrationRecordAltered::release: &'static str
 pub morpholog_postgres::PgError::MigrationRunning
 pub morpholog_postgres::PgError::NoCheckpoint
 pub morpholog_postgres::PgError::NoProgramNamed
 pub morpholog_postgres::PgError::NoTransitionAtOrBefore(jiff::timestamp::Timestamp)
-pub morpholog_postgres::PgError::ObjectDiffers
-pub morpholog_postgres::PgError::ObjectDiffers::expected: alloc::string::String
-pub morpholog_postgres::PgError::ObjectDiffers::found: alloc::string::String
-pub morpholog_postgres::PgError::ObjectDiffers::object: alloc::string::String
 pub morpholog_postgres::PgError::PolicyWriteUnauthorised
 pub morpholog_postgres::PgError::PolicyWriteUnauthorised::actor: morpholog_core::ir::Subject
 pub morpholog_postgres::PgError::PolicyWriteUnauthorised::write: alloc::string::String
@@ -1620,28 +1598,6 @@ impl core::marker::Unpin for morpholog_postgres::BelowBaseline
 impl core::marker::UnsafeUnpin for morpholog_postgres::BelowBaseline
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::BelowBaseline
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::BelowBaseline
-pub struct morpholog_postgres::Census
-pub morpholog_postgres::Census::hidden_sessions: i64
-pub morpholog_postgres::Census::horizon: jiff::timestamp::Timestamp
-pub morpholog_postgres::Census::prepared_transactions: i64
-impl morpholog_postgres::Census
-pub fn morpholog_postgres::Census::refusals(&self) -> alloc::vec::Vec<alloc::string::String>
-impl core::clone::Clone for morpholog_postgres::Census
-pub fn morpholog_postgres::Census::clone(&self) -> morpholog_postgres::Census
-impl core::cmp::Eq for morpholog_postgres::Census
-pub fn morpholog_postgres::Census::assert_fields_are_eq(&self)
-impl core::cmp::PartialEq for morpholog_postgres::Census
-pub fn morpholog_postgres::Census::eq(&self, &morpholog_postgres::Census) -> bool
-impl core::fmt::Debug for morpholog_postgres::Census
-pub fn morpholog_postgres::Census::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for morpholog_postgres::Census
-impl core::marker::Freeze for morpholog_postgres::Census
-impl core::marker::Send for morpholog_postgres::Census
-impl core::marker::Sync for morpholog_postgres::Census
-impl core::marker::Unpin for morpholog_postgres::Census
-impl core::marker::UnsafeUnpin for morpholog_postgres::Census
-impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::Census
-impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::Census
 pub struct morpholog_postgres::Checkpoint
 pub morpholog_postgres::Checkpoint::checkpoint_hash: morpholog_postgres::Digest
 pub morpholog_postgres::Checkpoint::prev_checkpoint_hash: core::option::Option<morpholog_postgres::Digest>
@@ -1930,19 +1886,6 @@ impl core::marker::Unpin for morpholog_postgres::EvidencePack
 impl core::marker::UnsafeUnpin for morpholog_postgres::EvidencePack
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::EvidencePack
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::EvidencePack
-pub struct morpholog_postgres::FrontierProgress
-pub morpholog_postgres::FrontierProgress::legacy_root: alloc::string::String
-pub morpholog_postgres::FrontierProgress::legacy_rows_prepared: u64
-pub morpholog_postgres::FrontierProgress::rows_added: u64
-impl core::clone::Clone for morpholog_postgres::FrontierProgress
-pub fn morpholog_postgres::FrontierProgress::clone(&self) -> morpholog_postgres::FrontierProgress
-impl core::cmp::Eq for morpholog_postgres::FrontierProgress
-pub fn morpholog_postgres::FrontierProgress::assert_fields_are_eq(&self)
-impl core::cmp::PartialEq for morpholog_postgres::FrontierProgress
-pub fn morpholog_postgres::FrontierProgress::eq(&self, &morpholog_postgres::FrontierProgress) -> bool
-impl core::fmt::Debug for morpholog_postgres::FrontierProgress
-pub fn morpholog_postgres::FrontierProgress::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for morpholog_postgres::FrontierProgress
 pub struct morpholog_postgres::HistoryIndexEntry
 pub morpholog_postgres::HistoryIndexEntry::action: morpholog_postgres::IndexAction
 pub morpholog_postgres::HistoryIndexEntry::detail: alloc::string::String
@@ -3257,8 +3200,6 @@ impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::WitnessesRe
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::WitnessesReport
 pub const morpholog_postgres::AUTHORITY_PREDICATE: &str
 pub const morpholog_postgres::BASELINE_VERSION: i32
-pub const morpholog_postgres::CHUNK_BYTES: usize
-pub const morpholog_postgres::CHUNK_CLAIMS: usize
 pub const morpholog_postgres::DEFAULT_ROLE_PREFIX: &str
 pub const morpholog_postgres::HISTORY_INDEX: &str
 pub const morpholog_postgres::LEGACY_PACK_FORMAT: u32
@@ -3274,12 +3215,11 @@ impl morpholog_postgres::Deliverer for morpholog_postgres::testing::AlwaysNonRet
 pub async fn morpholog_postgres::testing::AlwaysNonRetryable::deliver(&self, &morpholog_postgres::OutboxRow) -> morpholog_postgres::DeliveryOutcome
 impl morpholog_postgres::Deliverer for morpholog_postgres::testing::AlwaysTransient
 pub async fn morpholog_postgres::testing::AlwaysTransient::deliver(&self, &morpholog_postgres::OutboxRow) -> morpholog_postgres::DeliveryOutcome
-pub async fn morpholog_postgres::activation_preflight(&sqlx_postgres::PgPool) -> core::result::Result<morpholog_postgres::ActivationPreflight, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::actors_without_grant(&sqlx_postgres::PgPool, &morpholog_core::ir::Subject) -> core::result::Result<alloc::vec::Vec<morpholog_core::ir::Subject>, morpholog_postgres::PgError>
 pub fn morpholog_postgres::advance_recorded(&mut morpholog_core::state::State, &morpholog_postgres::AuditRow)
 pub async fn morpholog_postgres::apply_migrations(&sqlx_postgres::PgPool) -> core::result::Result<morpholog_postgres::MigrationReport, morpholog_postgres::PgError>
-pub async fn morpholog_postgres::apply_migrations_paused(&sqlx_postgres::PgPool, morpholog_postgres::MigrateMode, &morpholog_postgres::LockPolicy, impl core::future::future::Future<Output = ()>) -> core::result::Result<morpholog_postgres::MigrationReport, morpholog_postgres::PgError>
-pub async fn morpholog_postgres::apply_migrations_with(&sqlx_postgres::PgPool, morpholog_postgres::MigrateMode, &morpholog_postgres::LockPolicy) -> core::result::Result<morpholog_postgres::MigrationReport, morpholog_postgres::PgError>
+pub async fn morpholog_postgres::apply_migrations_paused(&sqlx_postgres::PgPool, &morpholog_postgres::LockPolicy, impl core::future::future::Future<Output = ()>) -> core::result::Result<morpholog_postgres::MigrationReport, morpholog_postgres::PgError>
+pub async fn morpholog_postgres::apply_migrations_with(&sqlx_postgres::PgPool, &morpholog_postgres::LockPolicy) -> core::result::Result<morpholog_postgres::MigrationReport, morpholog_postgres::PgError>
 pub fn morpholog_postgres::arguments_hash(&[morpholog_core::state::EvalValue]) -> core::result::Result<[u8; 32], alloc::string::String>
 pub async fn morpholog_postgres::attach_witness(&sqlx_postgres::PgPool, i64, &morpholog_postgres::Digest, morpholog_postgres::Witness) -> core::result::Result<morpholog_postgres::Checkpoint, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::audit_cursor_for(&mut sqlx_postgres::connection::PgConnection, uuid::Uuid) -> core::result::Result<morpholog_postgres::AuditPosition, morpholog_postgres::PgError>
@@ -3287,8 +3227,6 @@ pub async fn morpholog_postgres::audit_resume_watermark<'e, E>(E) -> core::resul
 pub async fn morpholog_postgres::begin_audit_tail<'p>(&'p sqlx_postgres::PgPool, core::option::Option<uuid::Uuid>) -> core::result::Result<morpholog_postgres::AuditTail<'p>, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::begin_compensation(&sqlx_postgres::PgPool, uuid::Uuid, &str, core::time::Duration) -> core::result::Result<core::option::Option<morpholog_postgres::OutboxRow>, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::begin_prefix_export(&sqlx_postgres::PgPool, core::option::Option<i64>) -> core::result::Result<morpholog_postgres::PrefixExport<'_>, morpholog_postgres::PgError>
-pub async fn morpholog_postgres::census(&sqlx_postgres::PgPool) -> core::result::Result<morpholog_postgres::Census, morpholog_postgres::PgError>
-pub async fn morpholog_postgres::census_paused(&sqlx_postgres::PgPool, impl core::future::future::Future<Output = ()>) -> core::result::Result<morpholog_postgres::Census, morpholog_postgres::PgError>
 pub fn morpholog_postgres::check_named_programs(&[&morpholog_postgres::PgProgram]) -> core::result::Result<(), morpholog_postgres::PgError>
 pub fn morpholog_postgres::claim_key_v1(&[morpholog_core::state::EvalValue]) -> core::result::Result<[u8; 32], alloc::string::String>
 pub async fn morpholog_postgres::claim_pending_outbox_row(&sqlx_postgres::PgPool, &str, &str, core::time::Duration, jiff::timestamp::Timestamp) -> core::result::Result<core::option::Option<morpholog_postgres::OutboxRow>, morpholog_postgres::PgError>
@@ -3312,13 +3250,11 @@ pub async fn morpholog_postgres::export_pack(&sqlx_postgres::PgPool, core::optio
 pub async fn morpholog_postgres::export_selective(&sqlx_postgres::PgPool, core::option::Option<i64>, &[uuid::Uuid]) -> core::result::Result<morpholog_postgres::SelectiveEvidencePack, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::export_window(&sqlx_postgres::PgPool, morpholog_postgres::WindowStart, core::option::Option<i64>) -> core::result::Result<morpholog_postgres::WindowEvidencePack, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::fetch_diagnostic(&mut sqlx_core::transaction::Transaction<'_, sqlx_postgres::database::Postgres>, alloc::string::String) -> core::result::Result<core::option::Option<sqlx_postgres::row::PgRow>, morpholog_postgres::PgError>
-pub async fn morpholog_postgres::frontier_pass_with(&sqlx_postgres::PgPool, i64, core::option::Option<usize>) -> core::result::Result<morpholog_postgres::FrontierProgress, morpholog_postgres::PgError>
 pub fn morpholog_postgres::generate_signing_key() -> ed25519_dalek::signing::SigningKey
 pub fn morpholog_postgres::head_version() -> i32
 pub async fn morpholog_postgres::initialise_closed_schema(&sqlx_postgres::PgPool, &morpholog_core::ir::Subject, &str) -> core::result::Result<morpholog_postgres::InitOutcome, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::initialise_schema(&sqlx_postgres::PgPool) -> core::result::Result<morpholog_postgres::InitOutcome, morpholog_postgres::PgError>
 pub fn morpholog_postgres::issue_receipt(&morpholog_core::validate::ValidatedProgram<'_>, &morpholog_postgres::EvidencePack, morpholog_postgres::ReceiptQuery) -> core::result::Result<morpholog_postgres::EvaluationReceipt, morpholog_postgres::PgError>
-pub async fn morpholog_postgres::legacy_root_full_scan(&sqlx_postgres::PgPool) -> core::result::Result<(u64, alloc::string::String), morpholog_postgres::PgError>
 pub async fn morpholog_postgres::list_audit_rows(&sqlx_postgres::PgPool) -> core::result::Result<alloc::vec::Vec<morpholog_postgres::AuditRow>, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::list_audit_rows_page(&mut sqlx_postgres::connection::PgConnection, core::option::Option<morpholog_postgres::AuditPosition>, core::option::Option<u64>, i64) -> core::result::Result<alloc::vec::Vec<morpholog_postgres::AuditRow>, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::list_audit_rows_page_mentioning(&mut sqlx_postgres::connection::PgConnection, core::option::Option<morpholog_postgres::AuditPosition>, core::option::Option<u64>, i64, &str) -> core::result::Result<alloc::vec::Vec<morpholog_postgres::AuditRow>, morpholog_postgres::PgError>
@@ -3415,4 +3351,3 @@ pub fn morpholog_postgres::with_anchor_signatures(&[morpholog_postgres::Checkpoi
 pub fn morpholog_postgres::with_connection_defaults(&str) -> alloc::string::String
 pub fn morpholog_postgres::with_connection_defaults_as(&str, &str) -> alloc::string::String
 pub fn morpholog_postgres::witnesses_report(&[morpholog_postgres::Checkpoint], core::option::Option<&morpholog_witness::Anchors>) -> core::option::Option<morpholog_postgres::WitnessesReport>
-pub async fn morpholog_postgres::write_activation_record_with(&mut sqlx_core::transaction::Transaction<'_, sqlx_postgres::database::Postgres>, usize, usize) -> core::result::Result<(), morpholog_postgres::PgError>

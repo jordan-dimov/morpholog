@@ -1,10 +1,11 @@
 //! Schema evolution: the numbered migrations, compiled into the binary.
 //!
-//! The baseline is the schema v0.0.14 provisioned, migration 23. A
+//! The baseline is the schema v0.0.17 provisioned, migration 28. A
 //! database that does not record it was made by an older release and is
-//! brought to the baseline with a v0.0.14 binary first; this binary
-//! carries only the migrations beyond it. Embedded like `SCHEMA_SQL`, so
-//! a binary-only deployment carries exactly the migrations it expects.
+//! brought past it with a published binary first ([`upgrade_with`]); this
+//! binary carries only the migrations beyond it. Embedded like
+//! `SCHEMA_SQL`, so a binary-only deployment carries exactly the
+//! migrations it expects.
 //!
 //! **What "pending" means.** `morpholog.schema_migrations` records applied
 //! versions. A database provisioned from `schema.sql` is at the head, and
@@ -12,48 +13,32 @@
 
 use crate::error::{PgError, classify, classify_checked_query};
 use crate::history::RespeltClaim;
-use crate::preparation::{
-    ActivationPreflight, LockPolicy, activation_preflight, clear_progress, prepare_canonical_order,
-    take_migration_lock, try_and_roll_back,
-};
+use crate::migration_lock::{LockPolicy, take_migration_lock, try_and_roll_back};
 use serde::{Deserialize, Serialize};
 use sqlx::{Connection as _, PgPool};
 
-/// The migration every database must record: v0.0.14's head.
-pub const BASELINE_VERSION: i32 = 23;
+/// The migration every database must record: v0.0.17's head.
+pub const BASELINE_VERSION: i32 = 28;
 
-/// The release whose `migrate` brings an older database to the baseline.
-pub(crate) const BASELINE_RELEASE: &str = "0.0.14";
+/// Every baseline so far, with the release whose head it was. Every later
+/// release records it, so a record that holds a later migration without it
+/// was changed by hand.
+const BASELINES: [(i32, &str); 2] = [(23, "0.0.14"), (BASELINE_VERSION, "0.0.17")];
+
+/// The release whose `migrate` takes a database below the baseline
+/// forward. v0.0.24 is the last that starts from migration 23. A database
+/// below that one needs v0.0.14 first, and is then told v0.0.24.
+pub(crate) fn upgrade_with(recorded: Option<i32>) -> &'static str {
+    match recorded {
+        Some(newest) if newest >= BASELINES[0].0 => "0.0.24",
+        _ => BASELINES[0].1,
+    }
+}
 
 /// Every migration this build carries beyond the baseline, in order, as
 /// `(version, name, sql)`; the SQL is `include_str!` of a file under
 /// `crates/morpholog-postgres/sql/migrations/`.
 pub(crate) const MIGRATIONS: &[(i32, &str, &str)] = &[
-    (
-        24,
-        "gate_witness",
-        include_str!("../sql/migrations/024_gate_witness.sql"),
-    ),
-    (
-        25,
-        "rejection_compared",
-        include_str!("../sql/migrations/025_rejection_compared.sql"),
-    ),
-    (
-        26,
-        "decimal_arithmetic",
-        include_str!("../sql/migrations/026_decimal_arithmetic.sql"),
-    ),
-    (
-        27,
-        "canonical_order",
-        include_str!("../sql/migrations/027_canonical_order.sql"),
-    ),
-    (
-        28,
-        "exact_arithmetic",
-        include_str!("../sql/migrations/028_exact_arithmetic.sql"),
-    ),
     (
         29,
         "executor_role",
@@ -131,22 +116,6 @@ pub(crate) const MIGRATIONS: &[(i32, &str, &str)] = &[
     ),
 ];
 
-/// Whether `migrate` stops before the one transaction that pauses writers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MigrateMode {
-    /// Apply everything, the cutover included.
-    Complete,
-    /// Apply the plain migrations and every preparation step of the
-    /// staged one, then stop with it still pending: `migrate --prepare`.
-    Prepare,
-}
-
-/// The staged migration: prepared in steps outside any long lock
-/// (`preparation`), then one transaction that runs its script, writes the
-/// activation record (the legacy root comes from the Rust leaf encoder)
-/// and records it.
-const ACTIVATION_VERSION: i32 = crate::preparation::CANONICAL_ORDER_VERSION;
-
 /// The migration that keys a claim by value, after merging the claims the
 /// table held twice.
 const CLAIM_KEY_VERSION: i32 = 38;
@@ -159,6 +128,39 @@ const CACHE_REMOVAL_VERSION: i32 = 43;
 /// The newest migration this binary carries.
 pub fn head_version() -> i32 {
     MIGRATIONS.last().map_or(BASELINE_VERSION, |m| m.0)
+}
+
+/// Where the preparation of migration 27 stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreparationState {
+    /// No step has run.
+    Pending,
+    /// Some steps are done.
+    Preparing,
+    /// Every step is done; only the cutover transaction remains.
+    Ready,
+}
+
+/// What the cutover of migration 27 would cost, and what stands in its
+/// way. Reported by `migrate --check` while the migration is pending and
+/// asked again by `migrate` before it pauses writers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivationPreflight {
+    pub state: PreparationState,
+    pub steps_done: Vec<String>,
+    pub legacy_rows: i64,
+    /// How many of them the saved frontier already holds.
+    pub legacy_rows_prepared: i64,
+    pub audit_bytes: i64,
+    pub live_claims: i64,
+    /// The bytes the baseline chunks will take as JSONB, an estimate of
+    /// how much the evidence grows.
+    pub baseline_bytes: i64,
+    pub estimated_preparation_ms: i64,
+    pub estimated_writer_pause_ms: i64,
+    /// Why the cutover is refused now; empty when it may proceed.
+    pub refusals: Vec<String>,
 }
 
 /// One migration, as reported.
@@ -239,7 +241,7 @@ impl MigrationReport {
             below_baseline: Some(BelowBaseline {
                 baseline: BASELINE_VERSION,
                 recorded,
-                upgrade_with: BASELINE_RELEASE.to_string(),
+                upgrade_with: upgrade_with(recorded).to_string(),
             }),
         }
     }
@@ -330,16 +332,20 @@ pub async fn require_current_schema(pool: &PgPool) -> Result<(), PgError> {
 pub async fn migration_status(pool: &PgPool) -> Result<MigrationReport, PgError> {
     ensure_schema_present(pool).await?;
     let rows = recorded_versions(pool).await?.unwrap_or_default();
-    if !rows.iter().any(|r| r.version == BASELINE_VERSION) {
-        let recorded = rows.iter().map(|r| r.version).max();
-        // No release records a later migration without the baseline, so
-        // no release's `migrate` is the remedy.
-        if let Some(newest) = recorded.filter(|v| *v > BASELINE_VERSION) {
+    let records = |version| rows.iter().any(|r| r.version == version);
+    let recorded = rows.iter().map(|r| r.version).max();
+    // Asked first: no release's `migrate` is the remedy for a record no
+    // release wrote.
+    for (baseline, release) in BASELINES {
+        if let Some(newest) = recorded.filter(|v| *v > baseline && !records(baseline)) {
             return Err(PgError::MigrationRecordAltered {
                 newest,
-                baseline: BASELINE_VERSION,
+                baseline,
+                release,
             });
         }
+    }
+    if !records(BASELINE_VERSION) {
         return Err(PgError::SchemaBelowBaseline {
             recorded,
             baseline: BASELINE_VERSION,
@@ -360,11 +366,7 @@ pub async fn migration_status(pool: &PgPool) -> Result<MigrationReport, PgError>
         .filter(|r| r.version > BASELINE_VERSION && !MIGRATIONS.iter().any(|m| m.0 == r.version))
         .cloned()
         .collect();
-    let newest = rows
-        .iter()
-        .map(|r| r.version)
-        .max()
-        .unwrap_or(BASELINE_VERSION);
+    let newest = recorded.unwrap_or(BASELINE_VERSION);
     Ok(MigrationReport {
         recorded_version_before: newest,
         recorded_version_after: newest,
@@ -516,21 +518,19 @@ fn still_depended_on(err: &sqlx::Error) -> Option<String> {
 /// Apply every migration the database has not recorded, in order, then
 /// re-apply the privilege floor to the roles the database records.
 ///
-/// Each plain migration runs in its own transaction with its record, so a
+/// Each migration runs in its own transaction with its record, so a
 /// failure part-way leaves the earlier versions applied and recorded,
-/// never a half-migrated database claiming to be current. The staged
-/// migration prepares first, in idempotent steps outside any long lock,
-/// then runs its own transaction the same way.
+/// never a half-migrated database claiming to be current, and the next run
+/// takes up where it stopped.
 pub async fn apply_migrations(pool: &PgPool) -> Result<MigrationReport, PgError> {
-    apply_migrations_with(pool, MigrateMode::Complete, &LockPolicy::default()).await
+    apply_migrations_with(pool, &LockPolicy::default()).await
 }
 
 pub async fn apply_migrations_with(
     pool: &PgPool,
-    mode: MigrateMode,
     policy: &LockPolicy,
 ) -> Result<MigrationReport, PgError> {
-    apply_migrations_paused(pool, mode, policy, async {}).await
+    apply_migrations_paused(pool, policy, async {}).await
 }
 
 /// [`apply_migrations_with`] pausing between its first look at the
@@ -539,7 +539,6 @@ pub async fn apply_migrations_with(
 #[doc(hidden)]
 pub async fn apply_migrations_paused(
     pool: &PgPool,
-    mode: MigrateMode,
     policy: &LockPolicy,
     before_lock: impl Future<Output = ()>,
 ) -> Result<MigrationReport, PgError> {
@@ -551,10 +550,8 @@ pub async fn apply_migrations_paused(
     let mut lock = None;
     if !before.pending.is_empty() {
         before_lock.await;
-        // One runner at a time: a second would race the first over the
-        // prepared frontier and the progress rows. What this one saw
-        // before the lock may be another's finished work, so it looks
-        // again under it.
+        // One runner at a time. What this one saw before the lock may be
+        // another's finished work, so it looks again under it.
         lock = Some(take_migration_lock(pool).await?);
         before = migration_status(pool).await?;
         refuse_if_ahead(&before)?;
@@ -567,24 +564,10 @@ pub async fn apply_migrations_paused(
         }
     }
     let mut applied = Vec::new();
-    let mut preflight = None;
     let mut respelt = Vec::new();
     for &(version, name, sql) in MIGRATIONS {
         if !before.pending.iter().any(|p| p.version == version) {
             continue;
-        }
-        if version == ACTIVATION_VERSION {
-            prepare_canonical_order(pool, policy).await?;
-            let checked = activation_preflight(pool).await?;
-            if mode == MigrateMode::Prepare {
-                preflight = Some(checked);
-                break;
-            }
-            if !checked.refusals.is_empty() {
-                return Err(PgError::CutoverRefused {
-                    reasons: checked.refusals,
-                });
-            }
         }
         let mut tx = pool.begin().await.map_err(classify)?;
         if version == CLAIM_KEY_VERSION {
@@ -594,10 +577,6 @@ pub async fn apply_migrations_paused(
             .execute(&mut *tx)
             .await
             .map_err(classify)?;
-        if version == ACTIVATION_VERSION {
-            crate::activation::write_activation_record(&mut tx).await?;
-            clear_progress(&mut tx).await?;
-        }
         sqlx::query!(
             "INSERT INTO morpholog.schema_migrations (version, name)
              VALUES ($1, $2) ON CONFLICT (version) DO NOTHING",
@@ -629,7 +608,7 @@ pub async fn apply_migrations_paused(
         pending: after.pending,
         unknown: after.unknown,
         below_baseline: None,
-        activation_preflight: preflight,
+        activation_preflight: None,
         respelt,
         drop_first: Vec::new(),
     })

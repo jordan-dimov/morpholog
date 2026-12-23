@@ -46,14 +46,14 @@ async fn migrate_names_the_other_sessions_while_a_migration_is_pending() {
     }
     let url = common::with_database(&base, &name);
     let fixture = std::fs::read_to_string(
-        common::repo_root().join("crates/morpholog-postgres/tests/fixtures/schema_v0.0.14.sql"),
+        common::repo_root().join("crates/morpholog-postgres/tests/fixtures/schema_v0.0.17.sql"),
     )
     .unwrap();
     let other = PgPool::connect(&url).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(fixture))
         .execute(&other)
         .await
-        .expect("the v0.0.14 schema");
+        .expect("the baseline schema");
     // `other` keeps one session open on the old schema while the upgrade
     // runs, as a worker not yet restarted would.
     let role: String = sqlx::query_scalar("SELECT session_user::text")
@@ -73,7 +73,11 @@ async fn migrate_names_the_other_sessions_while_a_migration_is_pending() {
 
     assert!(status.success(), "a warning never refuses: {stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(report["recorded_version_before"], 23, "{stdout}");
+    assert_eq!(
+        report["recorded_version_before"],
+        morpholog_postgres::BASELINE_VERSION,
+        "{stdout}"
+    );
     assert_eq!(
         report["recorded_version_after"],
         morpholog_postgres::head_version(),

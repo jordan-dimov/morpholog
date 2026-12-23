@@ -5711,7 +5711,7 @@ async fn every_command_refuses_a_schema_behind_or_ahead_of_the_binary() {
     {
         assert_eq!(status.code(), Some(1), "{what}: {stderr}");
         assert!(
-            stderr.contains("does not record migration") && stderr.contains("v0.0.14 binary"),
+            stderr.contains("does not record migration") && stderr.contains("v0.0.24 binary"),
             "{what} names the baseline and the remedy: {stderr}"
         );
         if what == "read" {
@@ -5731,14 +5731,15 @@ async fn every_command_refuses_a_schema_behind_or_ahead_of_the_binary() {
         "no ready line: {:?}",
         String::from_utf8_lossy(&session.stdout)
     );
-    assert!(String::from_utf8_lossy(&session.stderr).contains("v0.0.14 binary"));
+    assert!(String::from_utf8_lossy(&session.stderr).contains("v0.0.24 binary"));
     // `--check` reports the state, and fails like a database behind.
-    for ((status, stdout, stderr), recorded) in [
+    for ((status, stdout, stderr), recorded, upgrade_with) in [
         (
             &check,
             Value::from(morpholog_postgres::BASELINE_VERSION - 1),
+            "0.0.24",
         ),
-        (&check_no_record, Value::Null),
+        (&check_no_record, Value::Null, "0.0.14"),
     ] {
         assert_eq!(status.code(), Some(1), "{stderr}");
         let report: Value =
@@ -5750,7 +5751,7 @@ async fn every_command_refuses_a_schema_behind_or_ahead_of_the_binary() {
             "{stdout}"
         );
         assert_eq!(below["recorded"], recorded, "{stdout}");
-        assert_eq!(below["upgrade_with"], "0.0.14", "{stdout}");
+        assert_eq!(below["upgrade_with"], upgrade_with, "{stdout}");
         assert_eq!(report["pending"], serde_json::json!([]), "{stdout}");
     }
     assert!(
@@ -6014,24 +6015,25 @@ async fn a_failure_before_the_report_is_coded() {
     ]);
     assert_eq!(status, Some(0), "{stderr}");
 
+    let baseline = morpholog_postgres::BASELINE_VERSION;
     let cases = [
         (
             "behind",
-            "DELETE FROM morpholog.schema_migrations WHERE version = (SELECT max(version) FROM morpholog.schema_migrations)",
+            "DELETE FROM morpholog.schema_migrations WHERE version = (SELECT max(version) FROM morpholog.schema_migrations)".to_string(),
         ),
         (
             "ahead",
-            "INSERT INTO morpholog.schema_migrations (version, name) VALUES (9999, 'from_a_newer_binary')",
+            "INSERT INTO morpholog.schema_migrations (version, name) VALUES (9999, 'from_a_newer_binary')".to_string(),
         ),
         // A later migration recorded without the baseline: no release writes that.
         (
             "altered",
-            "DELETE FROM morpholog.schema_migrations WHERE version = 23",
+            format!("DELETE FROM morpholog.schema_migrations WHERE version = {baseline}"),
         ),
         // Only what a release before the baseline recorded.
         (
             "below",
-            "DELETE FROM morpholog.schema_migrations WHERE version >= 23",
+            format!("DELETE FROM morpholog.schema_migrations WHERE version >= {baseline}"),
         ),
     ];
     for (case, change) in cases {
@@ -6041,7 +6043,7 @@ async fn a_failure_before_the_report_is_coded() {
         let pool = PgPool::connect(&common::with_database(&base, &name))
             .await
             .unwrap();
-        sqlx::raw_sql(sqlx::AssertSqlSafe(change.to_string()))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(change))
             .execute(&pool)
             .await
             .unwrap();
@@ -6074,7 +6076,10 @@ async fn a_failure_before_the_report_is_coded() {
                 ("ahead", ..) => coded(&what, &args, "schema_ahead"),
                 ("altered", ..) => coded(&what, &args, "schema_record_altered"),
                 ("below", true, _) => {
-                    assert_eq!(reported(&what, &args)["below_baseline"]["baseline"], 23);
+                    assert_eq!(
+                        reported(&what, &args)["below_baseline"]["baseline"],
+                        baseline
+                    );
                 }
                 ("below", ..) => coded(&what, &args, "schema_below_baseline"),
                 _ => unreachable!(),

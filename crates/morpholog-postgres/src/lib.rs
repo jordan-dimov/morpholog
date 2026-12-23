@@ -62,11 +62,11 @@ mod keys;
 #[cfg(test)]
 mod load_differential;
 mod merkle;
+mod migration_lock;
 mod migrations;
 mod outbox;
 mod pack;
 mod prefix_verify;
-mod preparation;
 mod program;
 mod propose;
 mod provision;
@@ -93,7 +93,6 @@ pub mod wire_time;
 mod witnesses;
 
 // The whole public surface, flat at the crate root.
-pub use activation::{CHUNK_BYTES, CHUNK_CLAIMS, write_activation_record_with};
 pub use actor_policy::{
     AUTHORITY_PREDICATE, DeploymentIdentity, PolicyDeclarationError, RESTRICTED_PREDICATE,
     actors_without_grant, close_deployment, deployment_identity, validate_declarations,
@@ -139,10 +138,11 @@ pub use indexes::{
     provision_indexes,
 };
 pub use merkle::{Digest, DigestError};
+pub use migration_lock::{LockPolicy, MIGRATION_LOCK_KEY};
 pub use migrations::{
-    BASELINE_VERSION, BelowBaseline, MigrateMode, MigrationRef, MigrationReport, apply_migrations,
-    apply_migrations_paused, apply_migrations_with, head_version, migration_status,
-    require_current_schema, views_over_the_derived_cache,
+    ActivationPreflight, BASELINE_VERSION, BelowBaseline, MigrationRef, MigrationReport,
+    PreparationState, apply_migrations, apply_migrations_paused, apply_migrations_with,
+    head_version, migration_status, require_current_schema, views_over_the_derived_cache,
 };
 pub use outbox::{
     CompensationSpec, Deliverer, DeliveryOutcome, OutboxRow, OutboxStatus, OutboxUpdate,
@@ -158,11 +158,6 @@ pub use pack::{
     WindowStart, WindowVerification, begin_prefix_export, document_pack_head, export_pack,
     export_selective, export_window, pack_role_rebindings, read_prefix_stream, streamed_pack_head,
     verify_pack, verify_prefix_stream, verify_selective, verify_window,
-};
-pub use preparation::{
-    ActivationPreflight, Census, FrontierProgress, LockPolicy, MIGRATION_LOCK_KEY,
-    PreparationState, activation_preflight, census, census_paused, frontier_pass_with,
-    legacy_root_full_scan,
 };
 pub use program::{InvariantPlan, PgProgram};
 pub use propose::{

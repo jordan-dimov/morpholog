@@ -1,12 +1,9 @@
-//! A database the v0.0.16 release wrote, upgraded in place, in the order
-//! a real upgrade takes, with a writer of the old release at each side of
-//! the cutover: before it, after the preparation, holding an inserted row
-//! across it, starting before it and writing after it, and connecting
-//! afresh after it. The release's own binary, downloaded and held to
-//! its published digest, writes the history, a checkpoint and a pack.
-//! This binary then migrates the database, verifies what the old one
-//! wrote, writes on and exports the whole history again. The old binary,
-//! connecting afresh, is refused.
+//! A database the v0.0.16 release wrote, brought here in two steps. This
+//! binary starts from the schema v0.0.17 made, so it refuses the database
+//! and names v0.0.24, whose `migrate` gives the audit log its one order.
+//! Every binary is the published one, held to its digest, so the history
+//! checked at the end crossed that migration for real: the old release's
+//! checkpoint and pack still verify, and its rows are as it wrote them.
 
 #![expect(
     clippy::unwrap_used,
@@ -17,13 +14,10 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Output};
 
 use serde_json::Value;
-use sqlx::{Connection as _, PgConnection, PgPool};
-
-const RELEASE: &str = "v0.0.16";
+use sqlx::PgPool;
 
 /// The release's assets, as published: architecture, OS, target triple
 /// and the archive's sha256.
@@ -48,8 +42,11 @@ const ASSETS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-fn old_binary() -> Option<PathBuf> {
-    common::release_binary(RELEASE, ASSETS)
+fn releases() -> Option<(PathBuf, PathBuf)> {
+    Some((
+        common::release_binary("v0.0.16", ASSETS)?,
+        common::v0_0_24()?,
+    ))
 }
 
 const PROGRAMME: &str = "program upgrade
@@ -69,72 +66,8 @@ fn run(binary: &Path, url: &str, args: &[&str]) -> Output {
         .expect("spawn morpholog")
 }
 
-fn spawn(binary: &Path, url: &str, args: &[&str]) -> Child {
-    Command::new(binary)
-        .args(args)
-        .env("DATABASE_URL", url)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn morpholog")
-}
-
-/// The statement the v0.0.16 binary ran for one `admit_x(k)` commit, in
-/// an open transaction the test drives: a writer of the old release that
-/// a process the test runs could not hold mid-flight.
-async fn old_shape_admit(
-    conn: &mut PgConnection,
-    model_hash: &str,
-    k: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "WITH row AS (
-            INSERT INTO morpholog.audit (
-                transition_id, transformation_name, arguments, actor, invariant_epoch,
-                invariants_checked, asserted_claims, retracted_claims, emitted_intents,
-                attestation, parameters, model_hash, semantics_version, drawn_subjects)
-            VALUES (gen_random_uuid(), 'admit_x',
-                jsonb_build_array(jsonb_build_object('type', 'subject', 'value', $1::text)),
-                '{\"type\": \"subject\", \"value\": \"w\"}', 1, '[]',
-                jsonb_build_array(jsonb_build_object('predicate', 'X', 'args',
-                    jsonb_build_array(jsonb_build_object('type', 'subject', 'value', $1::text)))),
-                '[]', '[]', '{\"mode\": \"gateway\", \"authenticated_by\": \"w\"}', '[\"k\"]',
-                $2, 1, '[]')
-            RETURNING transition_id)
-         INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
-         SELECT 'X', jsonb_build_array(jsonb_build_object('type', 'subject', 'value', $1::text)),
-                transition_id
-         FROM row",
-    )
-    .bind(k)
-    .bind(model_hash)
-    .execute(conn)
-    .await
-    .map(|_| ())
-}
-
-/// Wait until one backend of the database waits on a lock in a statement
-/// matching `pattern`.
-async fn wait_blocked(conn: &mut PgConnection, pattern: &str) {
-    let started = Instant::now();
-    loop {
-        let blocked: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity
-             WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE $1",
-        )
-        .bind(pattern)
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-        if blocked == 1 {
-            return;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "nothing blocked on {pattern:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn json(output: &Output) -> Value {
@@ -171,198 +104,254 @@ fn propose(binary: &Path, url: &str, file: &Path, act: &str, k: &str) -> Output 
     )
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn a_database_the_last_release_wrote_upgrades_and_verifies() {
-    let Some(old) = old_binary() else { return };
-    let new = Path::new(common::bin());
-    let base = morpholog_postgres::with_connection_defaults(&common::database_url());
-    let name = format!("morpholog_cli_upgrade_{}", std::process::id());
-    let admin = PgPool::connect(&common::with_database(&base, "postgres"))
-        .await
-        .unwrap();
-    for sql in [
-        format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
-        format!("CREATE DATABASE {name}"),
-    ] {
+/// A database of this test's own. The roles named are dropped with it.
+struct Scratch {
+    admin: PgPool,
+    name: String,
+    url: String,
+    roles: Vec<String>,
+}
+
+impl Scratch {
+    async fn new(label: &str, roles: Vec<String>) -> Self {
+        let base = morpholog_postgres::with_connection_defaults(&common::database_url());
+        let name = format!("morpholog_cli_v0016_{label}_{}", std::process::id());
+        let admin = PgPool::connect(&common::with_database(&base, "postgres"))
+            .await
+            .unwrap();
+        let url = common::with_database(&base, &name);
+        let made = Self {
+            admin,
+            name,
+            url,
+            roles,
+        };
+        made.drop_objects().await;
+        made.sql(format!("CREATE DATABASE {}", made.name)).await;
+        made
+    }
+
+    async fn sql(&self, sql: String) {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-            .execute(&admin)
+            .execute(&self.admin)
             .await
             .unwrap();
     }
-    let url = common::with_database(&base, &name);
-    let file = common::write_fixture("upgrade", PROGRAMME);
-    let hashed = json(&run(new, &url, &["hash", file.to_str().unwrap()]));
-    let hash = hashed["hash"].as_str().unwrap().to_string();
-    let pack = common::write_fixture("pack.ndjson", "");
 
-    json(&run(&old, &url, &["init", "--database-url", &url]));
+    async fn drop_objects(&self) {
+        self.sql(format!(
+            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+            self.name
+        ))
+        .await;
+        for role in &self.roles {
+            self.sql(format!("DROP ROLE IF EXISTS {role}")).await;
+        }
+    }
+}
+
+fn new() -> &'static Path {
+    Path::new(common::bin())
+}
+
+/// What `migrate --check` of this binary reports. It exits non-zero unless
+/// the database is current.
+fn check(url: &str) -> (bool, Value) {
+    let output = run(new(), url, &["migrate", "--check"]);
+    (
+        output.status.success(),
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", stderr(&output))),
+    )
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_database_v0_0_16_wrote_upgrades_through_v0_0_24_and_verifies() {
+    let Some((old, middle)) = releases() else {
+        return;
+    };
+    let db = Scratch::new("steps", Vec::new()).await;
+    let url = db.url.as_str();
+    let file = common::write_fixture("upgrade", PROGRAMME);
+    let pack = common::write_fixture("pack.ndjson", "");
+    let pack_after = common::write_fixture("pack_after.ndjson", "");
+
+    json(&run(&old, url, &["init"]));
     for (act, k) in [("admit_x", "a"), ("admit_x", "b"), ("retract_x", "a")] {
         assert_eq!(
-            json(&propose(&old, &url, &file, act, k))["status"],
+            json(&propose(&old, url, &file, act, k))["status"],
             "committed"
         );
     }
-    json(&run(&old, &url, &["audit", "checkpoint"]));
-    let exported = run(&old, &url, &["audit", "export"]);
+    json(&run(&old, url, &["audit", "checkpoint"]));
+    let exported = run(&old, url, &["audit", "export"]);
     assert!(exported.status.success());
     std::fs::write(&*pack, &exported.stdout).unwrap();
 
-    // A: the preparation runs with the database in service, and a writer
-    // from before the order writes on after it, a legacy row like any
-    // other. The release binary stands at migration 25 and the unreleased
-    // 026 comes before 027, so the preparation puts the database past it
-    // and it is refused as older; a writer of the old shape at 26 stands
-    // in for a release at 26.
-    let prepared = json(&run(
-        new,
-        &url,
-        &["migrate", "--prepare", "--database-url", &url],
-    ));
-    let old_after_prepare = propose(&old, &url, &file, "admit_x", "o");
-    assert!(
-        !old_after_prepare.status.success()
-            && String::from_utf8_lossy(&old_after_prepare.stderr)
-                .contains("older than the database"),
-        "{}",
-        String::from_utf8_lossy(&old_after_prepare.stderr)
-    );
-    let mut writer = PgConnection::connect(&url).await.unwrap();
-    old_shape_admit(&mut writer, &hash, "p").await.unwrap();
-    // B: a writer of the old shape has inserted and holds; the cutover
-    // waits for it and counts its row. C: one that started before the
-    // cutover and writes only after it.
-    let mut holding = PgConnection::connect(&url).await.unwrap();
-    sqlx::raw_sql("BEGIN").execute(&mut holding).await.unwrap();
-    old_shape_admit(&mut holding, &hash, "q").await.unwrap();
-    let mut late = PgConnection::connect(&url).await.unwrap();
-    sqlx::raw_sql("BEGIN; SELECT 1")
-        .execute(&mut late)
-        .await
-        .unwrap();
-    let cutover = spawn(new, &url, &["migrate", "--database-url", &url]);
-    let mut watch = PgConnection::connect(&url).await.unwrap();
-    wait_blocked(&mut watch, "%LOCK TABLE morpholog.claims, morpholog.audit%").await;
-    sqlx::raw_sql("COMMIT").execute(&mut holding).await.unwrap();
-    let migrated = json(&cutover.wait_with_output().unwrap());
-    let late_refused = old_shape_admit(&mut late, &hash, "r").await.unwrap_err();
-    sqlx::raw_sql("ROLLBACK").execute(&mut late).await.unwrap();
-    let verified = json(&run(new, &url, &["audit", "verify"]));
+    // This binary changes nothing and names the release to use.
+    let refused = run(new(), url, &["migrate"]);
+    let (_, below) = check(url);
+    // The old release still works on it: nothing was applied.
+    let still_theirs = propose(&old, url, &file, "admit_x", "c");
+    let first_step = json(&run(&middle, url, &["migrate"]));
+    let (ready_between, between) = check(url);
+    let second_step = json(&run(new(), url, &["migrate"]));
+    let (ready, _) = check(url);
+
+    let verified = json(&run(new(), url, &["audit", "verify"]));
     let offline = json(&run(
-        new,
-        &url,
+        new(),
+        url,
         &["audit", "verify-pack", pack.to_str().unwrap()],
     ));
-    let written = json(&propose(new, &url, &file, "admit_x", "c"));
-    let verified_after = json(&run(new, &url, &["audit", "verify"]));
-    json(&run(new, &url, &["audit", "checkpoint"]));
-    let exported_after = run(new, &url, &["audit", "export"]);
-    assert!(exported_after.status.success());
-    let pack_after = common::write_fixture("pack_after.ndjson", "");
+    let written = json(&propose(new(), url, &file, "admit_x", "d"));
+    json(&run(new(), url, &["audit", "checkpoint"]));
+    let exported_after = run(new(), url, &["audit", "export"]);
     std::fs::write(&*pack_after, &exported_after.stdout).unwrap();
     let offline_after = json(&run(
-        new,
-        &url,
+        new(),
+        url,
         &["audit", "verify-pack", pack_after.to_str().unwrap()],
     ));
-    let refused = propose(&old, &url, &file, "admit_x", "d");
+    let old_refused = propose(&old, url, &file, "admit_x", "e");
+    db.drop_objects().await;
 
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-
-    assert_eq!(prepared["recorded_version_before"], 25, "{prepared}");
-    assert_eq!(
-        prepared["activation_preflight"]["state"], "ready",
-        "{prepared}"
-    );
-    assert_eq!(migrated["recorded_version_before"], 26, "{migrated}");
-    assert_eq!(
-        migrated["recorded_version_after"],
-        morpholog_postgres::head_version(),
-        "{migrated}"
-    );
+    let said = stderr(&refused);
     assert!(
-        late_refused
-            .to_string()
-            .contains("written by a binary older than the database"),
-        "C: {late_refused}"
+        !refused.status.success() && said.contains("a v0.0.24 binary"),
+        "{said}"
     );
-    // The legacy rows (three from the release, one after the preparation,
-    // one held across the cutover), then the new write. The baseline chunk
-    // and the activation record are control rows, not transitions.
-    for (report, rows) in [(&verified, 5), (&verified_after, 6)] {
-        assert_eq!(report["passes"], true, "{report}");
-        assert_eq!(report["replay"]["status"], "consistent", "{report}");
-        assert_eq!(report["tree"]["status"], "intact", "{report}");
-        assert_eq!(report["replay"]["transitions"], rows, "{report}");
-        assert_eq!(report["tree"]["tree_size"], 3, "the checkpoint's: {report}");
-        assert_eq!(report["tree"]["checkpoints"], 1, "{report}");
-    }
+    assert_eq!(below["below_baseline"]["recorded"], 25, "{below}");
+    assert_eq!(below["below_baseline"]["upgrade_with"], "0.0.24", "{below}");
+    assert_eq!(json(&still_theirs)["status"], "committed");
+    assert_eq!(first_step["recorded_version_after"], 41, "{first_step}");
+    assert!(!ready_between, "{between}");
+    assert_eq!(between["recorded_version_before"], 41, "{between}");
+    assert_eq!(
+        second_step["recorded_version_after"],
+        morpholog_postgres::head_version(),
+        "{second_step}"
+    );
+    assert!(ready);
+
+    assert_eq!(verified["passes"], true, "{verified}");
+    assert_eq!(verified["replay"]["status"], "consistent", "{verified}");
+    assert_eq!(verified["replay"]["transitions"], 4, "{verified}");
+    assert_eq!(
+        verified["tree"]["tree_size"], 3,
+        "the old release's checkpoint: {verified}"
+    );
     let old_pack = lines(&exported.stdout);
     assert_eq!(
         old_pack[0]["pack_format_version"],
         morpholog_postgres::LEGACY_PACK_FORMAT
     );
     assert_eq!(offline["passes"], true, "the old pack verifies: {offline}");
-    assert_eq!(offline["verdict"]["status"], "intact", "{offline}");
-    assert_eq!(offline["verdict"]["tree_size"], 3, "{offline}");
     assert_eq!(written["status"], "committed");
 
-    // A pack of the whole history now: the old checkpoint keeps its root,
-    // the activation's chunk and record are the first order, and the new
-    // write follows them under the next order.
+    // The whole history now: the old rows as they were, then the claims
+    // held at the crossing and its record as order 1, then the new write.
     let new_pack = lines(&exported_after.stdout);
-    let manifest = &new_pack[0];
-    assert_eq!(
-        manifest["pack_format_version"],
-        morpholog_postgres::PACK_FORMAT
-    );
-    assert_eq!(manifest["checkpoint_count"], 2, "{manifest}");
     assert_eq!(new_pack[1], old_pack[1], "the old checkpoint is unchanged");
     let rows = &new_pack[3..];
-    assert_eq!(rows.len(), 8);
-    assert_eq!(&rows[..3], &old_pack[2..], "the legacy rows are unchanged");
-    assert!(rows[..5].iter().all(|r| r.get("audit_order").is_none()));
-    let written_by_old = |row: &Value| row["arguments"][0]["value"].as_str().unwrap().to_string();
+    assert_eq!(&rows[..3], &old_pack[2..], "the old rows are unchanged");
+    let placed: Vec<(&str, Option<u64>)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["transformation_name"].as_str().unwrap(),
+                r["audit_order"].as_u64(),
+            )
+        })
+        .collect();
     assert_eq!(
-        (written_by_old(&rows[3]), written_by_old(&rows[4])),
-        ("p".to_string(), "q".to_string()),
-        "A and B are legacy rows, in order"
+        placed,
+        [
+            ("admit_x", None),
+            ("admit_x", None),
+            ("retract_x", None),
+            ("admit_x", None),
+            ("morpholog.baseline", Some(1)),
+            ("morpholog.activate", Some(1)),
+            ("admit_x", Some(2)),
+        ]
     );
-    assert_eq!(rows[5]["transformation_name"], "morpholog.baseline");
-    assert_eq!(
-        (&rows[5]["audit_order"], &rows[5]["act_ordinal"]),
-        (&1.into(), &0.into())
-    );
-    assert_eq!(
-        rows[5]["operations"].as_array().unwrap().len(),
-        3,
-        "the baseline holds b, p and q"
-    );
-    assert_eq!(rows[6]["transformation_name"], "morpholog.activate");
-    assert_eq!(
-        (&rows[6]["audit_order"], &rows[6]["act_ordinal"]),
-        (&1.into(), &1.into())
-    );
-    assert_eq!(rows[6]["operations"], serde_json::json!([]));
-    assert_eq!(
-        rows[6]["arguments"][0]["value"], "5",
-        "the record counts every legacy row"
-    );
-    assert_eq!(rows[7]["transformation_name"], "admit_x");
-    assert_eq!(rows[7]["audit_order"], 2, "the new write is ordered");
     assert_eq!(offline_after["passes"], true, "{offline_after}");
-    assert_eq!(
-        offline_after["verdict"]["status"], "intact",
-        "{offline_after}"
-    );
-    assert_eq!(offline_after["verdict"]["tree_size"], 8, "{offline_after}");
-    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(offline_after["verdict"]["tree_size"], 7, "{offline_after}");
+    let said = stderr(&old_refused);
     assert!(
-        !refused.status.success() && stderr.contains("older than the database"),
-        "the old binary is refused: {stderr}"
+        !old_refused.status.success() && said.contains("older than the database"),
+        "{said}"
     );
+}
+
+/// v0.0.16's guide let a deployment that read no cached figures drop the
+/// `morpholog_read` schema. With roles of its own, v0.0.24 then fails on
+/// its last step, granting on that schema, after saving every migration.
+/// This binary's `migrate --check` says how far it got, and its `migrate`
+/// does the rest, the grants included.
+#[tokio::test(flavor = "current_thread")]
+async fn the_first_step_may_fail_on_grants_and_the_second_repairs_them() {
+    let Some((old, middle)) = releases() else {
+        return;
+    };
+    let prefix = format!("v16_{}_", std::process::id());
+    let roles = vec![format!("{prefix}writer"), format!("{prefix}reader")];
+    let db = Scratch::new("grants", roles).await;
+    let url = db.url.as_str();
+    let file = common::write_fixture("upgrade", PROGRAMME);
+    json(&run(
+        &old,
+        url,
+        &["init", "--least-privilege", "--role-prefix", &prefix],
+    ));
+    json(&propose(&old, url, &file, "admit_x", "a"));
+    json(&run(&old, url, &["audit", "checkpoint"]));
+    let pool = PgPool::connect(url).await.unwrap();
+    sqlx::raw_sql("DROP SCHEMA morpholog_read CASCADE")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let first_step = run(&middle, url, &["migrate"]);
+    let (ready_between, between) = check(url);
+    let second_step = json(&run(new(), url, &["migrate"]));
+    let (ready, _) = check(url);
+    let verified = json(&run(new(), url, &["audit", "verify"]));
+    // A table only this release's step makes, read by both roles.
+    let granted: Vec<bool> = sqlx::query_scalar(
+        "SELECT has_table_privilege(role, 'morpholog.program_fit', 'SELECT')
+           FROM unnest($1) role",
+    )
+    .bind(&db.roles)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let writes: bool =
+        sqlx::query_scalar("SELECT has_table_privilege($1, 'morpholog.claims', 'INSERT')")
+            .bind(&db.roles[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    pool.close().await;
+    db.drop_objects().await;
+
+    let said = stderr(&first_step);
+    assert!(
+        !first_step.status.success() && said.contains(r#"schema "morpholog_read" does not exist"#),
+        "{said}"
+    );
+    assert!(!ready_between, "{between}");
+    assert_eq!(
+        between["recorded_version_before"], 41,
+        "every migration of v0.0.24 is saved: {between}"
+    );
+    assert_eq!(
+        second_step["recorded_version_after"],
+        morpholog_postgres::head_version(),
+        "{second_step}"
+    );
+    assert!(ready);
+    assert_eq!(verified["passes"], true, "{verified}");
+    assert!(writes);
+    assert_eq!(granted, [true, true], "{granted:?}");
 }

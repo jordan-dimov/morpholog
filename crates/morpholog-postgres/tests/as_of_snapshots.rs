@@ -247,7 +247,8 @@ async fn a_snapshot_across_the_activation_reads_what_the_replay_reads() {
     .execute(&mut *tx)
     .await
     .unwrap();
-    morpholog_postgres::write_activation_record_with(&mut tx, 2, morpholog_postgres::CHUNK_BYTES)
+    use morpholog_postgres::testing;
+    testing::write_activation_record_with(&mut tx, 2, testing::CHUNK_BYTES)
         .await
         .unwrap();
     tx.commit().await.unwrap();

@@ -170,6 +170,188 @@ $$;
 
 COMMENT ON FUNCTION date_ordinal(jsonb) IS 'morpholog date coordinate v1';
 
+-- A decimal the kernel can hold, from an exact numeric: rounded half to
+-- even to the largest scale at most 28 whose mantissa fits in 96 bits,
+-- NULL when even scale 0 does not fit. The kernel's addition,
+-- subtraction and multiplication are the exact result fitted this way,
+-- so the compiled checks compute `a + b` as `decimal_fit_v1(a + b)`.
+CREATE FUNCTION decimal_fit_v1(x numeric) RETURNS numeric
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    bound constant numeric := 79228162514264337593543950336;
+    shifted numeric;
+    q numeric;
+    r numeric;
+BEGIN
+    IF min_scale(x) <= 28 AND abs(x) * ('1e' || min_scale(x))::numeric < bound THEN
+        RETURN x;
+    END IF;
+    FOR s IN REVERSE 28..0 LOOP
+        shifted := x * ('1e' || s)::numeric;
+        q := trunc(shifted);
+        r := abs(shifted - q);
+        IF r > 0.5 OR (r = 0.5 AND mod(q, 2) <> 0) THEN
+            q := q + sign(x);
+        END IF;
+        IF abs(q) < bound THEN
+            RETURN q * ('1e-' || s)::numeric;
+        END IF;
+    END LOOP;
+    RETURN NULL;
+END
+$$;
+
+COMMENT ON FUNCTION decimal_fit_v1(numeric) IS 'morpholog decimal fit v1';
+
+-- The kernel's quotient: the exact quotient fitted as `decimal_fit_v1`
+-- fits an exact result, from integer steps, since PostgreSQL's `/` rounds
+-- at a scale of its own. NULL on a zero divisor or when nothing fits.
+CREATE FUNCTION decimal_div_v1(a numeric, b numeric) RETURNS numeric
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    bound constant numeric := 79228162514264337593543950336;
+    n numeric;
+    q numeric;
+    r numeric;
+BEGIN
+    IF b = 0 THEN
+        RETURN NULL;
+    END IF;
+    FOR s IN REVERSE 28..0 LOOP
+        n := a * ('1e' || s)::numeric;
+        q := div(n, b);
+        r := abs(n - q * b);
+        IF 2 * r > abs(b) OR (2 * r = abs(b) AND mod(q, 2) <> 0) THEN
+            q := q + sign(a) * sign(b);
+        END IF;
+        IF abs(q) < bound THEN
+            RETURN q * ('1e-' || s)::numeric;
+        END IF;
+    END LOOP;
+    RETURN NULL;
+END
+$$;
+
+COMMENT ON FUNCTION decimal_div_v1(numeric, numeric) IS 'morpholog decimal division v1';
+
+-- The kernel's `round(v, q)`, step by step: each step is fitted as the
+-- kernel's own operations are, and the away-from-zero result is needed
+-- only when it wins, so one that does not fit is no error when the
+-- toward-zero result is chosen. NULL where the kernel errs.
+CREATE FUNCTION decimal_round_v1(v numeric, q numeric) RETURNS numeric
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    rem numeric;
+    toward numeric;
+    away numeric;
+    doubled numeric;
+BEGIN
+    IF q <= 0 THEN
+        RETURN NULL;
+    END IF;
+    rem := mod(v, q);
+    IF rem = 0 THEN
+        RETURN v;
+    END IF;
+    toward := morpholog.decimal_fit_v1(v - rem);
+    IF toward IS NULL THEN
+        RETURN NULL;
+    END IF;
+    IF v < 0 THEN
+        away := morpholog.decimal_fit_v1(toward - q);
+    ELSE
+        away := morpholog.decimal_fit_v1(toward + q);
+    END IF;
+    doubled := morpholog.decimal_fit_v1(abs(rem) + abs(rem));
+    IF doubled IS NULL OR doubled >= q THEN
+        RETURN away;
+    END IF;
+    RETURN toward;
+END
+$$;
+
+COMMENT ON FUNCTION decimal_round_v1(numeric, numeric) IS 'morpholog decimal round v1';
+
+-- An exact result where a decimal holds it, NULL otherwise: the
+-- kernel's `+`, `-`, `*` and `%` refuse rather than round, so the
+-- compiled checks compute `a * b` as `decimal_exact_v1(a * b)`. Trailing
+-- zeros do not count against the digits.
+CREATE FUNCTION decimal_exact_v1(x numeric) RETURNS numeric
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+BEGIN
+    IF min_scale(x) <= 28 AND abs(x) * ('1e' || min_scale(x))::numeric < 79228162514264337593543950336 THEN
+        RETURN x;
+    END IF;
+    RETURN NULL;
+END
+$$;
+COMMENT ON FUNCTION decimal_exact_v1(numeric) IS 'morpholog decimal exact v1';
+
+-- The kernel's `round(v, q)` over exact steps: the nearest multiple,
+-- halves away from zero, NULL only when that multiple is not a decimal.
+-- An unchosen candidate outside the range does not matter.
+CREATE FUNCTION decimal_round_v2(v numeric, q numeric) RETURNS numeric
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+DECLARE
+    rem numeric;
+    toward numeric;
+    away numeric;
+BEGIN
+    IF q <= 0 THEN
+        RETURN NULL;
+    END IF;
+    rem := mod(v, q);
+    IF rem = 0 THEN
+        RETURN v;
+    END IF;
+    toward := v - rem;
+    IF v < 0 THEN
+        away := toward - q;
+    ELSE
+        away := toward + q;
+    END IF;
+    IF abs(rem) + abs(rem) >= q THEN
+        RETURN morpholog.decimal_exact_v1(away);
+    END IF;
+    RETURN morpholog.decimal_exact_v1(toward);
+END
+$$;
+COMMENT ON FUNCTION decimal_round_v2(numeric, numeric) IS 'morpholog decimal round v2';
+
+-- The kernel's `min` of two decimals: strict, so a failed argument is
+-- never skipped, as `LEAST` would skip it.
+CREATE FUNCTION decimal_min_v1(a numeric, b numeric) RETURNS numeric
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+BEGIN
+    IF a <= b THEN
+        RETURN a;
+    END IF;
+    RETURN b;
+END
+$$;
+
+COMMENT ON FUNCTION decimal_min_v1(numeric, numeric) IS 'morpholog decimal min v1';
+
+-- The kernel's `max` of two decimals: strict, as `decimal_min_v1` is.
+CREATE FUNCTION decimal_max_v1(a numeric, b numeric) RETURNS numeric
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+BEGIN
+    IF a >= b THEN
+        RETURN a;
+    END IF;
+    RETURN b;
+END
+$$;
+
+COMMENT ON FUNCTION decimal_max_v1(numeric, numeric) IS 'morpholog decimal max v1';
+
 -- The one equality the compiled checks compare stored values by: a key
 -- that is equal exactly when the kernel says two values are equal, for
 -- every value the codec writes. Decimals and quantity amounts lose their
@@ -315,12 +497,43 @@ CREATE TABLE audit (
             AND NOT jsonb_path_exists(drawn_subjects, 'strict $[*] ? (@.type() != "string")')
             AND semantics_version IS NOT NULL)
     ),
-    CONSTRAINT audit_drawn_subjects_required CHECK (drawn_subjects IS NOT NULL)
+    CONSTRAINT audit_drawn_subjects_required CHECK (drawn_subjects IS NOT NULL),
+    -- The canonical order, from the `audit_order` trigger: the order the
+    -- transaction drew, the act's place within it, and the ordered
+    -- timestamp, strictly increasing with the order. A row from before
+    -- the order existed keeps 0, 0 and no timestamp.
+    audit_order          bigint       NOT NULL DEFAULT 0,
+    act_ordinal          int          NOT NULL DEFAULT 0,
+    ordered_at           timestamptz,
+    -- The row operations the commit performed on the claims table, in
+    -- execution order: `del`, `ins` or `noop`. The activation record's
+    -- are the baseline.
+    operations           jsonb        CONSTRAINT audit_operations_array
+                                      CHECK (jsonb_typeof(operations) = 'array'),
+    CONSTRAINT audit_order_all_or_none CHECK (
+        (operations IS NULL) = (audit_order = 0)
+        AND (operations IS NULL) = (ordered_at IS NULL)
+        AND (audit_order > 0 OR act_ordinal = 0)
+    ),
+    CONSTRAINT audit_activation_attested CHECK (
+        (transformation_name IN ('morpholog.activate', 'morpholog.baseline'))
+        = (attestation ->> 'mode' = 'migration')
+    )
 );
 
 -- Keyset replay order: every audit read (the blessed tail, verify,
 -- coverage, as-of) orders and pages by this pair.
 CREATE INDEX audit_committed_at ON audit (committed_at, transition_id);
+
+CREATE UNIQUE INDEX audit_one_activation ON audit (transformation_name)
+    WHERE transformation_name = 'morpholog.activate';
+
+CREATE INDEX audit_canonical ON audit (audit_order, act_ordinal, committed_at, transition_id);
+
+-- The instant a row answers an as-of timestamp by, then the log order:
+-- the resolver's one backward index step.
+CREATE INDEX audit_instant ON audit ((coalesce(ordered_at, committed_at)), audit_order,
+    act_ordinal, committed_at, transition_id);
 
 
 -- Tamper-evident checkpoints over the audit log: a signed-tree-head
@@ -336,8 +549,7 @@ CREATE INDEX audit_committed_at ON audit (committed_at, transition_id);
 CREATE TABLE audit_checkpoints (
     checkpoint_id         uuid         PRIMARY KEY,        -- UUIDv7
     -- Number of audit rows this checkpoint commits to (the RFC 6962
-    -- tree size), counted in the canonical (committed_at, transition_id)
-    -- order, watermark-bounded. UNIQUE: one root per prefix length, so
+    -- tree size), counted in the canonical order, watermark-bounded. UNIQUE: one root per prefix length, so
     -- two checkpoint runs cannot record diverging roots at the same size.
     tree_size             bigint       NOT NULL UNIQUE CHECK (tree_size >= 0),
     -- The Merkle Tree Hash of those rows, rendered `sha256:<hex>`.
@@ -349,8 +561,8 @@ CREATE TABLE audit_checkpoints (
     -- SHA-256 over (tree_size, root_hash, prev_checkpoint_hash),
     -- rendered `sha256:<hex>` - this checkpoint's identity in the chain.
     checkpoint_hash       text         NOT NULL UNIQUE CHECK (checkpoint_hash ~ '^sha256:[0-9a-f]{64}$'),
-    -- The resume-watermark horizon the prefix was bounded by, and the
-    -- last covered row's coordinates (NULL at tree_size 0). Diagnostic
+    -- When the checkpoint was taken, and the last covered row's
+    -- coordinates (NULL at tree_size 0). Diagnostic
     -- only - the root is the cryptographic commitment - but they make an
     -- operator's incident report legible.
     covered_until         timestamptz  NOT NULL,
@@ -408,9 +620,10 @@ CREATE TABLE rejections (
     invariant_version    bigint,                          -- NULL for gate kinds
     reason               text         NOT NULL,           -- the exact envelope string
     -- The values the refused rule was reading, same codec as the
-    -- envelope's witness. NULL when the kernel could not pin the failure
-    -- to one iteration, and for every row written before this column
-    -- existed. Diagnostic only: it inherits this table's at-most-once,
+    -- envelope's witness. NULL when no bindings were captured (an
+    -- invariant the kernel could not pin to one case, a gate refused
+    -- before migration 024) and for every row written before this
+    -- column existed. Diagnostic only: it inherits this table's at-most-once,
     -- operational standing, so it is a lead to follow and never proof of
     -- what a refusal saw.
     -- Non-empty or absent, never `[]`: absence means "nothing was
@@ -420,18 +633,18 @@ CREATE TABLE rejections (
                              witness IS NULL
                              OR (jsonb_typeof(witness) = 'array' AND jsonb_array_length(witness) > 0)
                          ),
+    -- The comparison the refusal blamed, with its two values, same codec
+    -- as the envelope's `compared`. NULL when it blamed none, could not
+    -- evaluate it, or the row predates the column.
+    compared             jsonb                 CHECK (
+                             compared IS NULL OR jsonb_typeof(compared) = 'object'
+                         ),
     rejected_at          timestamptz  NOT NULL DEFAULT now(),
     -- The writer never emits a versioned gate or an unversioned
     -- invariant; the constraint keeps hand-edits from corrupting
     -- the operational evidence either way.
     CONSTRAINT rejections_kind_version_agree CHECK (
         (kind = 'invariant') = (invariant_version IS NOT NULL)
-    ),
-    -- Only an invariant refusal has values to report: a gate refusal fails
-    -- over the pre-state with no iteration to blame, so a witness on one
-    -- would be evidence from nowhere.
-    CONSTRAINT rejections_witness_is_invariant_only CHECK (
-        witness IS NULL OR kind = 'invariant'
     )
 );
 
@@ -606,10 +819,181 @@ CREATE TABLE morpholog_read.derived_claims (
 CREATE INDEX derived_claims_generation_predicate
     ON morpholog_read.derived_claims (refresh_id, predicate_name);
 
--- The migrations this file embodies. A database provisioned from it is at
--- the head and says so: `morpholog migrate` has nothing to apply and every
--- command finds it current. One line per migration, beside the file under
--- migrations/; a test holds this list to the binary's.
+-- Progress of a migration that prepares in steps before its own
+-- transaction: one row per completed step. The runner reads it to resume
+-- and deletes a migration's rows when it records the migration.
+CREATE TABLE morpholog.migration_progress (
+    version    int         NOT NULL,
+    step       text        NOT NULL,
+    detail     jsonb       NOT NULL DEFAULT '{}'::jsonb,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (version, step)
+);
+
+-- The canonical audit order (migration 27).
+CREATE SEQUENCE morpholog.audit_order_seq CACHE 1;
+-- Microseconds since the epoch of the last `ordered_at` handed out.
+CREATE SEQUENCE morpholog.audit_ordered_at_us CACHE 1 MINVALUE 0 START 0;
+
+-- The order each open transaction drew, keyed by an id its caller cannot
+-- choose. Rows of finished transactions are pruned as orders are drawn.
+CREATE TABLE morpholog.audit_order_txn (
+    xid         xid8        PRIMARY KEY,
+    audit_order bigint      NOT NULL,
+    next_act    int         NOT NULL,
+    ordered_at  timestamptz NOT NULL
+);
+REVOKE ALL ON morpholog.audit_order_txn FROM PUBLIC;
+
+-- The ordering lock G is the advisory session lock (625626, 0). An
+-- order n is held as the transaction lock on the bigint (1 << 62) | n
+-- until commit. Both keys are reserved.
+CREATE FUNCTION morpholog.audit_order_assign() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = morpholog, pg_temp AS $$
+DECLARE
+    -- This transaction's own row, found by its address: a search of the
+    -- table would conflict, under serializable isolation, with every
+    -- other writer's insert.
+    held tid := nullif(current_setting('morpholog.audit_order_row', true), '')::tid;
+    n bigint;
+    us bigint;
+BEGIN
+    IF NEW.operations IS NULL THEN
+        RAISE EXCEPTION 'this audit row records no operations: it was written by a binary older than the database'
+            USING ERRCODE = '55000';
+    END IF;
+    IF held IS NOT NULL THEN
+        UPDATE audit_order_txn SET next_act = next_act + 1
+         WHERE ctid = held AND xid = pg_current_xact_id()
+         RETURNING audit_order, next_act - 1, ordered_at, ctid
+              INTO NEW.audit_order, NEW.act_ordinal, NEW.ordered_at, held;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'this transaction names an audit order that is not its own'
+                USING ERRCODE = '55000';
+        END IF;
+    ELSE
+        -- G is released on every path, a cancel included, so a pooled
+        -- connection never keeps it.
+        BEGIN
+            PERFORM pg_advisory_lock(625626, 0);
+            n := nextval('audit_order_seq');
+            PERFORM pg_advisory_xact_lock((1::bigint << 62) | n);
+            SELECT greatest(
+                       floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint,
+                       last_value + 1)
+              INTO us FROM audit_ordered_at_us;
+            PERFORM setval('audit_ordered_at_us', us);
+            PERFORM pg_advisory_unlock(625626, 0);
+        EXCEPTION WHEN OTHERS OR QUERY_CANCELED THEN
+            PERFORM pg_advisory_unlock(625626, 0);
+            RAISE;
+        END;
+        NEW.audit_order := n;
+        NEW.act_ordinal := 0;
+        NEW.ordered_at := timestamptz 'epoch' + us * interval '1 microsecond';
+        INSERT INTO audit_order_txn VALUES (pg_current_xact_id(), n, 1, NEW.ordered_at)
+            RETURNING ctid INTO held;
+        -- Open and prepared transactions are at or above the snapshot's
+        -- xmin, so only finished ones are removed.
+        IF n % 64 = 0 THEN
+            DELETE FROM audit_order_txn WHERE xid IN (
+                SELECT xid FROM audit_order_txn
+                 WHERE xid < pg_snapshot_xmin(pg_current_snapshot())
+                 LIMIT 256);
+        END IF;
+    END IF;
+    PERFORM set_config('morpholog.audit_order_row', held::text, true);
+    -- The activation is order 1 alone: its baseline chunks at ordinals
+    -- 0 to k-1, then its record at k. Each control row's ordinal is the
+    -- number of chunks before it.
+    IF NEW.transformation_name IN ('morpholog.activate', 'morpholog.baseline')
+       AND (NEW.audit_order <> 1
+            OR NEW.act_ordinal <> (SELECT count(*) FROM audit
+                                    WHERE audit_order = 1
+                                      AND transformation_name = 'morpholog.baseline')) THEN
+        RAISE EXCEPTION 'the activation rows can only be the first order, chunks then record'
+            USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION morpholog.audit_order_assign() FROM PUBLIC;
+
+CREATE TRIGGER audit_order BEFORE INSERT ON morpholog.audit
+    FOR EACH ROW EXECUTE FUNCTION morpholog.audit_order_assign();
+
+-- Every order below the result is final: committed or rolled back. It is
+-- the least order still held, so a prepared transaction counts too, or
+-- else the next order to be drawn.
+CREATE FUNCTION morpholog.audit_watermark() RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = morpholog, pg_temp AS $$
+DECLARE
+    inflight bigint;
+    last bigint;
+    called boolean;
+BEGIN
+    BEGIN
+        PERFORM pg_advisory_lock(625626, 0);
+        SELECT min(((classid::bigint & 1073741823) << 32) | objid::bigint)
+          INTO inflight FROM pg_catalog.pg_locks
+         WHERE locktype = 'advisory'
+           AND database = (SELECT oid FROM pg_catalog.pg_database
+                            WHERE datname = current_database())
+           AND objsubid = 1 AND classid::bigint BETWEEN 1073741824 AND 2147483647
+           AND mode = 'ExclusiveLock' AND granted;
+        SELECT last_value, is_called INTO last, called FROM audit_order_seq;
+        PERFORM pg_advisory_unlock(625626, 0);
+    EXCEPTION WHEN OTHERS OR QUERY_CANCELED THEN
+        PERFORM pg_advisory_unlock(625626, 0);
+        RAISE;
+    END;
+    RETURN coalesce(inflight, CASE WHEN called THEN last + 1 ELSE last END);
+END $$;
+REVOKE ALL ON FUNCTION morpholog.audit_watermark() FROM PUBLIC;
+
+-- The watermark with the quiet case made final. When no order is held,
+-- the ordering clock is moved up to the server clock, under G, and that
+-- floor is returned: every order drawn later takes an instant above it
+-- even if the clock steps back. The sequence never moves down, and
+-- setval takes effect at once, so a cancelled call leaves only the
+-- floor. It writes, so it runs outside a read-only transaction, on the
+-- primary.
+CREATE FUNCTION morpholog.audit_horizon(OUT audit_order bigint, OUT quiet_at timestamptz)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = morpholog, pg_temp AS $$
+DECLARE
+    inflight bigint;
+    last bigint;
+    called boolean;
+    floor_us bigint;
+BEGIN
+    BEGIN
+        PERFORM pg_advisory_lock(625626, 0);
+        SELECT min(((classid::bigint & 1073741823) << 32) | objid::bigint)
+          INTO inflight FROM pg_catalog.pg_locks
+         WHERE locktype = 'advisory'
+           AND database = (SELECT oid FROM pg_catalog.pg_database
+                            WHERE datname = current_database())
+           AND objsubid = 1 AND classid::bigint BETWEEN 1073741824 AND 2147483647
+           AND mode = 'ExclusiveLock' AND granted;
+        SELECT last_value, is_called INTO last, called FROM audit_order_seq;
+        IF inflight IS NULL THEN
+            SELECT greatest(last_value,
+                            floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint)
+              INTO floor_us FROM audit_ordered_at_us;
+            PERFORM setval('audit_ordered_at_us', floor_us);
+            quiet_at := timestamptz 'epoch' + floor_us * interval '1 microsecond';
+        END IF;
+        PERFORM pg_advisory_unlock(625626, 0);
+    EXCEPTION WHEN OTHERS OR QUERY_CANCELED THEN
+        PERFORM pg_advisory_unlock(625626, 0);
+        RAISE;
+    END;
+    audit_order := coalesce(inflight, CASE WHEN called THEN last + 1 ELSE last END);
+END $$;
+REVOKE ALL ON FUNCTION morpholog.audit_horizon() FROM PUBLIC;
+
+-- The ledger of the v0.0.14 schema this file embodies, so that a v0.0.14
+-- binary reads a fresh database as current too. The newest row is the
+-- baseline this binary starts from; a test holds it there.
 INSERT INTO schema_migrations (version, name) VALUES
     (1, 'outbox_delivery_state'),
     (2, 'compensation_in_progress'),
@@ -633,4 +1017,9 @@ INSERT INTO schema_migrations (version, name) VALUES
     (20, 'audit_model_hash'),
     (21, 'audit_semantics_version'),
     (22, 'audit_drawn_subjects'),
-    (23, 'deployment_roles');
+    (23, 'deployment_roles'),
+    (24, 'gate_witness'),
+    (25, 'rejection_compared'),
+    (26, 'decimal_arithmetic'),
+    (27, 'canonical_order'),
+    (28, 'exact_arithmetic');

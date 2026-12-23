@@ -1531,8 +1531,8 @@ fn migration_reports_serialize_as_pinned() {
     // A database an older release made: nothing pending, since this binary
     // can apply nothing to it, yet not current.
     let below = morpholog_postgres::MigrationReport {
-        binary_version: 25,
-        ..morpholog_postgres::MigrationReport::below_baseline(Some(19))
+        binary_version: 43,
+        ..morpholog_postgres::MigrationReport::below_baseline(Some(25))
     };
     assert!(
         !below.is_current(),
@@ -1540,7 +1540,7 @@ fn migration_reports_serialize_as_pinned() {
     );
     assert_golden("migration_report_below_baseline.json", &to_value(&below));
     let no_record = morpholog_postgres::MigrationReport {
-        binary_version: 25,
+        binary_version: 43,
         ..morpholog_postgres::MigrationReport::below_baseline(None)
     };
     assert!(!no_record.is_current());
