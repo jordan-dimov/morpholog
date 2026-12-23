@@ -755,31 +755,6 @@ impl core::marker::Unpin for morpholog_postgres::PgTracedOutcome
 impl core::marker::UnsafeUnpin for morpholog_postgres::PgTracedOutcome
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::PgTracedOutcome
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::PgTracedOutcome
-pub enum morpholog_postgres::PreparationState
-pub morpholog_postgres::PreparationState::Pending
-pub morpholog_postgres::PreparationState::Preparing
-pub morpholog_postgres::PreparationState::Ready
-impl core::clone::Clone for morpholog_postgres::PreparationState
-pub fn morpholog_postgres::PreparationState::clone(&self) -> morpholog_postgres::PreparationState
-impl core::clone::TrivialClone for morpholog_postgres::PreparationState
-impl core::cmp::Eq for morpholog_postgres::PreparationState
-impl core::cmp::PartialEq for morpholog_postgres::PreparationState
-pub fn morpholog_postgres::PreparationState::eq(&self, &morpholog_postgres::PreparationState) -> bool
-impl core::fmt::Debug for morpholog_postgres::PreparationState
-pub fn morpholog_postgres::PreparationState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for morpholog_postgres::PreparationState
-impl core::marker::StructuralPartialEq for morpholog_postgres::PreparationState
-impl serde_core::ser::Serialize for morpholog_postgres::PreparationState
-pub fn morpholog_postgres::PreparationState::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
-impl<'de> serde_core::de::Deserialize<'de> for morpholog_postgres::PreparationState
-pub fn morpholog_postgres::PreparationState::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-impl core::marker::Freeze for morpholog_postgres::PreparationState
-impl core::marker::Send for morpholog_postgres::PreparationState
-impl core::marker::Sync for morpholog_postgres::PreparationState
-impl core::marker::Unpin for morpholog_postgres::PreparationState
-impl core::marker::UnsafeUnpin for morpholog_postgres::PreparationState
-impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::PreparationState
-impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::PreparationState
 pub enum morpholog_postgres::ProcessOutcome
 pub morpholog_postgres::ProcessOutcome::Compensated
 pub morpholog_postgres::ProcessOutcome::Compensated::compensation_transition_id: uuid::Uuid
@@ -1373,37 +1348,6 @@ impl core::marker::Unpin for morpholog_postgres::WitnessStanding
 impl core::marker::UnsafeUnpin for morpholog_postgres::WitnessStanding
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::WitnessStanding
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::WitnessStanding
-pub struct morpholog_postgres::ActivationPreflight
-pub morpholog_postgres::ActivationPreflight::audit_bytes: i64
-pub morpholog_postgres::ActivationPreflight::baseline_bytes: i64
-pub morpholog_postgres::ActivationPreflight::estimated_preparation_ms: i64
-pub morpholog_postgres::ActivationPreflight::estimated_writer_pause_ms: i64
-pub morpholog_postgres::ActivationPreflight::legacy_rows: i64
-pub morpholog_postgres::ActivationPreflight::legacy_rows_prepared: i64
-pub morpholog_postgres::ActivationPreflight::live_claims: i64
-pub morpholog_postgres::ActivationPreflight::refusals: alloc::vec::Vec<alloc::string::String>
-pub morpholog_postgres::ActivationPreflight::state: morpholog_postgres::PreparationState
-pub morpholog_postgres::ActivationPreflight::steps_done: alloc::vec::Vec<alloc::string::String>
-impl core::clone::Clone for morpholog_postgres::ActivationPreflight
-pub fn morpholog_postgres::ActivationPreflight::clone(&self) -> morpholog_postgres::ActivationPreflight
-impl core::cmp::Eq for morpholog_postgres::ActivationPreflight
-pub fn morpholog_postgres::ActivationPreflight::assert_fields_are_eq(&self)
-impl core::cmp::PartialEq for morpholog_postgres::ActivationPreflight
-pub fn morpholog_postgres::ActivationPreflight::eq(&self, &morpholog_postgres::ActivationPreflight) -> bool
-impl core::fmt::Debug for morpholog_postgres::ActivationPreflight
-pub fn morpholog_postgres::ActivationPreflight::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for morpholog_postgres::ActivationPreflight
-impl serde_core::ser::Serialize for morpholog_postgres::ActivationPreflight
-pub fn morpholog_postgres::ActivationPreflight::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
-impl<'de> serde_core::de::Deserialize<'de> for morpholog_postgres::ActivationPreflight
-pub fn morpholog_postgres::ActivationPreflight::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-impl core::marker::Freeze for morpholog_postgres::ActivationPreflight
-impl core::marker::Send for morpholog_postgres::ActivationPreflight
-impl core::marker::Sync for morpholog_postgres::ActivationPreflight
-impl core::marker::Unpin for morpholog_postgres::ActivationPreflight
-impl core::marker::UnsafeUnpin for morpholog_postgres::ActivationPreflight
-impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::ActivationPreflight
-impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::ActivationPreflight
 pub struct morpholog_postgres::AnchorEvidence
 pub morpholog_postgres::AnchorEvidence::checkpoint_hash: morpholog_postgres::Digest
 pub morpholog_postgres::AnchorEvidence::tree_size: i64
@@ -2034,7 +1978,6 @@ impl core::marker::UnsafeUnpin for morpholog_postgres::MigrationRef
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::MigrationRef
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::MigrationRef
 pub struct morpholog_postgres::MigrationReport
-pub morpholog_postgres::MigrationReport::activation_preflight: core::option::Option<morpholog_postgres::ActivationPreflight>
 pub morpholog_postgres::MigrationReport::applied: alloc::vec::Vec<morpholog_postgres::MigrationRef>
 pub morpholog_postgres::MigrationReport::below_baseline: core::option::Option<morpholog_postgres::BelowBaseline>
 pub morpholog_postgres::MigrationReport::binary_version: i32

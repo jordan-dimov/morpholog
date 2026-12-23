@@ -140,9 +140,9 @@ pub use indexes::{
 pub use merkle::{Digest, DigestError};
 pub use migration_lock::{LockPolicy, MIGRATION_LOCK_KEY};
 pub use migrations::{
-    ActivationPreflight, BASELINE_VERSION, BelowBaseline, MigrationRef, MigrationReport,
-    PreparationState, apply_migrations, apply_migrations_paused, apply_migrations_with,
-    head_version, migration_status, require_current_schema, views_over_the_derived_cache,
+    BASELINE_VERSION, BelowBaseline, MigrationRef, MigrationReport, apply_migrations,
+    apply_migrations_paused, apply_migrations_with, head_version, migration_status,
+    require_current_schema, views_over_the_derived_cache,
 };
 pub use outbox::{
     CompensationSpec, Deliverer, DeliveryOutcome, OutboxRow, OutboxStatus, OutboxUpdate,

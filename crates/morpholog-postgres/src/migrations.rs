@@ -130,39 +130,6 @@ pub fn head_version() -> i32 {
     MIGRATIONS.last().map_or(BASELINE_VERSION, |m| m.0)
 }
 
-/// Where the preparation of migration 27 stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PreparationState {
-    /// No step has run.
-    Pending,
-    /// Some steps are done.
-    Preparing,
-    /// Every step is done; only the cutover transaction remains.
-    Ready,
-}
-
-/// What the cutover of migration 27 would cost, and what stands in its
-/// way. Reported by `migrate --check` while the migration is pending and
-/// asked again by `migrate` before it pauses writers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActivationPreflight {
-    pub state: PreparationState,
-    pub steps_done: Vec<String>,
-    pub legacy_rows: i64,
-    /// How many of them the saved frontier already holds.
-    pub legacy_rows_prepared: i64,
-    pub audit_bytes: i64,
-    pub live_claims: i64,
-    /// The bytes the baseline chunks will take as JSONB, an estimate of
-    /// how much the evidence grows.
-    pub baseline_bytes: i64,
-    pub estimated_preparation_ms: i64,
-    pub estimated_writer_pause_ms: i64,
-    /// Why the cutover is refused now; empty when it may proceed.
-    pub refusals: Vec<String>,
-}
-
 /// One migration, as reported.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MigrationRef {
@@ -196,11 +163,6 @@ pub struct MigrationReport {
     /// is pending then, since this binary can apply nothing to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub below_baseline: Option<BelowBaseline>,
-    /// Present while the staged migration is pending: where its
-    /// preparation stands, what its cutover would cost, and what refuses
-    /// it. Absent once the database is current.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activation_preflight: Option<ActivationPreflight>,
     /// Claims the table holds twice, because a figure in them was written
     /// two ways: while the migration that merges them is pending, what it
     /// would merge; after it ran, what it merged.
@@ -235,7 +197,6 @@ impl MigrationReport {
             applied: Vec::new(),
             pending: Vec::new(),
             unknown: Vec::new(),
-            activation_preflight: None,
             respelt: Vec::new(),
             drop_first: Vec::new(),
             below_baseline: Some(BelowBaseline {
@@ -375,7 +336,6 @@ pub async fn migration_status(pool: &PgPool) -> Result<MigrationReport, PgError>
         pending,
         unknown,
         below_baseline: None,
-        activation_preflight: None,
         respelt: Vec::new(),
         drop_first: Vec::new(),
     })
@@ -608,7 +568,6 @@ pub async fn apply_migrations_paused(
         pending: after.pending,
         unknown: after.unknown,
         below_baseline: None,
-        activation_preflight: None,
         respelt,
         drop_first: Vec::new(),
     })
