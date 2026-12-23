@@ -23,7 +23,8 @@ use crate::history_reference::Dice;
 use crate::load_differential::seed;
 use crate::program::PgProgram;
 use crate::propose::propose_against_pg;
-use crate::sql_views::render_views;
+use crate::sql_views::tests::render_all_it_can;
+use crate::sql_views::{RenderedViews, render_views};
 
 pub(crate) const SCHEMA: &str = "live_views";
 
@@ -620,15 +621,16 @@ fn programs() -> Vec<Program> {
     out
 }
 
+/// Apply the views of `validated`, every derived claim among them, and
+/// name the derived ones; `None` where the run is refused.
 pub(crate) async fn apply(pool: &PgPool, validated: &ValidatedProgram<'_>) -> Option<Vec<String>> {
-    let rendered = render_views(
-        validated,
-        SCHEMA,
-        &format!("sha256:{}", "0".repeat(64)),
-        &Default::default(),
-        false,
-    )
-    .ok()?;
+    let model_hash = format!("sha256:{}", "0".repeat(64));
+    let rendered = render_views(validated, SCHEMA, &model_hash, &Default::default(), false).ok()?;
+    Some(put_in_place(pool, rendered).await)
+}
+
+/// Replace the test's views with `rendered`, and name the derived ones.
+async fn put_in_place(pool: &PgPool, rendered: RenderedViews) -> Vec<String> {
     // Safe: the schema name is this test's constant.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP SCHEMA IF EXISTS {SCHEMA} CASCADE"
@@ -640,15 +642,13 @@ pub(crate) async fn apply(pool: &PgPool, validated: &ValidatedProgram<'_>) -> Op
         .execute(pool)
         .await
         .unwrap();
-    Some(
-        rendered
-            .surface
-            .views
-            .iter()
-            .filter(|v| v.kind == "derived")
-            .map(|v| v.predicate.clone())
-            .collect(),
-    )
+    rendered
+        .surface
+        .views
+        .iter()
+        .filter(|v| v.kind == "derived")
+        .map(|v| v.predicate.clone())
+        .collect()
 }
 
 /// A row of a live view as the kernel would print it: each key and value
@@ -805,16 +805,19 @@ async fn filters_keep_the_views_own_rows(
     }
 }
 
-/// Hold every live view of `validated` to the kernel over `state`.
+/// Hold every live view of `validated` to the kernel over `state`. A claim
+/// SQL cannot compute is left out, and the rest are still compared.
 async fn agree(
     pool: &PgPool,
     validated: &ValidatedProgram<'_>,
     state: &State,
     label: &str,
 ) -> usize {
-    let Some(derived) = apply(pool, validated).await else {
+    let model_hash = format!("sha256:{}", "0".repeat(64));
+    let Ok(rendered) = render_all_it_can(validated, SCHEMA, &model_hash, false) else {
         return 0;
     };
+    let derived = put_in_place(pool, rendered).await;
     crate::testing::reset_database(pool).await.unwrap();
     let mut claims = state.claims().to_vec();
     claims.sort_by_key(|c| format!("{c:?}"));
@@ -917,6 +920,8 @@ async fn live_views_compute_the_kernels_rows_over_generated_states() {
         "named_conditions",
         "dated_weights",
         "or_tests",
+        // One of its two claims cannot be a view.
+        "operational_information",
     ] {
         assert!(
             live.iter().any(|n| n == fragment),

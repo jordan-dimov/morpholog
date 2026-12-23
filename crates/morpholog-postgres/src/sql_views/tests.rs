@@ -278,7 +278,7 @@ fn morpholog_prefixed_field_is_refused() {
             ("_morpholog_x", PredicateArgKind::Decimal),
         ],
     );
-    let found = sweep("morpholog_views", &[&p], &[], &[]);
+    let found = sweep("morpholog_views", &[&p], &[], &Default::default(), &[]);
     assert!(found.iter().any(|r| matches!(
         r,
         ViewRefusal::ReservedPrefix { name, .. } if name == "_morpholog_x"
@@ -289,7 +289,7 @@ fn morpholog_prefixed_field_is_refused() {
 fn over_long_identifier_is_refused() {
     let long = "a".repeat(64);
     let p = decl("P", &[(long.as_str(), PredicateArgKind::Decimal)]);
-    let found = sweep("morpholog_views", &[&p], &[], &[]);
+    let found = sweep("morpholog_views", &[&p], &[], &Default::default(), &[]);
     assert!(
         found
             .iter()
@@ -329,6 +329,51 @@ fn a_base_and_derived_view_name_collision_is_refused() {
         )),
         "a base/derived view-name collision must be refused: {found:?}"
     );
+}
+
+/// A claim left out has no view, so a read of its name has to fail. Where
+/// another view, or another predicate's history view, has that name, the
+/// read would answer with other figures. So the names are checked with the
+/// claims left out counted in. Its fields are not: it has no columns.
+#[test]
+fn a_claim_left_out_keeps_its_view_name_to_itself() {
+    let refused = |derived: &str, field: &str, history: bool| {
+        let source = format!(
+            "program shared\n\
+             predicate TradeID(id: Subject, amount: Decimal)\n    unique by (id)\n\
+             predicate {derived}(id: Subject, {field}: Decimal)\n\
+             transformation t(id, amount):\n    admit TradeID(id, amount)\n\
+             derived {derived}(id):\n    over TradeID(id, _)\n    \
+             value {field} = value TradeID(id, _) * 2\n"
+        );
+        let program = parse_program(&source).unwrap();
+        render_views(
+            &program.validated().unwrap(),
+            "morpholog_views",
+            "sha256:testhash",
+            &BTreeSet::from([derived.to_string()]),
+            history,
+        )
+        .map(|_| ())
+        .map_err(|found| found.iter().map(ToString::to_string).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        refused("TradeId", "amount", false),
+        Err(vec![
+            "predicates `TradeID` and `TradeId` all generate view `trade_id`; rename one"
+                .to_string()
+        ])
+    );
+    assert_eq!(
+        refused("TradeIdHistory", "amount", true),
+        Err(vec![
+            "predicates `TradeIdHistory` and `TradeID (its history)` all generate view \
+             `trade_id_history`; rename one"
+                .to_string()
+        ])
+    );
+    assert_eq!(refused("TradeIdHistory", "amount", false), Ok(()));
+    assert_eq!(refused("Doubled", "wholeAmount", false), Ok(()));
 }
 
 #[test]
@@ -373,7 +418,7 @@ fn morpholog_prefixed_view_name_is_refused() {
     // `_morpholog_catalog`. Exercised via the sweep, since the grammar may
     // not allow the name.
     let p = decl("_morphologThing", &[("id", PredicateArgKind::Subject)]);
-    let found = sweep("morpholog_views", &[&p], &[], &[]);
+    let found = sweep("morpholog_views", &[&p], &[], &Default::default(), &[]);
     assert!(found.iter().any(|r| matches!(
         r,
         ViewRefusal::ReservedPrefix { name, .. } if name == "_morpholog_thing"

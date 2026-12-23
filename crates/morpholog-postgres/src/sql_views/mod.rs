@@ -464,11 +464,11 @@ pub fn render_views(
     let derived: Vec<&PredicateDecl> = program
         .predicates
         .iter()
-        .filter(|p| derived_heads.contains(p.name.as_str()) && !left_out.contains(p.name.as_str()))
+        .filter(|p| derived_heads.contains(p.name.as_str()))
         .collect();
 
     let with_history: &[&PredicateDecl] = if history { &base } else { &[] };
-    let mut refusals = sweep(schema, &base, &derived, with_history);
+    let mut refusals = sweep(schema, &base, &derived, left_out, with_history);
     for name in left_out {
         if !derived_heads.contains(name.as_str()) {
             refusals.push(ViewRefusal::NotDerived { name: name.clone() });
@@ -520,6 +520,10 @@ pub fn render_views(
         return Err(refusals);
     }
 
+    let derived: Vec<&PredicateDecl> = derived
+        .into_iter()
+        .filter(|p| !left_out.contains(p.name.as_str()))
+        .collect();
     // A derived view's identity is the derived claim's key fields.
     let derived_keys: BTreeMap<&str, Vec<String>> = program
         .derived_claims
@@ -561,11 +565,13 @@ pub fn render_views(
 
 /// Collect every reason the programme cannot be rendered, across base and
 /// derived predicates. They share one schema, so the view-name collision
-/// check spans both.
+/// check spans both, and the derived ones left out as well: a read of a
+/// view that is not there must fail, not reach another predicate's.
 fn sweep(
     schema: &str,
     base: &[&PredicateDecl],
     derived: &[&PredicateDecl],
+    left_out: &BTreeSet<String>,
     history: &[&PredicateDecl],
 ) -> Vec<ViewRefusal> {
     let mut refusals = Vec::new();
@@ -578,7 +584,8 @@ fn sweep(
 
     let all: Vec<&PredicateDecl> = base.iter().chain(derived.iter()).copied().collect();
     for predicate in &all {
-        for arg in &predicate.args {
+        let columns = !left_out.contains(predicate.name.as_str());
+        for arg in predicate.args.iter().filter(|_| columns) {
             check_identifier(
                 format!("predicate `{}` field `{}`", predicate.name, arg.name),
                 &arg.name,
