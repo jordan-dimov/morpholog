@@ -599,8 +599,8 @@ read from, since the snapshot holds neither.
 **Diagnostics keep both levels.** A failing call renders as the named
 condition first and the responsible body conjunct second (`inside
 two_distinct_prior_verifications(...): MatchVerified(...)`), and the
-explanation engine's missing-claims walk descends through the body
-under the call's frame - a gate factored into named conditions reports
+same walk names a missing claim from inside the body, under the call's
+frame - a gate factored into named conditions reports
 the same directly-missing claims its inline form would.
 
 **Audit honesty.** Editing a definition changes the meaning of every

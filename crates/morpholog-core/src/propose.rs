@@ -15,8 +15,8 @@ use crate::admission::{Admission, EffectiveDelta, effective_delta};
 use crate::definitions::DefinitionTable;
 use crate::derive::{eval_invariant_over, sorted_witness};
 use crate::eval::{
-    EvalContext, EvalError, Memo, RenderedClaim, eval_value, find_failure, find_matches,
-    matching_claims, resolve_term, unsatisfied_positive_claims,
+    EvalContext, EvalError, Failure, Memo, RenderedClaim, eval_value, find_failure, find_matches,
+    matching_claims, resolve_term,
 };
 use crate::format;
 use crate::impact::Impact;
@@ -399,33 +399,12 @@ fn holds_row(fields: &[ArgDecl], value: &EvalValue) -> Result<(), String> {
     Ok(())
 }
 
-/// The failing part of a refused gate, rendered, the bindings it failed
-/// under (the context the walk blamed, sorted by variable name) and the
-/// comparison it blames, if one. Nothing more specific than the whole
-/// gate means the bindings the gate started from, and the whole gate's
-/// own comparison when it is one.
-fn gate_failure(
-    expr: &Prop,
-    ctx: &EvalContext<'_>,
-) -> (
-    Option<String>,
-    Vec<WitnessBinding>,
-    Option<Compared>,
-    Vec<Compared>,
-) {
+/// Why a refused gate failed, and its failing part when that is more
+/// specific than the whole gate.
+fn gate_failure(expr: &Prop, ctx: &EvalContext<'_>) -> (Option<String>, Failure) {
     match find_failure(expr, ctx) {
-        Some(failure) => (
-            Some(failure.rendered),
-            sorted_witness(failure.bindings),
-            failure.compared,
-            failure.compared_branches,
-        ),
-        None => (
-            None,
-            sorted_witness(ctx.bindings.clone()),
-            crate::eval::compared_at(expr, ctx),
-            crate::eval::compared_branches_at(expr, ctx),
-        ),
+        Some(failure) => (Some(failure.rendered.clone()), failure),
+        None => (None, Failure::here(expr, ctx)),
     }
 }
 
@@ -1155,25 +1134,25 @@ pub(crate) fn execute_stmt(
             let matches = find_matches(expr, &ctx)?;
             if matches.is_empty() {
                 let rendered = format::format_prop_inline(expr);
-                // One descent names the failing part and the bindings it
-                // failed under, so the trace and the witness agree.
-                let (failing, witness, compared, compared_branches) = gate_failure(expr, &ctx);
+                // One descent names the failing part, the bindings it
+                // failed under and the claim it is missing, so the trace
+                // and the witness agree.
+                let (failing, failure) = gate_failure(expr, &ctx);
                 let reason = RejectionReason::Require {
                     name: name.clone(),
                     rendered: rendered.clone(),
-                    witness,
-                    compared,
-                    compared_branches,
+                    witness: sorted_witness(failure.bindings),
+                    compared: failure.compared,
+                    compared_branches: failure.compared_branches,
                 };
                 if trace.is_on() {
-                    let directly_missing_claims = unsatisfied_positive_claims(expr, &ctx);
                     trace.push(TraceEntry::Require {
                         expression: rendered,
                         name: name.as_ref().map(ToString::to_string),
                         outcome: RequireOutcome::Rejected {
                             reason: reason.to_string(),
                             failing_sub_expression: failing,
-                            directly_missing_claims,
+                            directly_missing_claims: failure.missing.into_iter().collect(),
                         },
                     });
                 }
@@ -1200,24 +1179,23 @@ pub(crate) fn execute_stmt(
             match matches.len() {
                 0 => {
                     let rendered = format::format_prop_inline(expr);
-                    let (failing, witness, compared, compared_branches) = gate_failure(expr, &ctx);
+                    let (failing, failure) = gate_failure(expr, &ctx);
                     if trace.is_on() {
-                        let directly_missing_claims = unsatisfied_positive_claims(expr, &ctx);
                         trace.push(TraceEntry::BindOne {
                             expression: rendered.clone(),
                             name: name.as_ref().map(ToString::to_string),
                             outcome: BindOneOutcome::NoMatch {
                                 failing_sub_expression: failing,
-                                directly_missing_claims,
+                                directly_missing_claims: failure.missing.into_iter().collect(),
                             },
                         });
                     }
                     Ok(StmtOutcome::Rejected(Box::new(RejectionReason::BindNone {
                         name: name.clone(),
                         rendered,
-                        witness,
-                        compared,
-                        compared_branches,
+                        witness: sorted_witness(failure.bindings),
+                        compared: failure.compared,
+                        compared_branches: failure.compared_branches,
                     })))
                 }
                 1 => {

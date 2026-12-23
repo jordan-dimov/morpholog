@@ -2145,6 +2145,9 @@ pub(crate) struct Failure {
     /// branch's figures, in branch order. No single branch is to blame,
     /// so `compared` is then absent.
     pub(crate) compared_branches: Vec<Compared>,
+    /// The claim whose absence is the whole reason: the failing part is a
+    /// claim, reached through `and` and named conditions only.
+    pub(crate) missing: Option<RenderedClaim>,
 }
 
 impl Failure {
@@ -2154,6 +2157,7 @@ impl Failure {
             bindings: ctx.bindings.clone(),
             compared: compared_at(prop, ctx),
             compared_branches: compared_branches_at(prop, ctx),
+            missing: render_claim(prop, ctx),
         }
     }
 }
@@ -2232,6 +2236,9 @@ pub(crate) fn compared_at(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Compared
 /// - `Not`, `Exists`, `Or`, `Xor`, `Pre`: `None`. No single part is to
 ///   blame.
 /// - Leaf expressions: `None`; already as specific as possible.
+///
+/// A failure reached through an implication or a `forall` carries no
+/// missing claim: another case, or a false condition, would do as well.
 pub(crate) fn find_failure(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Failure> {
     match prop {
         Prop::And(conjuncts) => {
@@ -2271,10 +2278,12 @@ pub(crate) fn find_failure(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Failure
                 let ext_ctx = ctx.with_bindings(ext);
                 let right_matches = find_matches(right, &ext_ctx).ok()?;
                 if right_matches.is_empty() {
-                    return Some(
-                        find_failure(right, &ext_ctx)
-                            .unwrap_or_else(|| Failure::here(right, &ext_ctx)),
-                    );
+                    let inner = find_failure(right, &ext_ctx)
+                        .unwrap_or_else(|| Failure::here(right, &ext_ctx));
+                    return Some(Failure {
+                        missing: None,
+                        ..inner
+                    });
                 }
             }
             None
@@ -2291,10 +2300,12 @@ pub(crate) fn find_failure(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Failure
                 let ext_ctx = ctx.with_bindings(ext);
                 let body_matches = find_matches(body, &ext_ctx).ok()?;
                 if body_matches.is_empty() {
-                    return Some(
-                        find_failure(body, &ext_ctx)
-                            .unwrap_or_else(|| Failure::here(body, &ext_ctx)),
-                    );
+                    let inner = find_failure(body, &ext_ctx)
+                        .unwrap_or_else(|| Failure::here(body, &ext_ctx));
+                    return Some(Failure {
+                        missing: None,
+                        ..inner
+                    });
                 }
             }
             None
@@ -2319,9 +2330,7 @@ pub(crate) fn find_failure(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Failure
                     crate::format::format_prop_inline(prop),
                     inner.rendered
                 ),
-                bindings: inner.bindings,
-                compared: inner.compared,
-                compared_branches: inner.compared_branches,
+                ..inner
             })
         }
         // No useful drill-down for these:
@@ -2350,116 +2359,18 @@ pub struct RenderedClaim {
     pub rendered: String,
 }
 
-/// On a failing gate, return the positive claims directly responsible:
-/// the "directly missing claims" the explanation engine reports.
-/// Conjunctions thread bindings as the kernel's `And` does.
-///
-/// Deliberately narrow:
-///
-/// - a top-level [`Prop::Claim`] that did not match -> that claim;
-/// - a top-level [`Prop::Defined`] call -> the same, found in its body
-///   under the call's frame;
-/// - a top-level [`Prop::And`] -> the first conjunct that kills the
-///   chain, if it is a positive `Claim` or a `Defined` call.
-///
-/// Everything else returns empty: `Or`, `Xor`, `Not`, `Exists`,
-/// `Implies`, `Forall`, `Pre`, the comparisons, and an `And` killed by
-/// any other conjunct. Those rejections have no directly missing claim.
-///
-/// Called only on the rejection branch, so the success path pays
-/// nothing.
-pub(crate) fn unsatisfied_positive_claims(
-    prop: &Prop,
-    ctx: &EvalContext<'_>,
-) -> Vec<RenderedClaim> {
-    match prop {
-        Prop::Claim { .. } => match find_matches(prop, ctx) {
-            // Reached only because the gate failed; guard anyway so this
-            // never reports a claim that actually matched.
-            Ok(m) if m.is_empty() => vec![render_claim(prop, ctx)],
-            _ => vec![],
-        },
-        // A gate factored into a named condition reports the same
-        // missing claims its inline form would.
-        Prop::Defined { name, args } => {
-            let Some(def) = ctx.definitions.get(name) else {
-                return vec![];
-            };
-            let Some(body) = def.body.as_prop() else {
-                return vec![];
-            };
-            if crate::recursion::asks_itself(def) {
-                return vec![];
-            }
-            let Ok(frame) = definition_call_frame(def, args, ctx) else {
-                return vec![];
-            };
-            unsatisfied_positive_claims(body, &ctx.enter_definition(&frame))
-        }
-        Prop::And(conjuncts) => {
-            let mut current: Vec<Bindings> = vec![ctx.bindings.clone()];
-            for c in conjuncts {
-                let mut next: Vec<Bindings> = Vec::new();
-                for b in &current {
-                    match find_matches(c, &ctx.with_bindings(b)) {
-                        Ok(ms) => next.extend(ms),
-                        // An evaluator error mid-chain is a kernel error,
-                        // not a missing claim; leave it to the error path.
-                        Err(_) => return vec![],
-                    }
-                }
-                if next.is_empty() {
-                    // `c` killed the chain. Only a positive claim or a
-                    // defined call has a directly missing claim.
-                    let failing_bindings = current.first().unwrap_or(ctx.bindings);
-                    let fctx = ctx.with_bindings(failing_bindings);
-                    return match c {
-                        Prop::Claim { .. } => vec![render_claim(c, &fctx)],
-                        Prop::Defined { .. } => unsatisfied_positive_claims(c, &fctx),
-                        Prop::Implies { .. }
-                        | Prop::Exists { .. }
-                        | Prop::And(_)
-                        | Prop::Or(_)
-                        | Prop::Pre(_)
-                        | Prop::Not(_)
-                        | Prop::Xor(..)
-                        | Prop::Eq(..)
-                        | Prop::Neq(..)
-                        | Prop::Compare { .. }
-                        | Prop::Forall { .. }
-                        | Prop::In(..) => vec![],
-                    };
-                }
-                current = next;
-            }
-            vec![]
-        }
-        Prop::Implies { .. }
-        | Prop::Exists { .. }
-        | Prop::Or(_)
-        | Prop::Pre(_)
-        | Prop::Not(_)
-        | Prop::Xor(..)
-        | Prop::Eq(..)
-        | Prop::Neq(..)
-        | Prop::Compare { .. }
-        | Prop::Forall { .. }
-        | Prop::In(..) => vec![],
-    }
-}
-
 /// Render a `Prop::Claim` with its arguments resolved under `ctx`:
 /// `MayApprove(alice, contract)`, not `MayApprove(actor, doc_type)`. An
-/// unresolvable term keeps its symbolic form. Panics on a non-`Claim`.
-fn render_claim(prop: &Prop, ctx: &EvalContext<'_>) -> RenderedClaim {
+/// unresolvable term keeps its symbolic form. `None` for anything else.
+fn render_claim(prop: &Prop, ctx: &EvalContext<'_>) -> Option<RenderedClaim> {
     let Prop::Claim { predicate, args } = prop else {
-        unreachable!("render_claim is only called on Prop::Claim")
+        return None;
     };
     let rendered_args: Vec<String> = args.iter().map(|t| render_term(t, ctx)).collect();
-    RenderedClaim {
+    Some(RenderedClaim {
         predicate: predicate.to_string(),
         rendered: format!("{}({})", predicate, rendered_args.join(", ")),
-    }
+    })
 }
 
 /// Resolve a term to its value under `ctx` and render it; fall back to

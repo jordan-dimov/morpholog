@@ -17,8 +17,8 @@
 mod common;
 use common::{dec, subj, subjects};
 use morpholog_core::{
-    EvalValue, Outcome, Rejection, RejectionReason, State, TraceEntry, TracedProposal, Transition,
-    Verdict, WitnessBinding,
+    EvalValue, Outcome, Prop, Rejection, RejectionReason, State, Stmt, TraceEntry, TracedProposal,
+    Transition, Verdict, WitnessBinding,
 };
 use morpholog_surface::parse_program;
 use morpholog_test_support::{claim_instance, explain, propose, propose_with_trace};
@@ -240,8 +240,8 @@ fn explain_carries_the_witness_a_refusal_would() {
 }
 
 /// Two mandates survive the first conjunct and a positive claim kills
-/// both: the missing-claim walker, implemented apart from the failure
-/// walk, resolves the claim under the same context the witness names.
+/// both: the missing claim is resolved under the same context the witness
+/// names.
 #[test]
 fn the_missing_claim_is_resolved_under_the_context_the_witness_names() {
     let state = State::from_claims(vec![
@@ -885,4 +885,198 @@ transformation tell_all(docs):
     assert_eq!(gate.gate, "Told(doc)");
     assert_eq!(gate.statement_kind, morpholog_core::GateKind::Emit);
     assert_eq!(gate.witness, reason.witness());
+}
+
+// ============================================================
+// The failing part and the missing claim, from one descent
+// ============================================================
+
+const BOTH: &str = r#"
+program both_products
+predicate A(x: Subject)
+predicate B(x: Subject)
+predicate N(x: Subject, n: Decimal)
+define both(x): A(x) and B(x)
+define nested(x): A(x) and both(x)
+define either(x): A(x) or B(x)
+transformation claim(x):
+    require g: A(x)
+transformation chain(x):
+    require g: A(y) and B(y)
+transformation called(x):
+    require g: both(x)
+transformation called_twice(x):
+    require g: nested(x)
+transformation call_after_a_bind(x):
+    require g: A(y) and both(y)
+transformation call_of_or(x):
+    require g: either(x)
+transformation consequent(x):
+    require g: A(x) implies B(x)
+transformation consequent_in_a_chain(x):
+    require g: A(x) and (A(x) implies B(x))
+transformation every(x):
+    require g: forall a in A(y): B(y)
+transformation every_in_a_chain(x):
+    require g: A(x) and (forall a in A(y): B(y))
+transformation call_in_a_consequent(x):
+    require g: A(x) implies both(x)
+transformation disjunction(x):
+    require g: B(x) or N(x, _)
+transformation negation(x):
+    require g: not A(x)
+transformation existence(x):
+    require g: exists y: B(y)
+transformation comparison(x):
+    require g: N(x, n) and n > 10
+transformation bound(x):
+    bind g: B(x)
+transformation bound_call(x):
+    bind g: both(x)
+transformation raises(x):
+    require g: N(x, n) and round(n, n - 5) > 0 and B(x)
+"#;
+
+/// What a refused gate says about itself: its failing part, and the
+/// claims it is directly missing. A refusal names a missing claim where
+/// one absent claim explains it, reached through `and` and named
+/// conditions only.
+#[test]
+fn a_refused_gate_names_its_failing_part_and_its_missing_claim_together() {
+    let program = parse_program(BOTH).expect("parses");
+    program.validate().expect("validates");
+    // `a1` has no `B`; `b1` has no `A`, so no one subject has both.
+    let state = State::from_claims(vec![
+        claim_instance("A", &[subj("a1")]),
+        claim_instance("B", &[subj("b1")]),
+        claim_instance("N", &[subj("a1"), dec(5)]),
+    ]);
+    let cases: &[(&str, &str, Option<&str>, &[&str])] = &[
+        ("claim", "b1", None, &["A(b1)"]),
+        ("chain", "a1", Some("B(y)"), &["B(a1)"]),
+        ("called", "a1", Some("inside both(x): B(x)"), &["B(a1)"]),
+        ("called", "b1", Some("inside both(x): A(x)"), &["A(b1)"]),
+        (
+            "called_twice",
+            "a1",
+            Some("inside nested(x): inside both(x): B(x)"),
+            &["B(a1)"],
+        ),
+        (
+            "call_after_a_bind",
+            "z",
+            Some("inside both(y): B(x)"),
+            &["B(a1)"],
+        ),
+        (
+            "call_of_or",
+            "z",
+            Some("inside either(x): A(x) or B(x)"),
+            &[],
+        ),
+        ("consequent", "a1", Some("B(x)"), &[]),
+        ("consequent_in_a_chain", "a1", Some("B(x)"), &[]),
+        ("every", "a1", Some("B(y)"), &[]),
+        ("every_in_a_chain", "a1", Some("B(y)"), &[]),
+        (
+            "call_in_a_consequent",
+            "a1",
+            Some("inside both(x): B(x)"),
+            &[],
+        ),
+        ("disjunction", "z", None, &[]),
+        ("negation", "a1", None, &[]),
+        ("comparison", "a1", Some("n > 10"), &[]),
+        ("bound", "a1", None, &["B(a1)"]),
+        ("bound_call", "a1", Some("inside both(x): B(x)"), &["B(a1)"]),
+    ];
+    for (name, x, failing, missing) in cases {
+        let t = transition(name, vec![subj(x)]);
+        let TracedProposal::Completed { trace, .. } =
+            propose_with_trace(&program, &t, &state, &mut subjects([]))
+        else {
+            panic!("{name}: a kernel error");
+        };
+        assert_eq!(
+            products(&trace),
+            Some((
+                failing.map(str::to_string),
+                missing.to_vec().iter().map(ToString::to_string).collect()
+            )),
+            "{name}({x})"
+        );
+    }
+
+    // An `and` directly inside another, which only a programme built by
+    // hand can hold, names what the flat form names.
+    let mut by_hand = program.clone();
+    let chain = by_hand
+        .transformations
+        .iter_mut()
+        .find(|t| t.name.as_str() == "chain")
+        .unwrap();
+    let Stmt::Require { prop, .. } = &mut chain.body[0] else {
+        panic!("a require");
+    };
+    *prop = Prop::And(vec![prop.clone()]);
+    let t = transition("chain", vec![subj("a1")]);
+    let TracedProposal::Completed { trace, .. } =
+        propose_with_trace(&by_hand, &t, &state, &mut subjects([]))
+    else {
+        panic!("a kernel error");
+    };
+    assert_eq!(
+        products(&trace),
+        Some((Some("B(y)".to_string()), vec!["B(a1)".to_string()]))
+    );
+
+    // No `B` at all, so the existential fails; it names no claim.
+    let without_b = State::from_claims(vec![claim_instance("A", &[subj("a1")])]);
+    let t = transition("existence", vec![subj("a1")]);
+    let TracedProposal::Completed { trace, .. } =
+        propose_with_trace(&program, &t, &without_b, &mut subjects([]))
+    else {
+        panic!("a kernel error");
+    };
+    assert_eq!(products(&trace), Some((None, vec![])));
+
+    // A conjunct that raises is an error, never a claim that is missing,
+    // though the claim after it is absent.
+    let t = transition("raises", vec![subj("a1")]);
+    let raised = propose_with_trace(&program, &t, &state, &mut subjects([]));
+    let TracedProposal::Errored { trace, .. } = &raised else {
+        panic!("{raised:?}");
+    };
+    assert_eq!(products(trace), None);
+}
+
+/// The failing part and the rendered missing claims of the refused gate.
+fn products(trace: &[TraceEntry]) -> Option<(Option<String>, Vec<String>)> {
+    use morpholog_core::{BindOneOutcome, RequireOutcome};
+    trace.iter().find_map(|entry| match entry {
+        TraceEntry::Require {
+            outcome:
+                RequireOutcome::Rejected {
+                    failing_sub_expression,
+                    directly_missing_claims,
+                    ..
+                },
+            ..
+        }
+        | TraceEntry::BindOne {
+            outcome:
+                BindOneOutcome::NoMatch {
+                    failing_sub_expression,
+                    directly_missing_claims,
+                },
+            ..
+        } => Some((
+            failing_sub_expression.clone(),
+            directly_missing_claims
+                .iter()
+                .map(|claim| claim.rendered.clone())
+                .collect(),
+        )),
+        _ => None,
+    })
 }
