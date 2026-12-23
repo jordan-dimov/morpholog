@@ -153,11 +153,11 @@ this section explains them.
 
 One migration, the canonical audit order, does most of its work before
 the step that pauses writers: new columns, constraints and indexes are
-added with the database in service, in steps that resume if interrupted,
-and only the last transaction holds a lock, one that waits for writers and
-lets readers carry on. The history's Merkle root is built in that service
-too, in passes over the rows every writer has finished with, so the pause
-covers only the rows written since the last pass and the live claims.
+added in steps that resume if interrupted, and only the last transaction
+holds a lock, one that waits for writers and lets readers carry on. The
+history's Merkle root is built before it too, in passes over the rows every
+writer has finished with, so the pause covers only the rows written since
+the last pass and the live claims.
 `migrate --check` reports it beforehand under `activation_preflight`: where
 the preparation stands, how many rows the root already holds, the
 estimated preparation time and writer pause, and anything that refuses the
@@ -166,12 +166,13 @@ cannot see). The live claims are written as chunk rows of bounded size, so
 no register is too large to activate, and the runner's memory does not
 grow with them. A database activated by a development build from before
 those chunks is not read; recreate it. One `migrate` runs at a time
-on a database; a second is refused while the first holds its lock. To take the long part out of
-the window, run `migrate --prepare` ahead of it; it stops with the
-migration still pending and `--check` saying `ready`, and the plain
-`migrate` in the window does only the cutover.
+on a database; a second is refused while the first holds its lock.
+`migrate --prepare` stops before the pause, with the migration still
+pending and `--check` saying `ready`. It does not shorten the window: it
+applies the migrations before that one, and the release you are leaving
+is refused from then on.
 
-To try the migration first, migrate a copy (`createdb -T live trial`). A copy holds the same grants as its source, so `migrate` on it warns that this deployment's roles also hold privileges in the source database. For a copy that is expected, and no reason to move roles. Drop the copy before you migrate the live database, or that migrate warns about the copy too.
+To try the migration first, migrate a copy, as [the checklist](operating.md#upgrading-to-a-new-release) does. A copy holds the same grants as its source, so `migrate` on it warns that this deployment's roles also hold privileges in the source database. For a copy that is expected, and no reason to move roles. Drop the copy before you migrate the live database, or that migrate warns about the copy too.
 
 When a release moves the semantics version, the release notes say which decisions moved. `morpholog rehearse <programme>` with the programme you serve, after `migrate`, lists every committed proposal this binary would decide differently, so the ones a moved decision touches are found before anyone proposes again.
 
@@ -225,7 +226,8 @@ made by hand is not in that floor: from migration 042, one that proposes needs
 
 ### Running the migration to the canonical order
 
-Migration 027 is the one that pauses writers, so it has a procedure. The
+Migration 027 is the one that pauses writers, so it has a procedure. All
+of it belongs in the window, with every process stopped. The
 numbers are from a laptop with a history of three million audit rows and
 three hundred thousand live claims; a server does better.
 
@@ -233,20 +235,16 @@ three hundred thousand live claims; a server does better.
 2. `morpholog migrate --check`. It reports `activation_preflight`: how
    many legacy rows there are, the estimated preparation time, the
    estimated pause, and anything that refuses the cutover now.
-3. `morpholog migrate --prepare`, ahead of the window, with the database
-   in service. It adds the columns, constraints and indexes in steps and
-   builds the history's Merkle root in passes over the rows every writer
-   has finished with (about 13 microseconds per row: forty seconds for
-   three million). Interrupted, it resumes from its last saved page; run
-   it again. Run it again before the window too, so the cutover has only
-   the rows written since to hash. `--check` then says `ready`.
-4. `morpholog migrate` in the window. It waits for the writers that have
-   already written, then holds every writer for the cutover. Measured:
-   3.6 seconds at three hundred thousand live claims, 11 seconds at a
-   million, 22 seconds at two million, about 0.5 seconds plus 11
-   microseconds per claim. Readers are never held. Its memory stays near
-   60 MB whatever the table holds.
-5. `morpholog audit verify`, then `morpholog audit checkpoint`. Measured
+3. `morpholog migrate`. First it adds the columns, constraints and indexes
+   in steps and builds the history's Merkle root in passes (about 13
+   microseconds per row: forty seconds for three million). Interrupted, it
+   resumes from its last saved page; run it again. Then it waits for the
+   writers that have already written, and holds every writer for the
+   cutover. Measured: 3.6 seconds at three hundred thousand live claims,
+   11 seconds at a million, 22 seconds at two million, about 0.5 seconds
+   plus 11 microseconds per claim. Readers are never held. Its memory
+   stays near 60 MB whatever the table holds.
+4. `morpholog audit verify`, then `morpholog audit checkpoint`. Measured
    at two million live claims: the checkpoint takes 19 seconds and
    116 MB, `audit export` 20 seconds and 49 MB, `audit verify` 46 seconds
    and 2.4 GB, since it holds every live claim twice to compare the
