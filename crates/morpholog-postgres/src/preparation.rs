@@ -339,6 +339,25 @@ async fn upsert_progress(
 /// when that timeout fired (`55P03`), so the transaction is already
 /// rolled back; any other error stops the run.
 async fn with_brief_lock(pool: &PgPool, policy: &LockPolicy, sql: &str) -> Result<u32, PgError> {
+    under_brief_lock(pool, policy, sql, true).await
+}
+
+/// Run `sql` under the same policy and roll it back, to learn whether it
+/// would succeed.
+pub(crate) async fn try_and_roll_back(
+    pool: &PgPool,
+    policy: &LockPolicy,
+    sql: &str,
+) -> Result<(), PgError> {
+    under_brief_lock(pool, policy, sql, false).await.map(|_| ())
+}
+
+async fn under_brief_lock(
+    pool: &PgPool,
+    policy: &LockPolicy,
+    sql: &str,
+    keep: bool,
+) -> Result<u32, PgError> {
     for attempt in 0..policy.attempts {
         let mut tx = pool.begin().await.map_err(classify)?;
         let set = format!(
@@ -354,7 +373,11 @@ async fn with_brief_lock(pool: &PgPool, policy: &LockPolicy, sql: &str) -> Resul
             .await
         {
             Ok(_) => {
-                tx.commit().await.map_err(classify)?;
+                if keep {
+                    tx.commit().await.map_err(classify)?;
+                } else {
+                    tx.rollback().await.map_err(classify)?;
+                }
                 return Ok(attempt + 1);
             }
             Err(err) if lock_timed_out(&err) => {

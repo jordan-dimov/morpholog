@@ -567,6 +567,8 @@ pub(crate) struct MigrateArgs {
     /// Do everything except the one step that pauses writers: apply the
     /// plain migrations and every preparation step of the staged one,
     /// then stop with it pending. A later plain `migrate` completes it.
+    /// With the staged one already applied, from v0.0.17 on, this applies
+    /// every migration, so it belongs in the window.
     #[arg(long)]
     pub(crate) prepare: bool,
 }

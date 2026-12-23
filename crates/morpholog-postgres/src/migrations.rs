@@ -14,7 +14,7 @@ use crate::error::{PgError, classify, classify_checked_query};
 use crate::history::RespeltClaim;
 use crate::preparation::{
     ActivationPreflight, LockPolicy, activation_preflight, clear_progress, prepare_canonical_order,
-    take_migration_lock,
+    take_migration_lock, try_and_roll_back,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Connection as _, PgPool};
@@ -383,7 +383,13 @@ pub async fn migration_status(pool: &PgPool) -> Result<MigrationReport, PgError>
 /// depth: a generated view, the catalogue over it, an application's own.
 /// A view is dropped after every view that reads it, and a materialised
 /// view needs a statement of its own kind.
-pub async fn views_over_the_derived_cache(pool: &PgPool) -> Result<Vec<String>, PgError> {
+///
+/// Only a view's own query is followed. A rule for INSERT, UPDATE or
+/// DELETE says nothing about what its table shows. Views can read each
+/// other in a circle, so the search goes no deeper than there are views.
+pub async fn views_over_the_derived_cache(
+    executor: impl sqlx::PgExecutor<'_>,
+) -> Result<Vec<String>, PgError> {
     let views = sqlx::query!(
         r#"WITH RECURSIVE readers(oid, depth) AS (
                SELECT c.oid, 0 FROM pg_class c
@@ -394,6 +400,8 @@ pub async fn views_over_the_derived_cache(pool: &PgPool) -> Result<Vec<String>, 
                  JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass
                                  AND d.refobjid = x.oid AND d.classid = 'pg_rewrite'::regclass
                  JOIN pg_rewrite r ON r.oid = d.objid AND r.ev_class <> x.oid
+                                  AND r.ev_type = '1'
+                WHERE x.depth < (SELECT count(*) FROM pg_class WHERE relkind IN ('v', 'm'))
            )
            SELECT format('%I.%I', n.nspname, c.relname) AS "name!",
                   c.relkind = 'm' AS "materialised!"
@@ -403,7 +411,7 @@ pub async fn views_over_the_derived_cache(pool: &PgPool) -> Result<Vec<String>, 
             GROUP BY n.nspname, c.relname, c.relkind
             ORDER BY max(x.depth) DESC, c.relkind, n.nspname, c.relname"#
     )
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .map_err(classify_checked_query)?;
     Ok(views
@@ -424,7 +432,7 @@ pub async fn views_over_the_derived_cache(pool: &PgPool) -> Result<Vec<String>, 
 /// views are named with the statements that drop them. For the rest, a
 /// function or a foreign key, the removal is tried and rolled back, so
 /// what would stop it stops the run before anything is applied.
-async fn refuse_if_the_cache_is_read(pool: &PgPool) -> Result<(), PgError> {
+async fn refuse_if_the_cache_is_read(pool: &PgPool, policy: &LockPolicy) -> Result<(), PgError> {
     let statements = views_over_the_derived_cache(pool).await?;
     if !statements.is_empty() {
         return Err(PgError::DerivedCacheRead {
@@ -434,22 +442,48 @@ async fn refuse_if_the_cache_is_read(pool: &PgPool) -> Result<(), PgError> {
             ),
         });
     }
-    let removal = MIGRATIONS
+    match try_and_roll_back(pool, policy, cache_removal()).await {
+        Err(PgError::Database(err)) => Err(match still_depended_on(&err) {
+            Some(detail) => PgError::DerivedCacheRead {
+                detail: format!("remove these first: {detail}"),
+            },
+            None => PgError::Database(err),
+        }),
+        tried => tried,
+    }
+}
+
+/// The migration that drops `morpholog_read`.
+fn cache_removal() -> &'static str {
+    MIGRATIONS
         .iter()
         .find(|m| m.0 == CACHE_REMOVAL_VERSION)
-        .map_or("", |m| m.2);
-    let mut tx = pool.begin().await.map_err(classify)?;
-    let tried = sqlx::raw_sql(removal).execute(&mut *tx).await;
-    tx.rollback().await.map_err(classify)?;
-    match tried {
-        Ok(_) => Ok(()),
-        Err(err) => match still_depended_on(&err) {
-            Some(detail) => Err(PgError::DerivedCacheRead {
-                detail: format!("remove these first: {detail}"),
-            }),
-            None => Err(classify(err)),
-        },
+        .map_or("", |m| m.2)
+}
+
+/// Refuse to drop or make a ledger while `morpholog_read` is there. It is
+/// a schema of its own, so it outlives the ledger its copies came from.
+pub(crate) async fn refuse_beside_the_derived_cache(
+    conn: &mut sqlx::PgConnection,
+) -> Result<(), PgError> {
+    let there =
+        sqlx::query_scalar!(r#"SELECT to_regnamespace('morpholog_read') IS NOT NULL AS "there!""#)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(classify_checked_query)?;
+    if !there {
+        return Ok(());
     }
+    let mut removal = views_over_the_derived_cache(&mut *conn).await?;
+    removal.extend(
+        cache_removal()
+            .lines()
+            .filter(|line| line.starts_with("DROP"))
+            .map(str::to_string),
+    );
+    Err(PgError::DerivedCacheLeft {
+        removal: removal.join(" "),
+    })
 }
 
 /// What PostgreSQL lists when a drop is refused because something depends
@@ -511,7 +545,7 @@ pub async fn apply_migrations_paused(
             .iter()
             .any(|p| p.version == CACHE_REMOVAL_VERSION)
         {
-            refuse_if_the_cache_is_read(pool).await?;
+            refuse_if_the_cache_is_read(pool, policy).await?;
         }
     }
     let mut applied = Vec::new();

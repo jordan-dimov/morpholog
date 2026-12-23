@@ -816,6 +816,8 @@ Exit codes: zero, or one on a conflict with the report already on stdout. Anythi
 
 It is destructive, so the acknowledgement is part of the contract: `--reset` alone refuses (naming the target it would have destroyed, so a mistyped production URL is visible before anything happens), and `--i-know-this-deletes-data` alone refuses too, so a stray acknowledgement left in a script cannot lie in wait for a later `--reset`. The report distinguishes dropping a schema from finding none, rather than implying it removed something that was never there.
 
+Up to v0.0.24 the stored copies of derived claims lived in a schema of their own, `morpholog_read`. While it is there, `init` refuses to drop a ledger or to make one, because a view over the copies would go on showing the old ledger's figures. The refusal prints the statements that remove them.
+
 The test-fixture shape it is for, once per session:
 
 ```python

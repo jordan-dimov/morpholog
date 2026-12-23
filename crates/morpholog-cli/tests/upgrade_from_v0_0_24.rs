@@ -432,11 +432,17 @@ async fn the_derived_cache_goes_only_once_nothing_reads_it() {
              SELECT account, amount FROM morpholog_views.total WHERE amount > 0;
          CREATE MATERIALIZED VIEW \"Reports\".kept AS SELECT * FROM \"Reports\".\"Big Totals\";
          CREATE VIEW \"Reports\".of_kept AS SELECT account FROM \"Reports\".kept;
-         CREATE VIEW \"Reports\".unrelated AS SELECT entry FROM morpholog_views.entry;"
+         CREATE VIEW \"Reports\".unrelated AS SELECT entry FROM morpholog_views.entry;
+         CREATE TABLE \"Reports\".inbox (note text);
+         CREATE RULE keep AS ON INSERT TO \"Reports\".inbox DO ALSO
+             SELECT count(*) FROM morpholog_read.derived_claims;
+         CREATE VIEW \"Reports\".inbox_notes AS SELECT note FROM \"Reports\".inbox;"
         .to_string())
     .await;
 
-    // Asking changes nothing and gives every reader, in an order to drop.
+    // Asking changes nothing and gives every view that reads the tables, in
+    // an order to drop. A table whose rule reads them is no view, and a view
+    // over that table reads the table alone.
     let checked = db.new_run(&["migrate", "--check"]);
     assert!(!checked.status.success());
     let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
@@ -453,11 +459,13 @@ async fn the_derived_cache_goes_only_once_nothing_reads_it() {
     refused_naming(&statements).await;
     release_commits("e2");
 
-    // Run as printed, they clear the views. A function that reads the
-    // tables is no view, and stops the run as early.
+    // Run as printed, they clear the views. A rule or a function that reads
+    // the tables is no view, and stops the run as early.
     for statement in &statements {
         sql(statement.clone()).await;
     }
+    refused_naming(&["rule keep on table \"Reports\".inbox".to_string()]).await;
+    sql("DROP RULE keep ON \"Reports\".inbox".to_string()).await;
     sql(
         "CREATE FUNCTION \"Reports\".copies() RETURNS bigint LANGUAGE sql
          BEGIN ATOMIC SELECT count(*) FROM morpholog_read.derived_claims; END;"
@@ -523,4 +531,180 @@ async fn the_derived_cache_goes_only_once_nothing_reads_it() {
         .await
         .unwrap();
     }
+}
+
+/// The release's database with one entry, its cached view in place and the
+/// cache filled.
+async fn with_a_cached_view(old: &Path, label: &str, file: &Path) -> (Upgrade, PgPool) {
+    let path = file.to_str().unwrap();
+    let db = Upgrade::new(old, label).await;
+    let posted = act(old, &db.url, file, "post", &entry("e1", "5"));
+    assert_eq!(posted["status"], "committed", "{posted}");
+    let views = run(old, &db.url, &["generate", "views", path]);
+    let pool = PgPool::connect(&db.url).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(
+        String::from_utf8(views.stdout).unwrap(),
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let refreshed = run(old, &db.url, &["refresh", "derived", path]);
+    assert!(refreshed.status.success(), "{}", stderr(&refreshed));
+    (db, pool)
+}
+
+/// The stored copies are in a schema of their own, so dropping the ledger
+/// leaves them, and a view over them goes on showing the ledger that was.
+/// So a reset refuses while they are there and drops nothing, and a fresh
+/// `init` refuses beside copies whose ledger is already gone. What the
+/// refusal prints clears the way.
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_ledger_is_never_made_beside_the_old_ones_figures() {
+    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+        return;
+    };
+    let file = common::write_fixture("reset", TOTALS);
+    let (db, pool) = with_a_cached_view(&old, "reset", &file).await;
+    let total = async || {
+        sqlx::query_scalar::<_, String>("SELECT amount::text FROM morpholog_views.total")
+            .fetch_optional(&pool)
+            .await
+    };
+    let reset = &["init", "--reset", "--i-know-this-deletes-data"][..];
+    let removal = "DROP TABLE IF EXISTS morpholog_read.derived_active; \
+                   DROP TABLE IF EXISTS morpholog_read.derived_claims; \
+                   DROP TABLE IF EXISTS morpholog_read.derived_refreshes; \
+                   DROP SCHEMA IF EXISTS morpholog_read;";
+    let refused = |args: &[&str], views: &str| {
+        let printed = format!("DROP VIEW {views}; {removal}");
+        let out = db.new_run(args);
+        let said = stderr(&out);
+        assert!(!out.status.success(), "{args:?}: {said}");
+        assert!(said.contains(&printed), "{args:?}: {said}");
+        printed
+    };
+
+    refused(
+        reset,
+        "morpholog_views._morpholog_catalog, morpholog_views.total",
+    );
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM morpholog.claims")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1, "a refused reset drops nothing");
+
+    // Someone drops the ledger alone. The catalogue goes with it, and its
+    // figure is still being shown.
+    sqlx::raw_sql("DROP SCHEMA morpholog CASCADE")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(total().await.unwrap().as_deref(), Some("5"));
+    refused(&["init"], "morpholog_views.total");
+    let printed = refused(reset, "morpholog_views.total");
+    let made: bool = sqlx::query_scalar("SELECT to_regnamespace('morpholog') IS NOT NULL")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!made, "a refused `init` makes nothing");
+
+    sqlx::raw_sql(sqlx::AssertSqlSafe(printed))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(total().await.is_err(), "the old figure is gone");
+    let made = db.new_run(&["init"]);
+    assert!(made.status.success(), "{}", stderr(&made));
+    let again = db.new_run(reset);
+    assert!(again.status.success(), "{}", stderr(&again));
+    pool.close().await;
+    db.drop_it().await;
+}
+
+/// Two views can read each other, though neither can then be read. The
+/// search for what reads the stored copies still ends.
+#[tokio::test(flavor = "current_thread")]
+async fn views_that_read_each_other_are_listed_once() {
+    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+        return;
+    };
+    let file = common::write_fixture("cycle", TOTALS);
+    let (db, pool) = with_a_cached_view(&old, "cycle", &file).await;
+    sqlx::raw_sql(
+        "CREATE VIEW public.a AS SELECT account FROM morpholog_views.total;
+         CREATE VIEW public.b AS SELECT account FROM public.a;
+         CREATE OR REPLACE VIEW public.a AS
+             SELECT t.account FROM morpholog_views.total t JOIN public.b ON b.account = t.account;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let statements = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        morpholog_postgres::views_over_the_derived_cache(&pool),
+    )
+    .await
+    .expect("the search ends")
+    .unwrap();
+    let [statement] = &statements[..] else {
+        panic!("one statement: {statements:?}");
+    };
+    for view in ["public.a", "public.b", "morpholog_views.total"] {
+        assert_eq!(statement.matches(view).count(), 1, "{statement}");
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(statement.clone()))
+        .execute(&pool)
+        .await
+        .expect("it drops them together");
+    pool.close().await;
+    db.drop_it().await;
+}
+
+/// Trying the removal takes an exclusive lock, and while it waits for one
+/// every later reader waits behind it. So it waits briefly, and gives up
+/// with nothing applied.
+#[tokio::test(flavor = "current_thread")]
+async fn trying_the_removal_does_not_wait_behind_a_long_read() {
+    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+        return;
+    };
+    let db = Upgrade::new(&old, "lock").await;
+    let pool = PgPool::connect(&db.url).await.unwrap();
+    let mut reader = pool.begin().await.unwrap();
+    sqlx::raw_sql("SELECT count(*) FROM morpholog_read.derived_claims")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let policy = morpholog_postgres::LockPolicy {
+        timeout: std::time::Duration::from_millis(50),
+        attempts: 2,
+        ..Default::default()
+    };
+    let migrate = || {
+        morpholog_postgres::apply_migrations_with(
+            &pool,
+            morpholog_postgres::MigrateMode::Complete,
+            &policy,
+        )
+    };
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(20), migrate())
+        .await
+        .expect("it gives up");
+    assert!(
+        matches!(
+            waited,
+            Err(morpholog_postgres::PgError::LockNotAcquired { attempts: 2, .. })
+        ),
+        "{waited:?}"
+    );
+    let recorded: i32 = sqlx::query_scalar("SELECT max(version) FROM morpholog.schema_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(recorded, 41, "nothing was applied");
+    reader.rollback().await.unwrap();
+    assert!(migrate().await.unwrap().is_current());
+    pool.close().await;
+    db.drop_it().await;
 }

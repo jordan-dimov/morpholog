@@ -27,6 +27,7 @@ const RETIRED_PATHS: &[&[&str]] = &[
     &["checkpoint"],
     &["keygen"],
     &["verify"],
+    &["refresh", "derived"],
 ];
 
 #[test]

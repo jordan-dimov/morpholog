@@ -123,6 +123,15 @@ pub enum PgError {
          here still reads them; {detail}"
     )]
     DerivedCacheRead { detail: String },
+    /// A ledger would be dropped or made beside the stored copies of
+    /// derived claims an older release left, and a view over them would go
+    /// on showing the old ledger's figures.
+    #[error(
+        "nothing was dropped or made: this database still holds the `morpholog_read` tables of \
+         an older release, and a view over them would go on showing the old ledger's figures. \
+         Save the definition and the grants of each view that is your own, then run: {removal}"
+    )]
+    DerivedCacheLeft { removal: String },
     /// The database does not record the baseline migration, v0.0.14's
     /// head: an older release made it, and this binary carries nothing
     /// that brings it forward.
