@@ -28,7 +28,7 @@ A scenario earns its place the way a worked example does: a real workload forced
 - `import/core` - the in-process core of the embedder import/replay path (the workload that forced `propose --batch`; Redline's 130-act WAN seed; grid-mysteries' CI replay). Its ladder is deliberately small: per-commit cost grows with the book on the interpreted runtime, so the 0->N journey is roughly quadratic - the finding, not a reason to make the suite take days.
 - `wide/size`, `wide/arity` - the argument-count axis (the billing embedder's 13-ary `InvoiceLine`; the gallery tops out at 7-ary).
 
-Deferred cases, provenance recorded so they arrive bench-first when wanted: the O(audit-length) governance folds (`audit verify` replay, checkpoint creation, coverage - grid-mysteries runs pack verification in CI); `refresh_derived` (note: the bench's `RESET_SQL` does not truncate `morpholog_read.*`, so that scenario must extend the reset); session steady-state (owned today by `scripts/embedder_latency.sh`, which also holds the house percentile style).
+Deferred cases, provenance recorded so they arrive bench-first when wanted: the O(audit-length) governance folds (`audit verify` replay, checkpoint creation, coverage - grid-mysteries runs pack verification in CI); session steady-state (owned today by `scripts/embedder_latency.sh`, which also holds the house percentile style).
 
 ## Curves, not points
 

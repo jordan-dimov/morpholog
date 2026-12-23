@@ -1,0 +1,20 @@
+{
+  "applied": [],
+  "binary_version": 25,
+  "drop_first": [
+    "DROP MATERIALIZED VIEW analytics.daily;",
+    "DROP VIEW morpholog_views._morpholog_catalog, morpholog_views.total;"
+  ],
+  "pending": [
+    {
+      "name": "a_migration_after_the_baseline",
+      "version": 24
+    },
+    {
+      "name": "another_after_it",
+      "version": 25
+    }
+  ],
+  "recorded_version_after": 23,
+  "recorded_version_before": 23
+}

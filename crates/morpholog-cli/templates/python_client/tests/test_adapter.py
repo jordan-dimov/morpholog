@@ -842,27 +842,6 @@ class AdapterDiscrimination(unittest.TestCase):
             self.assertNotIn("--named", argv)
             self.assertNotIn("--as-of", argv)
 
-    def test_refresh_derived_parses_the_typed_report(self):
-        self._mode("record_argv_stdout")
-        os.environ["STUB_STDOUT"] = (GOLDEN_DIR / "refresh_derived_report.json").read_text()
-        self.addCleanup(os.environ.pop, "STUB_STDOUT", None)
-        with recording_argv() as argv_after:
-            report = None
-
-            def call():
-                nonlocal report
-                report = self.client.refresh_derived()
-
-            argv = argv_after(call)
-
-        self.assertEqual(argv[:3], ["refresh", "derived", "model.morph"])
-        self.assertEqual(report.derived_claim_count, 4)
-        self.assertEqual(
-            report.source_snapshot_transition_id,
-            "01900000-0000-7000-8000-000000000001",
-        )
-        self.assertIsNotNone(report.source_snapshot_committed_at)
-
     def test_refresh_snapshots_passes_the_interval_only_when_given(self):
         self._mode("record_argv_stdout")
         os.environ["STUB_STDOUT"] = (GOLDEN_DIR / "refresh_snapshots_report.json").read_text()

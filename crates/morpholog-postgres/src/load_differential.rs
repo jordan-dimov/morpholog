@@ -866,7 +866,7 @@ async fn a_load_of_many_statements_is_the_load_of_one() {
             .insert(predicate.into(), LoadFilter::Whole);
     }
     let whole = morpholog_core::State::from_claims(full.clone());
-    let mut tx = begin_isolated_tx(&pool, TxIsolation::RepeatableRead)
+    let mut tx = begin_isolated_tx(&pool, TxIsolation::RepeatableReadReadOnly)
         .await
         .unwrap();
     let split = load_state(&mut tx, &scope).await.unwrap();

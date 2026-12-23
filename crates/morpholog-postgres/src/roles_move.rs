@@ -285,9 +285,9 @@ pub async fn move_deployment_roles(
         .collect::<Vec<_>>()
         .join(", ");
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "REVOKE ALL ON ALL TABLES IN SCHEMA morpholog, morpholog_read FROM {old_roles}; \
+        "REVOKE ALL ON ALL TABLES IN SCHEMA morpholog FROM {old_roles}; \
          REVOKE ALL ON ALL FUNCTIONS IN SCHEMA morpholog FROM {old_roles}; \
-         REVOKE ALL ON SCHEMA morpholog, morpholog_read FROM {old_roles};"
+         REVOKE ALL ON SCHEMA morpholog FROM {old_roles};"
     )))
     .execute(&mut *tx)
     .await
@@ -430,7 +430,7 @@ async fn beyond_the_floor(
 async fn granted_to_public(conn: &mut sqlx::PgConnection) -> Result<Vec<String>, PgError> {
     sqlx::query_scalar!(
         r#"WITH governed AS (
-               SELECT oid FROM pg_namespace WHERE nspname IN ('morpholog', 'morpholog_read')
+               SELECT oid FROM pg_namespace WHERE nspname = 'morpholog'
            )
            SELECT format('PUBLIC holds %s on %s', a.privilege_type,
                          pg_describe_object('pg_namespace'::regclass, n.oid, 0)) AS "finding!"

@@ -55,22 +55,14 @@ const WRITES: &[(&str, &str)] = &[
         "INSERT INTO morpholog.audit_checkpoints (checkpoint_id) \
          SELECT checkpoint_id FROM morpholog.audit_checkpoints WHERE false",
     ),
-    (
-        "read cache delete",
-        "DELETE FROM morpholog_read.derived_claims WHERE false",
-    ),
 ];
 
-/// What a reader does: read the claims, the audit log and the read cache.
+/// What a reader does: read the claims and the audit log.
 const READS: &[(&str, &str)] = &[
     ("claims read", "SELECT 1 FROM morpholog.claims LIMIT 0"),
     ("audit read", "SELECT 1 FROM morpholog.audit LIMIT 0"),
     ("reader watermark", "SELECT morpholog.audit_watermark()"),
     ("reader horizon", "SELECT * FROM morpholog.audit_horizon()"),
-    (
-        "read cache read",
-        "SELECT 1 FROM morpholog_read.derived_claims LIMIT 0",
-    ),
 ];
 
 /// The default names are cluster-global and fixed, so the tests that need
@@ -498,7 +490,7 @@ async fn foreign_grants(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar::<_, String>(
         "SELECT c.relname || ' to ' || a.grantee::regrole::text
          FROM pg_class c, aclexplode(c.relacl) a
-         WHERE c.relnamespace IN ('morpholog'::regnamespace, 'morpholog_read'::regnamespace)
+         WHERE c.relnamespace = 'morpholog'::regnamespace
            AND a.grantee <> c.relowner
          ORDER BY 1",
     )
@@ -591,7 +583,7 @@ async fn moving_roles_ends_a_shared_floor() {
         &pool_b,
         "INSERT INTO morpholog.deployment_roles (writer_role, reader_role)
              VALUES ('morpholog_ci_lp_move_writer', 'morpholog_ci_lp_move_reader');
-         GRANT USAGE ON SCHEMA morpholog, morpholog_read
+         GRANT USAGE ON SCHEMA morpholog
              TO morpholog_ci_lp_move_writer, morpholog_ci_lp_move_reader;
          GRANT SELECT, INSERT, DELETE ON morpholog.claims TO morpholog_ci_lp_move_writer;
          GRANT SELECT, INSERT ON morpholog.audit TO morpholog_ci_lp_move_writer;

@@ -489,43 +489,6 @@ async fn derived_view_is_not_updatable() {
     );
 }
 
-/// A deployment whose views the released v0.0.24 wrote, its derived view
-/// over the cache. That view's columns differ, so the script cannot
-/// replace it, and changes nothing. Once it is dropped the script applies,
-/// and the view answers from the claims.
-#[tokio::test]
-async fn a_cached_view_v0_0_24_wrote_is_dropped_before_the_script_applies() {
-    let pool = test_pool().await;
-    reset(&pool).await;
-    let p = derived_fixture();
-    seed_entry(&pool, &p, "a1", 10).await;
-    apply(&pool, include_str!("fixtures/views_v0.0.24_cached.sql"))
-        .await
-        .expect("v0.0.24's script applies");
-    let before = columns_of(&pool, "account_total").await;
-    assert!(before.contains(&"_morpholog_refreshed_at".to_string()));
-    let new = render(&p, "morpholog_views");
-    let refused = apply(&pool, &new)
-        .await
-        .expect_err("the columns differ")
-        .to_string();
-    assert!(
-        refused.contains("cannot drop columns from view")
-            || refused.contains("cannot change name of view column"),
-        "{refused}"
-    );
-    assert_eq!(columns_of(&pool, "account_total").await, before);
-
-    apply(
-        &pool,
-        "DROP VIEW morpholog_views._morpholog_catalog, morpholog_views.account_total",
-    )
-    .await
-    .unwrap();
-    apply(&pool, &new).await.expect("applies after the drop");
-    assert_eq!(account_total(&pool, "a1").await, Some(Decimal::from(10)));
-}
-
 /// Apply a script on one connection, rolling back what a failure left
 /// open, as `psql -v ON_ERROR_STOP=1` does by ending its session.
 async fn apply(pool: &PgPool, sql: &str) -> Result<(), sqlx::Error> {

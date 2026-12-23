@@ -328,14 +328,9 @@ enum Command {
     },
 }
 
-/// Read-model refresh targets. `derived` recomputes every derived claim
-/// with the kernel and publishes it to the `morpholog_read` projection.
+/// What `refresh` rebuilds.
 #[derive(Subcommand, Debug)]
 pub(crate) enum RefreshCmd {
-    /// Recompute all derived claims and publish a new generation of the
-    /// `morpholog_read` read model (exact kernel output, never governed
-    /// state), as fresh as the last refresh. No generated view reads it.
-    Derived(RefreshDerivedArgs),
     /// Keep the admitted state after every `--every` rows of the audit
     /// log, so an as-of read replays only the rows after the nearest one.
     /// A disposable cache: builds what is missing, deletes what is off
@@ -349,16 +344,6 @@ pub(crate) struct RefreshSnapshotsArgs {
     /// Rows of the audit log between snapshots.
     #[arg(long, default_value = "10000")]
     pub(crate) every: std::num::NonZeroU64,
-
-    #[command(flatten)]
-    pub(crate) db: DatabaseArgs,
-}
-
-/// Arguments for `refresh derived`.
-#[derive(clap::Args, Debug)]
-pub(crate) struct RefreshDerivedArgs {
-    /// Path to a `.morph` file or `.parts` manifest.
-    pub(crate) file: PathBuf,
 
     #[command(flatten)]
     pub(crate) db: DatabaseArgs,
@@ -582,6 +567,8 @@ pub(crate) struct MigrateArgs {
     /// Do everything except the one step that pauses writers: apply the
     /// plain migrations and every preparation step of the staged one,
     /// then stop with it pending. A later plain `migrate` completes it.
+    /// It does not shorten an upgrade's window: it applies migrations, so
+    /// the release the database came from is refused from then on.
     #[arg(long)]
     pub(crate) prepare: bool,
 }
@@ -2081,9 +2068,6 @@ async fn run() -> anyhow::Result<()> {
         Command::Generate {
             what: GenerateCmd::BusinessDays(args),
         } => commands::generate_days::business_days(&args),
-        Command::Refresh {
-            what: RefreshCmd::Derived(args),
-        } => commands::refresh::run(&args).await,
         Command::Refresh {
             what: RefreshCmd::Snapshots(args),
         } => commands::refresh::snapshots(&args).await,

@@ -114,6 +114,7 @@ CASES = {
     "migration_report_behind.json": ("migration_report", E.MigrationReport.from_json),
     "migration_report_applied.json": ("migration_report", E.MigrationReport.from_json),
     "migration_report_respelt.json": ("migration_report", E.MigrationReport.from_json),
+    "migration_report_drop_first.json": ("migration_report", E.MigrationReport.from_json),
     "migration_report_prepared.json": ("migration_report", E.MigrationReport.from_json),
     "migration_report_ahead.json": ("migration_report", E.MigrationReport.from_json),
     "migration_report_below_baseline.json": ("migration_report", E.MigrationReport.from_json),
@@ -165,11 +166,6 @@ CASES = {
     "named_claims.json": ("named_claim_array", _list_of(E.NamedClaim.from_json)),
     "claim_reads.json": ("claim_read_array", _list_of(E.ClaimRead.from_json)),
     "named_claim_reads.json": ("named_claim_read_array", _list_of(E.NamedClaimRead.from_json)),
-    "refresh_derived_report.json": ("refresh_derived_report", E.RefreshDerivedReport.from_json),
-    "refresh_derived_report_no_transitions.json": (
-        "refresh_derived_report",
-        E.RefreshDerivedReport.from_json,
-    ),
     "refresh_snapshots_report.json": ("refresh_snapshots_report", E.RefreshSnapshotsReport.from_json),
     "refresh_snapshots_report_none_kept.json": (
         "refresh_snapshots_report",

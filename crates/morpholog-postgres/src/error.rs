@@ -116,6 +116,31 @@ pub enum PgError {
     /// reason names its remedy.
     #[error("the migration cannot activate the canonical order yet: {}", reasons.join("; "))]
     CutoverRefused { reasons: Vec<String> },
+    /// This release removes the stored copies of derived claims, and
+    /// something in the database still reads them.
+    #[error(
+        "nothing was migrated: this release removes the `morpholog_read` tables, and something \
+         here still reads them; {detail}"
+    )]
+    DerivedCacheRead { detail: String },
+    /// A ledger would be dropped or made beside the stored copies of
+    /// derived claims an older release left, and a view over them would go
+    /// on showing the old ledger's figures.
+    #[error(
+        "nothing was dropped or made: this database still holds the `morpholog_read` tables of \
+         an older release, and a view over them would go on showing the old ledger's figures. \
+         Save the definition and the grants of each view that is your own, then run: {removal}"
+    )]
+    DerivedCacheLeft { removal: String },
+    /// Views over the stored copies read each other in a circle, and one of
+    /// the views is materialised, so no order of statements surely drops
+    /// them all.
+    #[error(
+        "nothing was changed: some of the views that read the `morpholog_read` tables read each \
+         other in a circle, so there is no sure order to drop them in. Save the definition and \
+         the grants of each view that is your own, drop them by hand, then run this again: {views}"
+    )]
+    DerivedCacheCircle { views: String },
     /// The database does not record the baseline migration, v0.0.14's
     /// head: an older release made it, and this binary carries nothing
     /// that brings it forward.

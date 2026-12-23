@@ -22,6 +22,20 @@
 -- The file records at its end that the database is at the migration head,
 -- and a half-applied schema must not say so. `morpholog init` applies it
 -- that way from the binary.
+
+-- Up to v0.0.24 the copies of derived claims were in a schema of their
+-- own, so they outlive a dropped ledger. A view over them would show the
+-- old ledger's figures beside the new one's records.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c
+                WHERE c.relnamespace = to_regnamespace('morpholog_read')
+                  AND c.relname IN ('derived_active', 'derived_claims', 'derived_refreshes'))
+    THEN
+        RAISE EXCEPTION 'this database still holds the `morpholog_read` tables of an older release, and a view over them would go on showing the old ledger''s figures; `morpholog init` prints the statements that remove them';
+    END IF;
+END $$;
+
 CREATE SCHEMA IF NOT EXISTS morpholog;
 
 SET search_path TO morpholog, public;
@@ -1139,83 +1153,6 @@ CREATE TABLE index_requirement (
     PRIMARY KEY (program_identity, spec_digest)
 );
 
--- Kernel-computed read model (NOT governed state).
---
--- `morpholog_read` holds derived claims materialised by
--- `morpholog refresh derived`: the exact output of the kernel's
--- `enumerate_derived`, written so BI tools can read computed state in
--- plain SQL. These
--- rows are a discardable, refreshable PROJECTION, never evidence: the
--- proposal kernel, invariant evaluation, and value lookups never read
--- this schema. SQL is a projection of kernel-produced values, not a
--- second evaluator - the same principle as the base-predicate views,
--- whose interpreter-produced source is `morpholog.claims`.
---
--- The projection is GENERATION-based: a refresh builds a new generation
--- (its own `refresh_id`) without touching the live one, then flips a
--- single-row active pointer. Readers stay on the prior generation until
--- the flip commits, so a refresh never blocks or half-updates the read
--- surface, and the heavy bulk insert is decoupled from the instant
--- pointer swap.
-CREATE SCHEMA IF NOT EXISTS morpholog_read;
-
--- `morpholog_read` is a discardable, separately-droppable cache, not
--- covered by `init`'s day-zero guard (which only checks `morpholog`), so
--- a lingering cache (e.g. after dropping only `morpholog`) is rebuilt
--- here rather than kept: kept, it would carry whatever shape it was
--- created with while the fresh record says every migration is applied.
---
--- One row per refresh generation (steady state: one, the active one).
--- Freshness is OPERATIONAL metadata: which model produced it, when, and
--- the latest audit transition VISIBLE in the refresh's read snapshot.
--- (Deliberately not modelled as governed claims - this is a read cache.)
---
--- `source_snapshot_*` is a coarse freshness marker, NOT a lossless
--- audit-resume high-water: `audit.committed_at` is the writer's
--- transaction-start time while row visibility follows commit order, so a
--- transaction still in flight when the snapshot is taken - whose
--- committed_at may sort EARLIER than this marker - is simply excluded and
--- picked up by the next refresh. A consumer wanting lossless resume reads
--- the audit log via `inspect audit`, not this column.
-DROP TABLE IF EXISTS morpholog_read.derived_refreshes CASCADE;
-CREATE TABLE morpholog_read.derived_refreshes (
-    refresh_id      uuid        PRIMARY KEY,
-    model_hash      text        NOT NULL,
-    refreshed_at    timestamptz NOT NULL,
-    source_snapshot_transition_id uuid,
-    source_snapshot_committed_at  timestamptz,
-    derived_claim_count bigint   NOT NULL
-);
-
--- The single active generation. A refresh upserts this one row to flip
--- which generation readers and derived views see.
-DROP TABLE IF EXISTS morpholog_read.derived_active CASCADE;
-CREATE TABLE morpholog_read.derived_active (
-    singleton  boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-    refresh_id uuid    NOT NULL REFERENCES morpholog_read.derived_refreshes (refresh_id)
-);
-
--- The materialised rows, partitioned by generation. `arguments` is the
--- kernel's positional value array, tagged-JSONB exactly as
--- `morpholog.claims.arguments` - so the exact computed value is preserved
--- and the (future) derived-view layer reuses the base-predicate
--- extractors unchanged. No key: the rows are the kernel's set-valued
--- output, already distinct, and keying on the whole argument array would
--- put the index row-size ceiling on a derived figure just as it once
--- did on a claim. The index leads with `refresh_id` so a derived view
--- filters by the active generation then predicate.
-DROP TABLE IF EXISTS morpholog_read.derived_claims CASCADE;
-CREATE TABLE morpholog_read.derived_claims (
-    refresh_id     uuid  NOT NULL
-                         REFERENCES morpholog_read.derived_refreshes (refresh_id)
-                         ON DELETE CASCADE,
-    predicate_name text  NOT NULL,
-    arguments      jsonb NOT NULL CHECK (jsonb_typeof(arguments) = 'array')
-);
-
-CREATE INDEX derived_claims_generation_predicate
-    ON morpholog_read.derived_claims (refresh_id, predicate_name);
-
 -- Progress of a migration that prepares in steps before its own
 -- transaction: one row per completed step. The runner reads it to resume
 -- and deletes a migration's rows when it records the migration.
@@ -1672,4 +1609,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (39, 'date_ordinal_quick_path'),
     (40, 'outbox_lease_count'),
     (41, 'audit_order_plan'),
-    (42, 'program_fit');
+    (42, 'program_fit'),
+    (43, 'no_derived_cache');

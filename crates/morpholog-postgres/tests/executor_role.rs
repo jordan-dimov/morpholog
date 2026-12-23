@@ -105,10 +105,6 @@ const REFUSED: &[(&str, &str)] = &[
         "INSERT INTO morpholog.audit (transition_id) \
          SELECT transition_id FROM morpholog.audit WHERE false",
     ),
-    (
-        "read the derived cache",
-        "SELECT 1 FROM morpholog_read.derived_claims LIMIT 0",
-    ),
 ];
 
 /// What delivery itself does to a row, which the role must be allowed.

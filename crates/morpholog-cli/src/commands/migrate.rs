@@ -9,7 +9,7 @@ use anyhow::Context;
 use morpholog_postgres::{
     LockPolicy, MigrateMode, MigrationReport, PgError, PgPool, activation_preflight,
     apply_migrations_with, claims_held_twice, deployment_roles, migration_status, other_sessions,
-    single_connection_pool,
+    single_connection_pool, views_over_the_derived_cache,
 };
 
 use crate::MigrateArgs;
@@ -24,6 +24,9 @@ const STAGED_VERSION: i32 = 27;
 
 /// The migration that merges claims held in two spellings.
 const CLAIM_KEY_VERSION: i32 = 38;
+
+/// The migration that drops the copies of derived claims.
+const CACHE_REMOVAL_VERSION: i32 = 43;
 
 pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
     // One connection, so the sessions census never counts this command's
@@ -51,6 +54,18 @@ pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
     let pending = |version| before.pending.iter().any(|p| p.version == version);
     if args.check && pending(CLAIM_KEY_VERSION) && !pending(STAGED_VERSION) {
         before.respelt = claims_held_twice(&pool).await?;
+    }
+    if args.check && pending(CACHE_REMOVAL_VERSION) {
+        let statements = views_over_the_derived_cache(&pool).await?;
+        if !statements.is_empty() {
+            eprintln!(
+                "warning: these views read tables this release removes, and `migrate` applies \
+                 nothing until they are dropped. Save the definition and the grants of each view \
+                 that is your own, then run: {}",
+                statements.join(" ")
+            );
+        }
+        before.drop_first = statements;
     }
     if !before.pending.is_empty() {
         warn_about_other_sessions(&pool).await?;
