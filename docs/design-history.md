@@ -1975,3 +1975,5 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** `explain` of one act had its own loader (#1055). It read whole what a commit reads by key, and in admission order where a commit reads by digest. So with two cases failing one rule, a dry run could name one and the refusal the other, against what the embedder guide says.
 
 **Landed:** one path for one act and for several, the one a refusal's own explanation already used. What the invariants name is still read whole, since the kernel judges every invariant; only what the act's body reads is keyed.
+
+A review then found that sharing the loader had shared a defect. A rule's later pattern can key an earlier one, so with no sponsor on record the members were never loaded, and the refusal said a member was missing when a sponsor was. Commits had done this since those keys were added. An act is still decided on the narrow load. When its body refuses, the same transaction reads again with each pattern keyed only by what comes before it, and the reason comes from that. A commit reads nothing more.

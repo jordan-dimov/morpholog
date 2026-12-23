@@ -9,8 +9,8 @@
 //! generated states and arguments. It proves nothing was dropped, not that
 //! the scope is tight.
 //!
-//! Two checks. An explanation's scope (body and invariant reads) must
-//! leave the kernel's whole outcome unchanged. A proposal may load only
+//! Two checks. A scope of body and invariant reads must leave the
+//! kernel's decision unchanged. A proposal may load only
 //! the body's reads, so staging over that projection must match
 //! staging over full state. The first check cannot replace the second: a
 //! dropped body read is hidden whenever an invariant reads the same
@@ -31,6 +31,11 @@
 //! `let` replaces, a call whose body is an `or`, calls nesting a key
 //! deeper than the loader may send).
 //!
+//! A third check is of what a refusal says. The load an act is decided on
+//! may leave out rows the reason names, so a refusal is described over
+//! the wider `describing_scope`, which must give the whole reason and
+//! explanation full state gives.
+//!
 //! Generated states seldom let a `bind` match, so the dependent reads
 //! are also exercised over built states where every link of a chain
 //! matches, and the projection is held to be strictly smaller than the
@@ -43,7 +48,7 @@
 use morpholog_core::{Program, StagedDelta, State};
 use morpholog_test_support::differential::{observable, same_subjects, sample_args, sample_state};
 
-use crate::propose::{LoadScope, Reads, compute_load_scope};
+use crate::propose::{LoadScope, Reads, compute_load_scope, describing_scope};
 
 /// Hostile fragments: each hides a predicate where a careless walker
 /// would lose it.
@@ -669,6 +674,30 @@ transformation t(out, order):
     admit Out(out)
 ",
     ),
+    // The member matches and no sponsor does: the refusal names the
+    // member, which a load keyed by the sponsors' rows leaves out.
+    (
+        "key_after_its_pattern",
+        "program key_after_its_pattern
+predicate Member(m: Subject)
+predicate Sponsor(day: Subject, m: Subject)
+predicate Out(day: Subject)
+transformation t(day):
+    require Member(m) and Sponsor(day, m)
+    admit Out(day)
+",
+    ),
+    (
+        "member_after_its_pattern",
+        "program member_after_its_pattern
+predicate Tagged(x: Subject, tag: Subject)
+predicate Live(x: Subject)
+predicate Out(x: Subject)
+transformation t(out, xs):
+    require Tagged(y, other) and y in xs and Live(other)
+    admit Out(out)
+",
+    ),
     (
         "member_between_patterns",
         "program member_between_patterns
@@ -918,6 +947,21 @@ fn staged_observable(staged: &Result<StagedDelta, morpholog_core::EvalError>) ->
     }
 }
 
+/// What an outcome over the scope an act is decided on must share with
+/// full state: everything but a body refusal's bindings and compared
+/// values, which are read again over `describing_scope`.
+fn decided_observable(
+    outcome: &Result<morpholog_core::Outcome, morpholog_core::EvalError>,
+) -> String {
+    use morpholog_core::{Outcome, RejectionReason};
+    if let Ok(Outcome::Rejected { reason }) = outcome
+        && !matches!(reason, RejectionReason::Invariant { .. })
+    {
+        return format!("rejected: {reason}");
+    }
+    observable(outcome)
+}
+
 #[test]
 fn body_only_scope_stages_the_same_delta_as_full_state() {
     let mut cases = 0usize;
@@ -969,6 +1013,59 @@ fn body_only_scope_stages_the_same_delta_as_full_state() {
     );
 }
 
+/// A refusal, described over `describing_scope`, is what full state says
+/// of it in every part: the bindings, the values compared, the failing
+/// part and the missing claims. The scope the act was decided on gives
+/// some of them differently, so the wider one is doing the work.
+#[test]
+fn a_refusal_is_described_as_over_full_state() {
+    let (mut refused, mut only_the_wider) = (0usize, 0usize);
+    for (name, program) in &corpus() {
+        let prepared = morpholog_test_support::prepare(program);
+        for t in &program.transformations {
+            for (salt, rows) in (0..12u64).flat_map(|salt| [(salt, 1), (salt, 2), (salt, 5)]) {
+                let Some(args) = sample_args(program, t, salt) else {
+                    continue;
+                };
+                let full = sample_state(program, rows, salt);
+                let transition = morpholog_core::Transition {
+                    transformation_name: t.name.clone(),
+                    args,
+                    actor: morpholog_test_support::test_actor(),
+                    decided_at: None,
+                };
+                let reason = |state: &State| {
+                    let staged = prepared.stage_delta(&transition, state, &mut same_subjects());
+                    match staged {
+                        Ok(Some(StagedDelta::Rejected { reason })) => Some(format!("{reason:?}")),
+                        Ok(Some(StagedDelta::Staged { .. })) | Err(_) => None,
+                        Ok(None) => panic!("the transformation is declared"),
+                    }
+                };
+                let Some(whole) = reason(&full) else {
+                    continue;
+                };
+                let (defs, reads) = (&program.definitions, Reads::BODY);
+                let wider = project(&full, &describing_scope(t, &transition, &[], defs, reads));
+                let decided = project(&full, &compute_load_scope(t, &transition, &[], defs, reads));
+                let case = format!("programme `{name}`, `{}`, salt {salt}, {rows} rows", t.name);
+                assert_eq!(reason(&wider), Some(whole.clone()), "{case}");
+                assert_eq!(
+                    prepared.explain(&transition, &wider, &mut same_subjects()),
+                    prepared.explain(&transition, &full, &mut same_subjects()),
+                    "{case}"
+                );
+                refused += 1;
+                only_the_wider += usize::from(reason(&decided) != Some(whole));
+            }
+        }
+    }
+    assert!(
+        refused > 500 && only_the_wider > 10,
+        "{refused} refused, {only_the_wider} described only by the wider scope"
+    );
+}
+
 #[test]
 fn scoped_loading_is_observationally_equivalent_to_full_state() {
     let mut cases = 0usize;
@@ -1010,8 +1107,8 @@ fn scoped_loading_is_observationally_equivalent_to_full_state() {
                     .map(|outcome| outcome.expect("the transformation is declared"));
                 minted |= observable(&on_full).contains("same-0");
                 assert_eq!(
-                    observable(&on_full),
-                    observable(&on_projected),
+                    decided_observable(&on_full),
+                    decided_observable(&on_projected),
                     "programme `{name}`, transformation `{}`, salt {salt}: \
                      the projected state changed the outcome - a walker \
                      dropped a predicate the evaluator reads (scope: {scope:?})",
@@ -1019,9 +1116,19 @@ fn scoped_loading_is_observationally_equivalent_to_full_state() {
                 );
                 // What `explain` prints says more than the outcome: the
                 // failing part and the claims it is missing.
+                let described = project(
+                    &full,
+                    &describing_scope(
+                        t,
+                        &transition,
+                        &program.invariants,
+                        &program.definitions,
+                        Reads::BodyAndInvariants,
+                    ),
+                );
                 assert_eq!(
                     prepared.explain(&transition, &full, &mut same_subjects()),
-                    prepared.explain(&transition, &projected, &mut same_subjects()),
+                    prepared.explain(&transition, &described, &mut same_subjects()),
                     "programme `{name}`, transformation `{}`, salt {salt}: \
                      the projected state changed the explanation (scope: {scope:?})",
                     t.name

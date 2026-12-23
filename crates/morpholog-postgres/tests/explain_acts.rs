@@ -16,8 +16,9 @@ use morpholog_core::{
     Transition, Verdict, WitnessBinding,
 };
 use morpholog_postgres::{
-    PgAtomicOutcome, PgError, PgPool, PgProgram, Proposal, explain_acts_against_pg,
-    explain_against_pg, propose_against_pg_with_rejection_state, propose_all_against_pg,
+    PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome, Proposal,
+    explain_acts_against_pg, explain_against_pg, propose_against_pg,
+    propose_against_pg_with_rejection_state, propose_all_against_pg,
 };
 use morpholog_surface::parse_program;
 use morpholog_test_support::differential::{normalize_uuids, sample_args, sample_state};
@@ -501,4 +502,85 @@ transformation ship(ref):
         assert!(!blamed(&explained).0.is_empty());
         assert_eq!(blamed(&explained), blamed(&refused), "admitted {order:?}");
     }
+}
+
+/// A rule's failing part is named with what matched before it, whichever
+/// way the act is asked about: `ann` is a member, so what is missing is a
+/// sponsor for `ann`. The rows the act is decided on hold no member.
+#[tokio::test]
+async fn a_refusal_names_what_matched_before_the_rule_failed() {
+    const SPONSORED: &str = r#"
+program sponsored
+
+predicate Member(m: Subject)
+predicate Sponsor(day: Subject, m: Subject)
+predicate Opened(day: Subject)
+
+transformation join(m):
+    admit Member(m)
+
+transformation open(day):
+    require sponsored: Member(m) and Sponsor(day, m)
+    admit Opened(day)
+"#;
+    let pool = test_pool().await;
+    let pg = common::pg_program(parse_program(SPONSORED).unwrap());
+    let opening = Transition {
+        transformation_name: "open".into(),
+        args: vec![subj("monday")],
+        actor: Subject::from("alex"),
+        decided_at: None,
+    };
+    let open = Proposal::gateway(&opening);
+    let join = |m: &str| act("join", vec![subj(m)]);
+    let names = |explanation: &Explanation, member: &str| {
+        let Verdict::Rejected(Rejection::Gate(gate)) = &explanation.verdict else {
+            panic!("the gate refuses: {explanation:?}");
+        };
+        let missing: Vec<&str> = gate
+            .directly_missing_claims
+            .iter()
+            .map(|claim| claim.rendered.as_str())
+            .collect();
+        assert_eq!(missing, [format!("Sponsor(monday, {member})")]);
+    };
+
+    // Joined in the same decision: the member is one the acts before it
+    // admitted, and the first of them is named, not the first by digest.
+    for joined in [["ann", "bob"], ["bob", "ann"]] {
+        reset_db(&pool).await;
+        let acts = [join(joined[0]), join(joined[1]), open.clone()];
+        let explained = agree(&pool, &pg, &acts).await;
+        names(&explained[2], joined[0]);
+    }
+
+    reset_db(&pool).await;
+    let joined = propose_all_against_pg(&pool, &pg, &[join("ann")])
+        .await
+        .unwrap();
+    assert!(matches!(joined, PgAtomicOutcome::Committed { .. }));
+    let explained = agree(&pool, &pg, std::slice::from_ref(&open)).await;
+    names(&explained[0], "ann");
+    let refusal = propose_against_pg_with_rejection_state(&pool, &pg, &open)
+        .await
+        .unwrap();
+    let refused = refusal.explanation(pg.prepared(), &opening).unwrap();
+    names(&refused, "ann");
+    assert_eq!(blamed(&refused), blamed(&explained[0]));
+
+    let PgProposalOutcome::Rejected { witness, .. } =
+        propose_against_pg(&pool, &pg, &open).await.unwrap()
+    else {
+        panic!("the gate refuses");
+    };
+    assert_eq!(witness, blamed(&refused).0);
+    // Every refusal above is recorded with the member in its witness.
+    let recorded: (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE witness::text LIKE '%ann%')
+         FROM morpholog.rejections",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(recorded, (3, 3));
 }
