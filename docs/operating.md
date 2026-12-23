@@ -73,7 +73,7 @@ on the live database.
      export DATABASE_URL="${TRIAL_URL:?set the URL of an empty trial database}"
      psql -v ON_ERROR_STOP=1 -f before-upgrade.sql "$DATABASE_URL" &&
        old-morpholog audit verify --anchor-file before-upgrade.json --database-url "$DATABASE_URL" &&
-       bash --norc   # steps 5 to 12 here, with the new binary, then `exit`
+       bash --norc   # steps 5 to 12 but 6, with the new binary, then `exit`
    )
    ```
 
@@ -84,6 +84,10 @@ on the live database.
    of each as the role that reads it live. Drop the trial database before
    you go on
    ([why it warns about roles](install.md#upgrading-an-existing-database)).
+   Skip step 6 in the trial, and any `roles move`: a role belongs to the
+   whole server, so one made there outlives the trial database, and the live
+   step 6 then refuses it. To rehearse role creation as well, use a
+   disposable server with the same roles.
    Steps 2 to 4 change nothing in the live database but the checkpoint, so
    the trial can come days before the window, with everything still
    running. Take a new checkpoint and backup in the window.
