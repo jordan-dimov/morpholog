@@ -4992,8 +4992,8 @@ class ViewDescription:
     identify a row: the keys the programme guarantees, or every field when
     it declares none, leaving out any set holding a timestamp or a
     duration, whose columns keep microseconds; then the exact
-    ``_morpholog_arguments`` column where the view has one. A live derived
-    view may have none. A ``history`` view holds the operations the audit
+    ``_morpholog_arguments`` column where the view has one. A derived view
+    may have none. A ``history`` view holds the operations the audit
     log records on the predicate, and its identity is the operation's
     place in the log; ``lookups`` names a function per declared key that
     returns one entity's rows of it.
@@ -5001,7 +5001,7 @@ class ViewDescription:
     A field is ``None`` where the stored value is not of its declared kind
     and unit, and ``_morpholog_shape_matches`` is false on that row. SQL's
     ``SUM`` passes over it, so a total is complete only where
-    ``bool_and(_morpholog_shape_matches)`` is true. A live derived view has
+    ``bool_and(_morpholog_shape_matches)`` is true. A derived view has
     ``_morpholog_error`` for this instead."""
 
     predicate: str
@@ -5009,7 +5009,6 @@ class ViewDescription:
     kind: str
     columns: list[ViewColumn] = field(default_factory=list)
     identity: list[list[str]] = field(default_factory=list)
-    source: str | None = None
     lookups: list[ViewLookup] = field(default_factory=list)
 
     @classmethod
@@ -5018,9 +5017,8 @@ class ViewDescription:
             "view_description",
             payload,
             {"predicate", "view", "kind", "columns", "identity"},
-            {"source", "lookups"},
+            {"lookups"},
         )
-        source = data.member("source", {"live", "cache"}) if "source" in data else None
         lookups = data.array("lookups", ViewLookup.from_json) if "lookups" in data else []
         return cls(
             predicate=data.text("predicate"),
@@ -5028,7 +5026,6 @@ class ViewDescription:
             kind=data.member("kind", {"base", "derived", "history"}),
             columns=data.array("columns", ViewColumn.from_json),
             identity=data.array("identity", lambda item: parse_list(item, _text_item)),
-            source=source,
             lookups=lookups,
         )
 
@@ -5042,10 +5039,24 @@ class ViewDescription:
 
 
 @dataclass(frozen=True)
+class ViewLeftOut:
+    """A derived claim the run was told to write no view of, since SQL
+    cannot compute it, and why. `inspect derived` reads it."""
+
+    derived: str
+    reason: str
+
+    @classmethod
+    def from_json(cls, payload: object) -> ViewLeftOut:
+        data = _strict("view_left_out", payload, {"derived", "reason"})
+        return cls(derived=data.text("derived"), reason=data.text("reason"))
+
+
+@dataclass(frozen=True)
 class ViewSurface:
     """What `generate views --describe` wrote: the programme and model
     hash the deployed catalogue must carry, the schema, the catalogue and
-    seal names, and every view."""
+    seal names, every view, and the derived claims left without one."""
 
     format: int
     programme: str
@@ -5054,26 +5065,37 @@ class ViewSurface:
     catalog: str
     seal_table: str
     views: list[ViewDescription] = field(default_factory=list)
+    left_out: list[ViewLeftOut] = field(default_factory=list)
 
     @classmethod
     def from_json(cls, payload: object) -> ViewSurface:
         data = _strict(
             "view_surface",
             payload,
-            {"format", "programme", "model_hash", "schema", "catalog", "seal_table", "views"},
+            {
+                "format",
+                "programme",
+                "model_hash",
+                "schema",
+                "catalog",
+                "seal_table",
+                "views",
+                "left_out",
+            },
         )
-        if data.raw("format") != 5:
+        if data.raw("format") != 6:
             raise EnvelopeError(
-                f"view_surface: format {data.raw('format')!r} is not the 5 this client reads"
+                f"view_surface: format {data.raw('format')!r} is not the 6 this client reads"
             )
         return cls(
-            format=5,
+            format=6,
             programme=data.text("programme"),
             model_hash=_hash(data, "model_hash"),
             schema=data.text("schema"),
             catalog=data.text("catalog"),
             seal_table=data.text("seal_table"),
             views=data.array("views", ViewDescription.from_json),
+            left_out=data.array("left_out", ViewLeftOut.from_json),
         )
 
 

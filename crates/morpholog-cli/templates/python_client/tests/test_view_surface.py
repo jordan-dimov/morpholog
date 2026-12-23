@@ -28,13 +28,13 @@ def catalogue_rows(described: envelopes.ViewSurface) -> list[tuple[str, str, str
 class ReadingTheDescription(unittest.TestCase):
     def test_reads_every_view_with_typed_columns(self):
         described = surface()
-        self.assertEqual(described.format, 5)
+        self.assertEqual(described.format, 6)
         self.assertEqual(described.programme, "trade_lifecycle")
         self.assertTrue(described.model_hash.startswith("sha256:"))
         self.assertEqual(described.catalog, "_morpholog_catalog")
         kinds = {v.kind for v in described.views}
         self.assertEqual(kinds, {"base", "derived"})
-        self.assertEqual({v.source for v in described.views}, {None, "cache"})
+        self.assertEqual(described.left_out, [])
         base = next(v for v in described.views if v.kind == "base")
         self.assertEqual(
             [c.name for c in base.columns[:3]],
@@ -55,14 +55,16 @@ class ReadingTheDescription(unittest.TestCase):
         self.assertIsNone(several.single_key())
         self.assertIsNone(none.single_key())
 
-    def test_reads_derived_views_with_different_sources(self):
+    def test_reads_the_claims_left_without_a_view(self):
         payload = json.loads(DESCRIPTION.read_text())
-        cached = next(v for v in payload["views"] if v["kind"] == "derived")
-        live = dict(cached, predicate="Other", view="other", source="live")
-        payload["views"].append(live)
-        described = envelopes.ViewSurface.from_json(payload)
-        sources = {v.predicate: v.source for v in described.views if v.kind == "derived"}
-        self.assertEqual(sources, {cached["predicate"]: "cache", "Other": "live"})
+        payload["left_out"] = [{"derived": "Elapsed", "reason": "time arithmetic"}]
+        self.assertEqual(
+            envelopes.ViewSurface.from_json(payload).left_out,
+            [envelopes.ViewLeftOut("Elapsed", "time arithmetic")],
+        )
+        del payload["left_out"]
+        with self.assertRaises(envelopes.EnvelopeError):
+            envelopes.ViewSurface.from_json(payload)
 
     def test_a_drifted_description_is_refused(self):
         payload = json.loads(DESCRIPTION.read_text())

@@ -23,23 +23,21 @@ use common::test_pool;
 
 use jiff::{SignedDuration, Timestamp};
 use morpholog_core::{EvalValue, Program, Unit};
-use morpholog_postgres::{PgPool, refresh_derived, render_views};
+use morpholog_postgres::{PgPool, render_views};
 use morpholog_surface::parse_program;
 use rust_decimal::Decimal;
 
 const SENTINEL_HASH: &str =
     "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
-/// Like `common::reset_db_and_read_cache`, but also drops the generated
-/// `morpholog_views` and the `analytics` schema a test renames into.
+/// A clean database, without the generated `morpholog_views` or the
+/// `analytics` schema a test puts its own views in.
 async fn reset(pool: &PgPool) {
     morpholog_postgres::testing::reset_database(pool)
         .await
         .expect("reset");
     sqlx::raw_sql(
-        "TRUNCATE morpholog_read.derived_claims, morpholog_read.derived_active, \
-                  morpholog_read.derived_refreshes CASCADE; \
-         DROP SCHEMA IF EXISTS morpholog_views CASCADE; \
+        "DROP SCHEMA IF EXISTS morpholog_views CASCADE; \
          DROP SCHEMA IF EXISTS analytics CASCADE;",
     )
     .execute(pool)
@@ -99,7 +97,6 @@ fn render(p: &Program, schema: &str) -> String {
         &p.validated().unwrap(),
         schema,
         SENTINEL_HASH,
-        morpholog_postgres::DerivedSource::Cache,
         &Default::default(),
         false,
     )
@@ -411,12 +408,7 @@ async fn temporal_precision_boundary_holds() {
     assert_eq!(distinct_raw, 2, "the exact source preserves both");
 }
 
-// ---- derived views over the morpholog_read cache ----
-//
-// A derived view reads the kernel-computed cache, not `morpholog.claims`,
-// and only the active generation for its own model hash. A read fails
-// until `refresh derived` has run for the same programme: "not computed"
-// is never shown as "there are none" (#1012).
+// ---- derived views, computed from their definitions ----
 
 const DERIVED_FIXTURE: &str = "program dv\n\
     predicate Entry(account: Subject, amount: Decimal)\n\
@@ -460,107 +452,21 @@ async fn account_total(pool: &PgPool, account: &str) -> Option<Decimal> {
     .expect("query account_total view")
 }
 
+/// The view holds what the claims say: nothing before the first, and each
+/// commit at once, with no command in between.
 #[tokio::test]
-async fn derived_view_returns_kernel_rows_after_refresh() {
+async fn a_derived_view_follows_the_claims() {
     let pool = test_pool().await;
     reset(&pool).await;
     let p = derived_fixture();
-    seed_entry(&pool, &p, "a1", 10).await;
-    seed_entry(&pool, &p, "a1", 5).await;
-    refresh_derived(&pool, &p.validated().unwrap(), SENTINEL_HASH)
-        .await
-        .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(render(&p, "morpholog_views")))
-        .execute(&pool)
-        .await
-        .expect("script applies");
-    assert_eq!(account_total(&pool, "a1").await, Some(Decimal::from(15)));
-}
-
-/// Every way of reading the view that could answer "none" fails instead,
-/// and names the claim and the command: the whole view, a count, a filter
-/// on a key, one on a refresh column, `EXISTS`, a join, and the plans
-/// that could start from the empty cache and stop there. The failed read
-/// rolls its `SET` back.
-async fn every_read_says_not_computed(pool: &PgPool, when: &str) {
-    for read in [
-        "SELECT * FROM morpholog_views.account_total",
-        "SELECT count(*) FROM morpholog_views.account_total",
-        "SELECT total FROM morpholog_views.account_total WHERE account = 'nobody'",
-        "SELECT account FROM morpholog_views.account_total WHERE _morpholog_refreshed_at > now()",
-        "SELECT account FROM morpholog_views.account_total WHERE _morpholog_model_hash = 'x'",
-        "SELECT EXISTS (SELECT 1 FROM morpholog_views.account_total)",
-        "SELECT e.account FROM morpholog_views.entry e
-         JOIN morpholog_views.account_total t ON t.account = e.account",
-        "SET enable_nestloop = off; SELECT * FROM morpholog_views.account_total",
-        "SET enable_nestloop = off; SET enable_hashjoin = off;
-         SELECT * FROM morpholog_views.account_total",
-    ] {
-        let failed = sqlx::raw_sql(sqlx::AssertSqlSafe(read))
-            .execute(pool)
-            .await
-            .expect_err(&format!("{when}: {read}"))
-            .to_string();
-        assert!(
-            failed.contains("AccountTotal is not computed for this programme")
-                && failed.contains("`morpholog refresh derived`"),
-            "{when}: {read}: {failed}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn a_derived_view_fails_before_any_refresh() {
-    let pool = test_pool().await;
-    reset(&pool).await;
-    let p = derived_fixture();
-    seed_entry(&pool, &p, "a1", 10).await;
-    // Views applied, but no refresh has published a generation yet.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(render(&p, "morpholog_views")))
-        .execute(&pool)
-        .await
-        .expect("script applies");
-    every_read_says_not_computed(&pool, "never refreshed").await;
-}
-
-/// A refresh that finds nothing is an answer: the view is empty and says
-/// so without an error.
-#[tokio::test]
-async fn a_derived_view_refreshed_over_nothing_is_empty() {
-    let pool = test_pool().await;
-    reset(&pool).await;
-    let p = derived_fixture();
-    refresh_derived(&pool, &p.validated().unwrap(), SENTINEL_HASH)
-        .await
-        .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(render(&p, "morpholog_views")))
-        .execute(&pool)
+    apply(&pool, &render(&p, "morpholog_views"))
         .await
         .expect("script applies");
     assert_eq!(account_total(&pool, "a1").await, None);
-}
-
-#[tokio::test]
-async fn a_derived_view_fails_when_the_refresh_was_for_another_programme() {
-    let pool = test_pool().await;
-    reset(&pool).await;
-    let p = derived_fixture();
     seed_entry(&pool, &p, "a1", 10).await;
-    // The active generation is from a different model, as after every change
-    // of programme, so the view shows neither that model's rows nor none.
-    refresh_derived(&pool, &p.validated().unwrap(), "sha256:another-model")
-        .await
-        .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(render(&p, "morpholog_views")))
-        .execute(&pool)
-        .await
-        .expect("script applies");
-    every_read_says_not_computed(&pool, "refreshed for another programme").await;
-    // Refreshing for the matching model surfaces the row.
-    refresh_derived(&pool, &p.validated().unwrap(), SENTINEL_HASH)
-        .await
-        .unwrap();
     assert_eq!(account_total(&pool, "a1").await, Some(Decimal::from(10)));
+    seed_entry(&pool, &p, "a1", 7).await;
+    assert_eq!(account_total(&pool, "a1").await, Some(Decimal::from(17)));
 }
 
 #[tokio::test]
@@ -569,11 +475,7 @@ async fn derived_view_is_not_updatable() {
     reset(&pool).await;
     let p = derived_fixture();
     seed_entry(&pool, &p, "a1", 10).await;
-    refresh_derived(&pool, &p.validated().unwrap(), SENTINEL_HASH)
-        .await
-        .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(render(&p, "morpholog_views")))
-        .execute(&pool)
+    apply(&pool, &render(&p, "morpholog_views"))
         .await
         .expect("script applies");
     let err = sqlx::query("DELETE FROM morpholog_views.account_total")
@@ -587,67 +489,41 @@ async fn derived_view_is_not_updatable() {
     );
 }
 
+/// A deployment whose views the released v0.0.24 wrote, its derived view
+/// over the cache. That view's columns differ, so the script cannot
+/// replace it, and changes nothing. Once it is dropped the script applies,
+/// and the view answers from the claims.
 #[tokio::test]
-async fn derived_view_reflects_a_new_generation() {
+async fn a_cached_view_v0_0_24_wrote_is_dropped_before_the_script_applies() {
     let pool = test_pool().await;
     reset(&pool).await;
     let p = derived_fixture();
     seed_entry(&pool, &p, "a1", 10).await;
-    refresh_derived(&pool, &p.validated().unwrap(), SENTINEL_HASH)
+    apply(&pool, include_str!("fixtures/views_v0.0.24_cached.sql"))
         .await
-        .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(render(&p, "morpholog_views")))
-        .execute(&pool)
+        .expect("v0.0.24's script applies");
+    let before = columns_of(&pool, "account_total").await;
+    assert!(before.contains(&"_morpholog_refreshed_at".to_string()));
+    let new = render(&p, "morpholog_views");
+    let refused = apply(&pool, &new)
         .await
-        .expect("script applies");
-    assert_eq!(account_total(&pool, "a1").await, Some(Decimal::from(10)));
-    // A new claim and a new refresh generation: the view follows the
-    // active-generation pointer.
-    seed_entry(&pool, &p, "a1", 7).await;
-    refresh_derived(&pool, &p.validated().unwrap(), SENTINEL_HASH)
-        .await
-        .unwrap();
-    assert_eq!(account_total(&pool, "a1").await, Some(Decimal::from(17)));
-}
+        .expect_err("the columns differ")
+        .to_string();
+    assert!(
+        refused.contains("cannot drop columns from view")
+            || refused.contains("cannot change name of view column"),
+        "{refused}"
+    );
+    assert_eq!(columns_of(&pool, "account_total").await, before);
 
-// Live or cache per derived claim. Two claims over one fixture: each
-// view reads from the source chosen for it, a view switched between the
-// two is recreated rather than replaced, and a refresh still computes
-// every claim, the live ones included.
-
-const MIXED_FIXTURE: &str = "program mixed\n\
-    predicate Entry(account: Subject, amount: Decimal)\n\
-    predicate AccountTotal(account: Subject, total: Decimal)\n\
-    predicate AccountEntries(account: Subject, entries: Decimal)\n\
-    transformation post(account, amount):\n    admit Entry(account, amount)\n\
-    derived AccountTotal(account):\n    over Entry(account, _)\n    \
-        value total = sum(a | Entry(account, a))\n\
-    derived AccountEntries(account):\n    over Entry(account, _)\n    \
-        value entries = sum(1 | Entry(account, a))\n";
-
-fn mixed_fixture() -> Program {
-    let p = parse_program(MIXED_FIXTURE).expect("mixed parses");
-    p.validate().expect("mixed validates");
-    p
-}
-
-/// The surface with `live` read live and every other derived claim from
-/// the cache.
-fn render_with_live(p: &Program, live: &[&str]) -> String {
-    let overrides = live
-        .iter()
-        .map(|name| (name.to_string(), morpholog_postgres::DerivedSource::Live))
-        .collect();
-    render_views(
-        &p.validated().unwrap(),
-        "morpholog_views",
-        SENTINEL_HASH,
-        morpholog_postgres::DerivedSource::Cache,
-        &overrides,
-        false,
+    apply(
+        &pool,
+        "DROP VIEW morpholog_views._morpholog_catalog, morpholog_views.account_total",
     )
-    .expect("renders")
-    .sql
+    .await
+    .unwrap();
+    apply(&pool, &new).await.expect("applies after the drop");
+    assert_eq!(account_total(&pool, "a1").await, Some(Decimal::from(10)));
 }
 
 /// Apply a script on one connection, rolling back what a failure left
@@ -663,16 +539,6 @@ async fn apply(pool: &PgPool, sql: &str) -> Result<(), sqlx::Error> {
     applied.map(|_| ())
 }
 
-async fn entries(pool: &PgPool, account: &str) -> Option<Decimal> {
-    sqlx::query_scalar::<_, Decimal>(
-        "SELECT entries FROM morpholog_views.account_entries WHERE account = $1",
-    )
-    .bind(account)
-    .fetch_optional(pool)
-    .await
-    .expect("query account_entries view")
-}
-
 async fn columns_of(pool: &PgPool, view: &str) -> Vec<String> {
     sqlx::query_scalar::<_, String>(
         "SELECT column_name::text FROM information_schema.columns \
@@ -682,131 +548,6 @@ async fn columns_of(pool: &PgPool, view: &str) -> Vec<String> {
     .fetch_all(pool)
     .await
     .expect("columns")
-}
-
-#[tokio::test]
-async fn a_mixed_surface_reads_each_view_from_its_own_source() {
-    let pool = test_pool().await;
-    reset(&pool).await;
-    let p = mixed_fixture();
-    seed_entry(&pool, &p, "a1", 10).await;
-    refresh_derived(&pool, &p.validated().unwrap(), SENTINEL_HASH)
-        .await
-        .unwrap();
-    apply(&pool, &render_with_live(&p, &["AccountTotal"]))
-        .await
-        .expect("script applies");
-    assert_eq!(account_total(&pool, "a1").await, Some(Decimal::from(10)));
-    assert_eq!(entries(&pool, "a1").await, Some(Decimal::from(1)));
-
-    // A commit: the live view shows it at once, the cached one at the
-    // next refresh.
-    seed_entry(&pool, &p, "a1", 5).await;
-    assert_eq!(account_total(&pool, "a1").await, Some(Decimal::from(15)));
-    assert_eq!(entries(&pool, "a1").await, Some(Decimal::from(1)));
-    refresh_derived(&pool, &p.validated().unwrap(), SENTINEL_HASH)
-        .await
-        .unwrap();
-    assert_eq!(entries(&pool, "a1").await, Some(Decimal::from(2)));
-}
-
-/// A view's columns differ between the cache and live, so switching one
-/// view's source is refused as a replacement, and the whole script rolls
-/// back. Dropping that one view first lets it apply. Both directions.
-#[tokio::test]
-async fn switching_one_view_s_source_recreates_it() {
-    let pool = test_pool().await;
-    reset(&pool).await;
-    let p = mixed_fixture();
-    let cached = render_with_live(&p, &[]);
-    let live = render_with_live(&p, &["AccountTotal"]);
-    for (from, to) in [(&cached, &live), (&live, &cached)] {
-        sqlx::raw_sql("DROP SCHEMA IF EXISTS morpholog_views CASCADE")
-            .execute(&pool)
-            .await
-            .unwrap();
-        apply(&pool, from).await.expect("the first surface applies");
-        let before = columns_of(&pool, "account_total").await;
-        let err = apply(&pool, to)
-            .await
-            .expect_err("a source switch is not a compatible replace");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("cannot drop columns from view")
-                || msg.contains("cannot change name of view column"),
-            "{msg}"
-        );
-        assert_eq!(
-            columns_of(&pool, "account_total").await,
-            before,
-            "rolled back"
-        );
-
-        apply(&pool, "DROP VIEW morpholog_views.account_total CASCADE")
-            .await
-            .unwrap();
-        apply(&pool, to)
-            .await
-            .expect("applies once the view is dropped");
-        assert_ne!(columns_of(&pool, "account_total").await, before);
-    }
-}
-
-/// `refresh derived` computes every derived claim, the ones read live
-/// included. A live claim the kernel cannot compute (a sum past the
-/// decimal range) fails the whole refresh, so the cached claim keeps its
-/// last generation, while the live view names the failure.
-#[tokio::test]
-async fn a_live_claim_that_cannot_compute_still_fails_the_refresh() {
-    let pool = test_pool().await;
-    reset(&pool).await;
-    let p = mixed_fixture();
-    seed_entry(&pool, &p, "a1", 10).await;
-    refresh_derived(&pool, &p.validated().unwrap(), SENTINEL_HASH)
-        .await
-        .unwrap();
-    apply(&pool, &render_with_live(&p, &["AccountTotal"]))
-        .await
-        .expect("script applies");
-
-    let big = "50000000000000000000000000000";
-    let bigger = "60000000000000000000000000000";
-    for amount in [big, bigger] {
-        let post = p.transformation("post").unwrap();
-        let args = vec![
-            EvalValue::Subject("a2".into()),
-            EvalValue::Decimal(amount.parse().unwrap()),
-        ];
-        let outcome =
-            common::propose_pg_with_test_actor(&pool, &common::pg_program(p.clone()), post, args)
-                .await
-                .expect("post proposes");
-        assert!(
-            matches!(
-                outcome,
-                morpholog_postgres::PgProposalOutcome::Committed { .. }
-            ),
-            "{outcome:?}"
-        );
-    }
-    seed_entry(&pool, &p, "a1", 5).await;
-
-    refresh_derived(&pool, &p.validated().unwrap(), SENTINEL_HASH)
-        .await
-        .expect_err("the live claim's sum overflows in the kernel");
-    assert_eq!(
-        entries(&pool, "a1").await,
-        Some(Decimal::from(1)),
-        "the last generation"
-    );
-    assert_eq!(entries(&pool, "a2").await, None);
-    let error: Option<String> = sqlx::query_scalar(
-        "SELECT _morpholog_error FROM morpholog_views.account_total WHERE account = 'a2'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(error.as_deref(), Some("sum_range"));
 }
 
 const FIGURES_FIXTURE: &str = "program figures\n\
@@ -866,7 +607,7 @@ async fn a_reader_granted_only_the_views_reads_every_live_column() {
             "{outcome:?}"
         );
     }
-    apply(&pool, &render_with_live(&p, &["OrderFigures"]))
+    apply(&pool, &render(&p, "morpholog_views"))
         .await
         .expect("script applies");
 
@@ -993,7 +734,7 @@ async fn a_reader_granted_only_the_views_groups_and_joins_on_collections() {
             "{outcome:?}"
         );
     }
-    apply(&pool, &render_with_live(&p, &["TagTotal", "NoteTotal"]))
+    apply(&pool, &render(&p, "morpholog_views"))
         .await
         .expect("script applies");
 
@@ -1054,7 +795,6 @@ fn script(src: &str, history: bool) -> String {
         &program.validated().unwrap(),
         "morpholog_views",
         SENTINEL_HASH,
-        morpholog_postgres::DerivedSource::Live,
         &Default::default(),
         history,
     )

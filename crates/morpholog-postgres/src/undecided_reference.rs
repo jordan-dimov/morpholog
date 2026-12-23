@@ -22,7 +22,7 @@ use crate::compiled_differential::test_pool;
 use crate::derived_differential::{SCHEMA, apply, live_rows};
 use crate::history_reference::Dice;
 use crate::load_differential::seed;
-use crate::sql_views::{DerivedSource, render_views};
+use crate::sql_views::render_views;
 
 const STATES: u64 = 120;
 
@@ -685,15 +685,8 @@ transformation close(trade):
         );
         let program = morpholog_surface::parse_program(&source).expect("parses");
         let validated = program.validated().expect("validates");
-        let refusal = render_views(
-            &validated,
-            SCHEMA,
-            "sha256:0",
-            DerivedSource::Live,
-            &BTreeMap::default(),
-            false,
-        )
-        .expect_err(domain)[0]
+        let refusal = render_views(&validated, SCHEMA, "sha256:0", &Default::default(), false)
+            .expect_err(domain)[0]
             .to_string();
         assert!(refusal.contains(reason), "{domain}: {refusal}");
     }

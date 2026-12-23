@@ -21,7 +21,7 @@ mod independent_cases;
 mod unique_key_race;
 
 pub use sql_views::{
-    ColumnDescription, DerivedSource, LookupDescription, RenderedViews, VIEW_SURFACE_FORMAT,
+    ColumnDescription, LeftOut, LookupDescription, RenderedViews, VIEW_SURFACE_FORMAT,
     ViewDescription, ViewRefusal, ViewSurface, render_views,
 };
 

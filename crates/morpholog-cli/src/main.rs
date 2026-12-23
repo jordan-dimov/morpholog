@@ -329,14 +329,12 @@ enum Command {
 }
 
 /// Read-model refresh targets. `derived` recomputes every derived claim
-/// with the kernel and publishes it to the `morpholog_read` projection
-/// that derived SQL views read.
+/// with the kernel and publishes it to the `morpholog_read` projection.
 #[derive(Subcommand, Debug)]
 pub(crate) enum RefreshCmd {
     /// Recompute all derived claims and publish a new generation of the
     /// `morpholog_read` read model (exact kernel output, never governed
-    /// state). Derived SQL views read this projection; it is as fresh as
-    /// the last refresh.
+    /// state), as fresh as the last refresh. No generated view reads it.
     Derived(RefreshDerivedArgs),
     /// Keep the admitted state after every `--every` rows of the audit
     /// log, so an as-of read replays only the rows after the nearest one.
@@ -505,30 +503,6 @@ pub(crate) struct GenerateBusinessDaysArgs {
     pub(crate) holidays: PathBuf,
 }
 
-/// Where `generate views` reads a derived predicate's view from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum DerivedSourceArg {
-    Cache,
-    Live,
-}
-
-/// `<Derived>=live|cache`: one derived claim's source.
-fn parse_derived_source(text: &str) -> Result<(String, DerivedSourceArg), String> {
-    let (name, source) = text
-        .split_once('=')
-        .ok_or_else(|| format!("expected <Derived>=live|cache, got `{text}`"))?;
-    let source = match source {
-        "live" => DerivedSourceArg::Live,
-        "cache" => DerivedSourceArg::Cache,
-        other => {
-            return Err(format!(
-                "expected `live` or `cache` after `=`, got `{other}`"
-            ));
-        }
-    };
-    Ok((name.to_string(), source))
-}
-
 /// Arguments for `generate views`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct GenerateViewsArgs {
@@ -545,18 +519,17 @@ pub(crate) struct GenerateViewsArgs {
     #[arg(long)]
     pub(crate) out: Option<PathBuf>,
 
-    /// Where a derived predicate's view reads from: `cache`, the
-    /// `morpholog_read` cache that `refresh derived` fills (the default,
-    /// unchanged), or `live`, the claims themselves, computed from the
-    /// derived claim's definition at read time. A claim read live whose
-    /// definition the renderer cannot express refuses the run by name.
-    #[arg(long, value_enum, default_value_t = DerivedSourceArg::Cache)]
-    pub(crate) derived: DerivedSourceArg,
+    /// Write no view of this derived claim, which SQL cannot compute.
+    /// Without it such a claim refuses the run, with the reason. Read the
+    /// claim with `inspect derived`. Repeatable, once per claim. A claim
+    /// that can be a view is refused here, so no exception outlives its
+    /// cause.
+    #[arg(long, value_name = "DERIVED")]
+    pub(crate) allow_unsupported_derived: Vec<String>,
 
-    /// One derived claim's source, over `--derived`: `<Derived>=live` or
-    /// `<Derived>=cache`. Repeatable, once per claim.
-    #[arg(long = "derived-source", value_name = "DERIVED=SOURCE", value_parser = parse_derived_source)]
-    pub(crate) derived_sources: Vec<(String, DerivedSourceArg)>,
+    /// Retired: every derived view is computed at read time.
+    #[arg(long, alias = "derived-source", hide = true)]
+    pub(crate) derived: Option<String>,
 
     /// Also generate, for each base predicate, a `<view>_history` view:
     /// a row for every operation the audit log records on the
