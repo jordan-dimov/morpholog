@@ -19,7 +19,7 @@ use morpholog_core::{Subject, Transition};
 use morpholog_postgres::{PgProgram, Proposal, explain_acts_against_pg, explain_against_pg};
 
 use crate::ExplainArgs;
-use crate::commands::args::{CliArgs, decode_args, with_schema_hint};
+use crate::commands::args::{CliArgs, decode_args, hint_at_a_written_hash, with_schema_hint};
 use crate::commands::transact::{parse_acts, read_acts};
 use crate::commands::{
     connect, lookup_transformation, parse_or_report, prepare_or_report, print_json,
@@ -46,6 +46,7 @@ pub(crate) async fn run(args: ExplainArgs) -> anyhow::Result<()> {
     };
     let eval_args = decode_args(&prepared.validated(), transformation, codec_input)
         .map_err(|e| with_schema_hint(e, &args.file))?;
+    hint_at_a_written_hash(&eval_args);
 
     let proposal = Proposal::gateway(&Transition {
         transformation_name: transformation.name.clone(),

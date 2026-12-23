@@ -22,7 +22,7 @@ fn temp_morph(source: &str) -> NamedTempFile {
 
 #[test]
 fn check_clean_program_exits_zero_with_no_output() {
-    let out = Command::new(bin())
+    let out = offline()
         .arg("check")
         .arg(repo_root().join("examples/01_settlement_netting/netting.morph"))
         .output()
@@ -56,7 +56,7 @@ fn check_verbose_clean_program_prints_summary() {
          transformation t(x):\n    admit Foo(x)\n    emit Bar(x)\n",
     );
 
-    let out = Command::new(bin())
+    let out = offline()
         .arg("check")
         .arg("--verbose")
         .arg(tmp.path())
@@ -97,7 +97,7 @@ fn check_verbose_reports_a_mixed_programme_with_its_counts() {
          invariant small: forall a in Amount(x, v): v <= 10\n\
          transformation t(x):\n    admit Foo(x)\n",
     );
-    let out = Command::new(bin())
+    let out = offline()
         .arg("check")
         .arg("--verbose")
         .arg(tmp.path())
@@ -145,7 +145,7 @@ fn check_verbose_names_a_gate_that_reads_a_predicate_whole() {
     };
     let verbose = |source: String| {
         let tmp = temp_morph(&source);
-        let out = Command::new(bin())
+        let out = offline()
             .args(["check", "--verbose"])
             .arg(tmp.path())
             .output()
@@ -199,7 +199,7 @@ fn check_verbose_keys_a_read_by_what_an_earlier_bind_found() {
          predicate Good(customer: Subject)\n\n";
     let verbose = |body: &str| {
         let tmp = temp_morph(&format!("{HEAD}{body}"));
-        let out = Command::new(bin())
+        let out = offline()
             .args(["check", "--verbose"])
             .arg(tmp.path())
             .output()
@@ -254,7 +254,7 @@ fn check_verbose_keys_a_read_by_a_collection_parameter_s_elements() {
          predicate Out(t: Subject)\n\n";
     let verbose = |body: &str| {
         let tmp = temp_morph(&format!("{HEAD}{body}"));
-        let out = Command::new(bin())
+        let out = offline()
             .args(["check", "--verbose"])
             .arg(tmp.path())
             .output()
@@ -302,7 +302,7 @@ fn check_verbose_counts_declared_invariants_apart_from_generated_ones() {
          invariant positive: Foo(x, n) implies n > 0\n\
          transformation t(x, n):\n    admit Foo(x, n)\n",
     );
-    let out = Command::new(bin())
+    let out = offline()
         .args(["check", "--verbose"])
         .arg(tmp.path())
         .output()
@@ -335,7 +335,7 @@ fn check_verbose_marks_a_whole_read_of_a_predicate_the_act_writes() {
          bind the_item: Item(_, _)\n    \
          admit Shipped(alloc)\n",
     );
-    let out = Command::new(bin())
+    let out = offline()
         .args(["check", "--verbose"])
         .arg(tmp.path())
         .output()
@@ -365,7 +365,7 @@ fn check_verbose_names_the_invariant_that_keeps_a_programme_interpreted() {
          invariant sticky: pre(Foo(x)) implies Foo(x)\n\
          transformation t(x):\n    admit Foo(x)\n",
     );
-    let out = Command::new(bin())
+    let out = offline()
         .arg("check")
         .arg("--verbose")
         .arg(tmp.path())
@@ -397,7 +397,7 @@ fn check_verbose_on_invalid_program_prints_no_summary() {
          invariant test: UndeclaredPred(x)\n",
     );
 
-    let out = Command::new(bin())
+    let out = offline()
         .arg("check")
         .arg("-v")
         .arg(tmp.path())
@@ -419,7 +419,7 @@ fn check_undeclared_predicate_reports_validation_error() {
          invariant test: UndeclaredPred(x)\n",
     );
 
-    let out = Command::new(bin())
+    let out = offline()
         .arg("check")
         .arg(tmp.path())
         .output()
@@ -440,11 +440,7 @@ fn check_arity_mismatch_reports_validation_error() {
          invariant test: Foo(x)\n",
     );
 
-    let out = Command::new(bin())
-        .arg("check")
-        .arg(tmp.path())
-        .output()
-        .unwrap();
+    let out = offline().arg("check").arg(tmp.path()).output().unwrap();
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -457,11 +453,7 @@ fn check_arity_mismatch_reports_validation_error() {
 fn check_parse_failure_renders_ariadne_diagnostic() {
     let tmp = temp_morph("predicate Foo(x: Subject)\n");
 
-    let out = Command::new(bin())
-        .arg("check")
-        .arg(tmp.path())
-        .output()
-        .unwrap();
+    let out = offline().arg("check").arg(tmp.path()).output().unwrap();
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -486,11 +478,7 @@ fn check_kind_mismatch_reports_predicate_arg_kind_diagnostic() {
          invariant bad: Owner(100)\n",
     );
 
-    let out = Command::new(bin())
-        .arg("check")
-        .arg(tmp.path())
-        .output()
-        .unwrap();
+    let out = offline().arg("check").arg(tmp.path()).output().unwrap();
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -521,11 +509,7 @@ fn check_refuses_a_derived_value_out_of_its_column_s_place() {
     // Values fill the columns in order. Swapped, `large` would fill
     // `small`, and the name on the line would say otherwise.
     let tmp = figures("large", "small");
-    let out = Command::new(bin())
-        .arg("check")
-        .arg(tmp.path())
-        .output()
-        .unwrap();
+    let out = offline().arg("check").arg(tmp.path()).output().unwrap();
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -541,7 +525,7 @@ fn check_refuses_a_derived_value_out_of_its_column_s_place() {
 #[test]
 fn check_passes_derived_values_in_column_order() {
     let tmp = figures("small", "large");
-    let out = Command::new(bin())
+    let out = offline()
         .args(["check", "--strict"])
         .arg(tmp.path())
         .output()
@@ -563,11 +547,7 @@ fn check_date_le_with_decimal_literal_reports_operand_kind_diagnostic() {
          invariant bad: 100 on_or_before 200\n",
     );
 
-    let out = Command::new(bin())
-        .arg("check")
-        .arg(tmp.path())
-        .output()
-        .unwrap();
+    let out = offline().arg("check").arg(tmp.path()).output().unwrap();
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -589,11 +569,7 @@ fn check_le_over_date_variables_refuses_and_names_the_date_comparator() {
          \x20   admit Window(w, asked_on)\n",
     );
 
-    let out = Command::new(bin())
-        .arg("check")
-        .arg(tmp.path())
-        .output()
-        .unwrap();
+    let out = offline().arg("check").arg(tmp.path()).output().unwrap();
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -618,7 +594,7 @@ fn developer_intro_complete_program_checks() {
     let end = section[start..].find("```").expect("morph fence closes") + start;
     let tmp = temp_morph(&section[start..end]);
 
-    let out = Command::new(bin())
+    let out = offline()
         .arg("check")
         .arg("-v")
         .arg(tmp.path())
@@ -646,7 +622,7 @@ fn check_all_worked_examples_are_well_formed() {
     assert!(!examples.is_empty(), "the registry discovered no examples");
     for example in examples {
         let path = repo_root().join("examples").join(example.rel_path);
-        let out = Command::new(bin())
+        let out = offline()
             .arg("check")
             .arg(&path)
             .output()
@@ -678,7 +654,7 @@ invariant decisions_need_live_mandate:
 #[test]
 fn check_prints_a_located_hint_and_passes_without_strict() {
     let f = temp_morph(LINT_TRIP);
-    let out = Command::new(bin())
+    let out = offline()
         .arg("check")
         .arg(f.path())
         .output()
@@ -715,18 +691,14 @@ transformation enter(round_id):
     require Enrolled(contest, actor)
 ",
     );
-    let out = Command::new(bin())
-        .arg("check")
-        .arg(f.path())
-        .output()
-        .unwrap();
+    let out = offline().arg("check").arg(f.path()).output().unwrap();
     assert!(out.status.success());
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.contains("hint:") && stderr.contains(":8:5") && stderr.contains("`contest`"),
         "got: {stderr}"
     );
-    let strict = Command::new(bin())
+    let strict = offline()
         .arg("check")
         .arg(f.path())
         .arg("--strict")
@@ -751,11 +723,7 @@ transformation drop_row(row):
     retract Row(row, a, b, c)
 ",
     );
-    let out = Command::new(bin())
-        .arg("check")
-        .arg(f.path())
-        .output()
-        .unwrap();
+    let out = offline().arg("check").arg(f.path()).output().unwrap();
     assert!(out.status.success());
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -764,7 +732,7 @@ transformation drop_row(row):
             && stderr.contains("`retract Row(row: row, ..)`"),
         "got: {stderr}"
     );
-    let strict = Command::new(bin())
+    let strict = offline()
         .arg("check")
         .arg(f.path())
         .arg("--strict")
@@ -777,7 +745,7 @@ transformation drop_row(row):
 #[test]
 fn check_strict_promotes_the_hint_to_an_error() {
     let f = temp_morph(LINT_TRIP);
-    let out = Command::new(bin())
+    let out = offline()
         .arg("check")
         .arg(f.path())
         .arg("--strict")
@@ -799,11 +767,7 @@ fn check_validation_error_carets_the_declaration() {
          predicate Foo(x: Subject)\n\
          invariant test: UndeclaredPred(x)\n",
     );
-    let out = Command::new(bin())
-        .arg("check")
-        .arg(tmp.path())
-        .output()
-        .unwrap();
+    let out = offline().arg("check").arg(tmp.path()).output().unwrap();
     assert!(!out.status.success());
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -814,7 +778,7 @@ fn check_validation_error_carets_the_declaration() {
 
 /// Run `check --json` and parse the stdout object.
 fn check_json(path: &std::path::Path, strict: bool) -> (serde_json::Value, bool) {
-    let mut cmd = Command::new(bin());
+    let mut cmd = offline();
     cmd.arg("check").arg("--json").arg(path);
     if strict {
         cmd.arg("--strict");
@@ -920,7 +884,7 @@ fn check_json_names_the_predicate_behind_a_generated_rule() {
 // A lint-clean programme is identical under --strict.
 #[test]
 fn check_strict_on_a_clean_program_exits_zero() {
-    let out = Command::new(bin())
+    let out = offline()
         .arg("check")
         .arg(repo_root().join("examples/02_verified_revenue/verified_revenue.morph"))
         .arg("--strict")
@@ -944,7 +908,7 @@ transformation add(id):
 #[test]
 fn a_misshapen_actor_policy_declaration_is_refused_by_check() {
     let f = temp_morph(MISSHAPEN_POLICY);
-    let out = Command::new(bin())
+    let out = offline()
         .args(["check", f.path().to_str().unwrap()])
         .output()
         .unwrap();
@@ -960,7 +924,7 @@ fn a_misshapen_actor_policy_declaration_is_refused_by_check() {
 fn a_misshapen_actor_policy_declaration_is_refused_by_check_json() {
     // `check --json` is a separate path and must refuse too.
     let f = temp_morph(MISSHAPEN_POLICY);
-    let out = Command::new(bin())
+    let out = offline()
         .args(["check", "--json", f.path().to_str().unwrap()])
         .output()
         .unwrap();
@@ -993,7 +957,7 @@ fn a_misshapen_actor_kind_declaration_is_refused_by_check() {
             "program p\npredicate {declaration}\npredicate Thing(id: Subject)\n\
              transformation add(id):\n    admit Thing(id)\n"
         ));
-        let out = Command::new(bin())
+        let out = offline()
             .args(["check", f.path().to_str().unwrap()])
             .output()
             .unwrap();
@@ -1022,7 +986,7 @@ transformation add(id):
     admit Thing(id)
 ",
     );
-    let out = Command::new(bin())
+    let out = offline()
         .args(["check", f.path().to_str().unwrap()])
         .output()
         .unwrap();
@@ -1059,12 +1023,20 @@ transformation note(key_id):
     admit Seen(key_id)
 "#;
 
+/// The binary with no `DATABASE_URL`, which the suite's own environment
+/// sets and a passing `check` remarks on.
+fn offline() -> Command {
+    let mut command = Command::new(bin());
+    command.env_remove("DATABASE_URL");
+    command
+}
+
 fn check_against(
     file: &std::path::Path,
     against: &[&std::path::Path],
     extra: &[&str],
 ) -> std::process::Output {
-    let mut cmd = Command::new(bin());
+    let mut cmd = offline();
     cmd.arg("check").arg(file);
     for a in against {
         cmd.arg("--against").arg(a);
@@ -1240,20 +1212,57 @@ fn against_refuses_a_predicate_declared_with_other_fields() {
 }
 
 /// `check` reads the database only when told to by flag: a shell's
-/// `DATABASE_URL` is not enough, even one that leads nowhere.
+/// `DATABASE_URL` is not enough, even one that leads nowhere. A check that
+/// passes says so, on stderr, whatever goes to stdout.
 #[test]
-fn check_never_connects_through_the_environment() {
+fn check_never_connects_through_the_environment_and_says_so() {
     let secure = temp_morph(SECURE_MORPH);
-    let out = Command::new(bin())
-        .arg("check")
-        .arg(secure.path())
-        .env("DATABASE_URL", "postgres:///no_such_database?port=1")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success() && out.stderr.is_empty(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+    let broken = temp_morph("program p\ninvariant test: Nowhere(x)\n");
+    let check = |file: &std::path::Path, extra: &[&str]| {
+        offline()
+            .arg("check")
+            .arg(file)
+            .args(extra)
+            .env("DATABASE_URL", "postgres:///no_such_database?port=1")
+            .output()
+            .unwrap()
+    };
+    let note =
+        "note: not compared with a database; add --database-url \"$DATABASE_URL\" to do that\n";
+    for extra in [&[][..], &["--json"], &["--strict"]] {
+        let out = check(secure.path(), extra);
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), note, "{extra:?}");
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(&check(secure.path(), &["--json"]).stdout).unwrap();
+    assert_eq!(json["diagnostics"], serde_json::json!([]));
+    // A programme that fails has its own findings to read first.
+    let failed = check(broken.path(), &[]);
+    assert!(!failed.status.success());
+    assert!(!String::from_utf8(failed.stderr).unwrap().contains("note:"));
+}
+
+/// The missing step is to declare the predicate a derived claim fills, so
+/// the message names its fields. Its code is the one every undeclared name
+/// has.
+#[test]
+fn a_derived_claim_with_no_predicate_names_the_fields_to_declare() {
+    let file = temp_morph(
+        "program totals\n\
+         predicate Line(account: Subject, amount: Decimal)\n\
+         derived Total(a):\n\
+         \x20   over Line(a, _)\n\
+         \x20   value q = sum(n | Line(a, n))\n",
+    );
+    let out = check_against(file.path(), &[], &["--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let finding = &report["diagnostics"][0];
+    assert_eq!(finding["code"], "undeclared", "{report}");
+    assert_eq!(
+        finding["message"],
+        "undeclared predicate `Total` referenced in derived claim `Total`; a derived claim needs \
+         its predicate declared too, with these fields in this order: a, q"
     );
 }
 
@@ -1300,7 +1309,7 @@ fn rounding_a_quantity_by_its_unit_is_reported_as_compiled() {
          transformation book(a, q, step, r):\n    admit Lot(a, q, step, r)\n",
     );
     let check = |mode: &str| {
-        let out = Command::new(bin())
+        let out = offline()
             .args(["check", mode])
             .arg(tmp.path())
             .output()
@@ -1367,7 +1376,7 @@ fn verbose_lines_from_routes(invariants: &[serde_json::Value]) -> String {
 /// verbose text is exactly what its routes imply.
 #[test]
 fn check_json_routes_agree_with_the_verbose_summary_for_every_worked_example() {
-    let schema = Command::new(bin())
+    let schema = offline()
         .args(["schema", "--result"])
         .output()
         .expect("morpholog schema should run");
@@ -1404,7 +1413,7 @@ fn check_json_routes_agree_with_the_verbose_summary_for_every_worked_example() {
             );
         }
 
-        let out = Command::new(bin())
+        let out = offline()
             .arg("check")
             .arg("--verbose")
             .arg(&path)
@@ -1509,7 +1518,7 @@ fn check_json_keeps_the_plan_when_strict_fails_the_run() {
 fn check_json_keeps_the_plan_when_an_against_file_fails_the_run() {
     let checked = temp_morph(LINT_TRIP);
     let broken = temp_morph("predicate Foo(x: Subject)\n");
-    let out = Command::new(bin())
+    let out = offline()
         .arg("check")
         .arg("--json")
         .arg(checked.path())
@@ -1539,7 +1548,7 @@ fn check_hints_a_name_the_python_client_would_refuse() {
          predicate Keyword(id: Subject, class: Decimal)\n\
          transformation t(id, class):\n    admit Keyword(id, class)\n",
     );
-    let out = Command::new(bin())
+    let out = offline()
         .arg("check")
         .arg(f.path())
         .output()
@@ -1552,7 +1561,7 @@ fn check_hints_a_name_the_python_client_would_refuse() {
             && stderr.contains("`generate python-client` refuses"),
         "{stderr}"
     );
-    let strict = Command::new(bin())
+    let strict = offline()
         .args(["check", "--strict"])
         .arg(f.path())
         .output()
@@ -1677,11 +1686,7 @@ transformation allocate(allocation, item, q):
     admit Alloc(allocation, item, q)
 ",
     );
-    let out = Command::new(bin())
-        .arg("check")
-        .arg(f.path())
-        .output()
-        .unwrap();
+    let out = offline().arg("check").arg(f.path()).output().unwrap();
     assert!(out.status.success());
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -1690,7 +1695,7 @@ transformation allocate(allocation, item, q):
             && stderr.contains(":9:1"),
         "got: {stderr}"
     );
-    let strict = Command::new(bin())
+    let strict = offline()
         .arg("check")
         .arg(f.path())
         .arg("--strict")
@@ -1724,7 +1729,7 @@ transformation permit(grant, item):
     admit Perm(grant, item)
 ",
     );
-    let strict = Command::new(bin())
+    let strict = offline()
         .arg("check")
         .arg(f.path())
         .arg("--strict")
@@ -1752,11 +1757,7 @@ transformation note(x, q):
     admit Amount(x, q)
 ",
     );
-    let out = Command::new(bin())
-        .arg("check")
-        .arg(f.path())
-        .output()
-        .unwrap();
+    let out = offline().arg("check").arg(f.path()).output().unwrap();
     assert!(out.status.success());
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -1765,7 +1766,7 @@ transformation note(x, q):
             && stderr.contains(":6:1"),
         "got: {stderr}"
     );
-    let strict = Command::new(bin())
+    let strict = offline()
         .arg("check")
         .arg(f.path())
         .arg("--strict")
@@ -1788,7 +1789,7 @@ fn check_passes_an_antecedent_that_calls_a_definition_calling_itself_through_an_
          transformation link(l, p):\n    admit Parent(l, p)\n    admit Above(l, p)\n",
     );
 
-    let out = Command::new(bin())
+    let out = offline()
         .args(["check", "--strict"])
         .arg(tmp.path())
         .output()
@@ -1821,7 +1822,7 @@ const ORDERING: &str = "program ts\n\
 
 fn check_ordering(when: &str) -> std::process::Output {
     let tmp = temp_morph(&ORDERING.replace("WHEN", when));
-    Command::new(bin())
+    offline()
         .arg("check")
         .arg(tmp.path())
         .output()
@@ -1880,7 +1881,7 @@ fn check_verbose_names_the_running_totals_it_answers_from_one_sorted_group() {
          if first_in_walk(side, p, s):\n            \
          admit Seen(r, total)\n";
     let tmp = temp_morph(SOURCE);
-    let out = Command::new(bin())
+    let out = offline()
         .args(["check", "--verbose"])
         .arg(tmp.path())
         .output()
@@ -1911,7 +1912,7 @@ fn check_verbose_names_the_running_totals_it_answers_from_one_sorted_group() {
 #[test]
 fn check_verbose_prints_what_a_grid_can_cost() {
     let verbose = |path: &std::path::Path| {
-        let out = Command::new(bin())
+        let out = offline()
             .args(["check", "--verbose"])
             .arg(path)
             .output()
@@ -1992,7 +1993,7 @@ fn check_verbose_grid_costs_never_understate_the_points() {
              {body}    \
              admit Trade(book, mw, starts_at, ends_at)\n"
         ));
-        let out = Command::new(bin())
+        let out = offline()
             .args(["check", "--verbose"])
             .arg(tmp.path())
             .output()

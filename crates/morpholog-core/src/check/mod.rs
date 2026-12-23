@@ -951,6 +951,9 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                 vocabulary: VocabularyKind::Predicate,
                 name: derived.predicate.to_string(),
                 context,
+                fields: (derived.keys.iter().map(ToString::to_string))
+                    .chain(derived.values.iter().map(|value| value.name.clone()))
+                    .collect(),
             });
             continue;
         };
@@ -2002,6 +2005,7 @@ impl CheckCtx<'_> {
                 vocabulary: VocabularyKind::Definition,
                 name: name.into(),
                 context,
+                fields: Vec::new(),
             });
             for a in args {
                 let _ = self.infer_value(a, scope);
@@ -2389,6 +2393,7 @@ impl CheckCtx<'_> {
                 vocabulary: VocabularyKind::Definition,
                 name: name.into(),
                 context,
+                fields: Vec::new(),
             });
             return;
         };
@@ -2563,6 +2568,7 @@ impl CheckCtx<'_> {
                     vocabulary,
                     name: name.into(),
                     context,
+                    fields: Vec::new(),
                 });
             }
             return;

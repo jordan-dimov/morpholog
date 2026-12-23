@@ -96,6 +96,37 @@ pub(crate) fn with_schema_hint(reason: anyhow::Error, file: &Path) -> anyhow::Er
     .into()
 }
 
+/// Say on stderr that a subject given as `#name` is not the one a rule
+/// means by `#name`. It is a valid subject, so nothing is refused. Only a
+/// one-shot command says this, to the person who typed the argument.
+pub(crate) fn hint_at_a_written_hash(args: &[EvalValue]) {
+    if let Some(name) = args.iter().find_map(name_after_a_hash) {
+        eprintln!(
+            "hint: the subject `#{name}` is not the one a rule means by `#{name}`: that is \
+             `{name}`, with no `#`"
+        );
+    }
+}
+
+/// The name in a `#name` subject. `#1042` is no name a rule could write.
+fn name_after_a_hash(value: &EvalValue) -> Option<&str> {
+    match value {
+        EvalValue::Subject(subject) => subject.as_str().strip_prefix('#').filter(|name| {
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }),
+        EvalValue::Collection(items) => items.iter().find_map(name_after_a_hash),
+        EvalValue::Decimal(_)
+        | EvalValue::Fraction(_)
+        | EvalValue::Quantity { .. }
+        | EvalValue::Bool(_)
+        | EvalValue::Date(_)
+        | EvalValue::Timestamp(_)
+        | EvalValue::Duration(_)
+        | EvalValue::CalendarSpan(_) => None,
+    }
+}
+
 fn decode_tagged(json: &str) -> anyhow::Result<Vec<EvalValue>> {
     serde_json::from_str(json).context(
         "failed to parse --args as a JSON array of EvalValues \
