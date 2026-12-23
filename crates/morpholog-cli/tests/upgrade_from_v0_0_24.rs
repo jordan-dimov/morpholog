@@ -436,13 +436,16 @@ async fn the_derived_cache_goes_only_once_nothing_reads_it() {
          CREATE TABLE \"Reports\".inbox (note text);
          CREATE RULE keep AS ON INSERT TO \"Reports\".inbox DO ALSO
              SELECT count(*) FROM morpholog_read.derived_claims;
-         CREATE VIEW \"Reports\".inbox_notes AS SELECT note FROM \"Reports\".inbox;"
+         CREATE VIEW \"Reports\".inbox_notes AS SELECT note FROM \"Reports\".inbox;
+         CREATE TABLE morpholog_read.notes (note text);
+         CREATE VIEW \"Reports\".notes_shown AS SELECT note FROM morpholog_read.notes;"
         .to_string())
     .await;
 
     // Asking changes nothing and gives every view that reads the tables, in
     // an order to drop. A table whose rule reads them is no view, and a view
-    // over that table reads the table alone.
+    // over that table reads the table alone. A table of the application's own
+    // beside them is not one of them.
     let checked = db.new_run(&["migrate", "--check"]);
     assert!(!checked.status.success());
     let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
@@ -473,8 +476,10 @@ async fn the_derived_cache_goes_only_once_nothing_reads_it() {
     )
     .await;
     refused_naming(&["copies()".to_string()]).await;
-    release_commits("e3");
     sql("DROP FUNCTION \"Reports\".copies()".to_string()).await;
+    refused_naming(&["table morpholog_read.notes".to_string()]).await;
+    sql("ALTER TABLE morpholog_read.notes SET SCHEMA \"Reports\"".to_string()).await;
+    release_commits("e3");
 
     db.migrate();
     let left: (bool, i64) = sqlx::query_as(
@@ -705,6 +710,42 @@ async fn trying_the_removal_does_not_wait_behind_a_long_read() {
     assert_eq!(recorded, 41, "nothing was applied");
     reader.rollback().await.unwrap();
     assert!(migrate().await.unwrap().is_current());
+    pool.close().await;
+    db.drop_it().await;
+}
+
+/// A deployment runs `init --skip-if-exists` and then `migrate` every time
+/// it starts. The refusal beside the stored copies is for a ledger about to
+/// be dropped or made, so it must not stop one that is already there.
+#[tokio::test(flavor = "current_thread")]
+async fn a_deployment_that_starts_with_init_still_reaches_migrate() {
+    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+        return;
+    };
+    let file = common::write_fixture("starts", TOTALS);
+    let (db, pool) = with_a_cached_view(&old, "starts", &file).await;
+    let started = db.new_run(&["init", "--skip-if-exists"]);
+    assert!(started.status.success(), "{}", stderr(&started));
+    let report: Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert_eq!(report["status"], "already-initialised");
+    let posted = act(&old, &db.url, &file, "post", &entry("e2", "1"));
+    assert_eq!(
+        posted["status"], "committed",
+        "it changed nothing: {posted}"
+    );
+
+    let checked = db.new_run(&["migrate", "--check"]);
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let statements: Vec<String> = serde_json::from_value(report["drop_first"].clone()).unwrap();
+    for statement in statements {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    db.migrate();
+    let again = db.new_run(&["init", "--skip-if-exists"]);
+    assert!(again.status.success(), "{}", stderr(&again));
     pool.close().await;
     db.drop_it().await;
 }

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM pg_class c\n                WHERE c.relnamespace = to_regnamespace('morpholog_read')\n                  AND c.relname IN ('derived_active', 'derived_claims', 'derived_refreshes')\n           ) AS \"there!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "there!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e04ec9097e8898edc04878ff867341b054f2189faa1f6c5bee89579b59cd2812"
+}

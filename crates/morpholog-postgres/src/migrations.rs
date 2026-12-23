@@ -379,7 +379,7 @@ pub async fn migration_status(pool: &PgPool) -> Result<MigrationReport, PgError>
     })
 }
 
-/// The statements that drop the views reading `morpholog_read`, at any
+/// The statements that drop the views reading the stored copies, at any
 /// depth: a generated view, the catalogue over it, an application's own.
 /// A view is dropped after every view that reads it, and a materialised
 /// view needs a statement of its own kind.
@@ -394,6 +394,7 @@ pub async fn views_over_the_derived_cache(
         r#"WITH RECURSIVE readers(oid, depth) AS (
                SELECT c.oid, 0 FROM pg_class c
                 WHERE c.relnamespace = to_regnamespace('morpholog_read')
+                  AND c.relname IN ('derived_active', 'derived_claims', 'derived_refreshes')
                UNION
                SELECT r.ev_class, x.depth + 1
                  FROM readers x
@@ -461,16 +462,21 @@ fn cache_removal() -> &'static str {
         .map_or("", |m| m.2)
 }
 
-/// Refuse to drop or make a ledger while `morpholog_read` is there. It is
-/// a schema of its own, so it outlives the ledger its copies came from.
+/// Refuse to drop or make a ledger while the stored copies are there. They
+/// are in a schema of their own, so they outlive the ledger they came from.
 pub(crate) async fn refuse_beside_the_derived_cache(
     conn: &mut sqlx::PgConnection,
 ) -> Result<(), PgError> {
-    let there =
-        sqlx::query_scalar!(r#"SELECT to_regnamespace('morpholog_read') IS NOT NULL AS "there!""#)
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(classify_checked_query)?;
+    let there = sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM pg_class c
+                WHERE c.relnamespace = to_regnamespace('morpholog_read')
+                  AND c.relname IN ('derived_active', 'derived_claims', 'derived_refreshes')
+           ) AS "there!""#
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(classify_checked_query)?;
     if !there {
         return Ok(());
     }

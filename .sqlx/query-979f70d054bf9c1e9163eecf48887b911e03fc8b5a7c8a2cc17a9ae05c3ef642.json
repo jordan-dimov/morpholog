@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE readers(oid, depth) AS (\n               SELECT c.oid, 0 FROM pg_class c\n                WHERE c.relnamespace = to_regnamespace('morpholog_read')\n                  AND c.relname IN ('derived_active', 'derived_claims', 'derived_refreshes')\n               UNION\n               SELECT r.ev_class, x.depth + 1\n                 FROM readers x\n                 JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass\n                                 AND d.refobjid = x.oid AND d.classid = 'pg_rewrite'::regclass\n                 JOIN pg_rewrite r ON r.oid = d.objid AND r.ev_class <> x.oid\n                                  AND r.ev_type = '1'\n                WHERE x.depth < (SELECT count(*) FROM pg_class WHERE relkind IN ('v', 'm'))\n           )\n           SELECT format('%I.%I', n.nspname, c.relname) AS \"name!\",\n                  c.relkind = 'm' AS \"materialised!\"\n             FROM readers x\n             JOIN pg_class c ON c.oid = x.oid AND c.relkind IN ('v', 'm')\n             JOIN pg_namespace n ON n.oid = c.relnamespace\n            GROUP BY n.nspname, c.relname, c.relkind\n            ORDER BY max(x.depth) DESC, c.relkind, n.nspname, c.relname",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "materialised!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "979f70d054bf9c1e9163eecf48887b911e03fc8b5a7c8a2cc17a9ae05c3ef642"
+}

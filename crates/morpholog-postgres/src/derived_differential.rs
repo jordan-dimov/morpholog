@@ -931,6 +931,29 @@ async fn live_views_compute_the_kernels_rows_over_generated_states() {
     assert!(compared >= 12, "comparisons: {compared}");
 }
 
+/// The generated states leave this example's summary empty, so one is
+/// built: a coalition with a risk and a gain.
+#[tokio::test]
+async fn a_summary_beside_a_claim_that_cannot_be_a_view_is_compared() {
+    let pool = test_pool().await;
+    let program = morpholog_examples::all_programs()
+        .into_iter()
+        .find(|p| p.name.as_str() == "operational_information")
+        .unwrap();
+    let validated = program.validated().unwrap();
+    let (e, c) = (subj("e"), subj("c"));
+    let state = State::from_claims(vec![
+        claim_instance("Coalition", &[e.clone(), c.clone()]),
+        claim_instance("BayesRisk", &[e.clone(), c.clone(), dec(3)]),
+        claim_instance("DecisionValue", &[e, c, dec(7)]),
+    ]);
+    assert_eq!(agree(&pool, &validated, &state, "a summary").await, 1);
+    assert_eq!(
+        live_rows(&pool, &validated, "InformationSummary").await,
+        [(["e", "c", "3", "7"].map(str::to_string).to_vec(), None)]
+    );
+}
+
 /// Built states the generator seldom reaches, each compared on both
 /// routes: a key matched by several domain rows and an empty sum, the
 /// edge programme's two values and arithmetic over two sums, a sum over a
