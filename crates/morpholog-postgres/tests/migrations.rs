@@ -526,7 +526,7 @@ async fn schema_but_order(pool: &PgPool) -> Vec<String> {
     schema
 }
 
-/// A database v0.0.14 provisioned, migrated to the head, has the schema a
+/// A database v0.0.17 provisioned, migrated to the head, has the schema a
 /// fresh `init` builds, but for the order of its columns, which its
 /// history decides: a column a migration adds lands last. The check that
 /// holds every migration beyond the baseline to the schema file.

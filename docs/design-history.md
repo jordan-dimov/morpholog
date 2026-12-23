@@ -1963,3 +1963,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Forced by:** with every derived view computed when it is read, nothing generated reads the cache, and `refresh derived` only kept tables an operator had to remember (#1012).
 
 **Landed:** the command, its report and the `morpholog_read` schema are removed. A migration that can refuse has to be judged before the first of its run: each commits on its own, so a refusal at the last would leave a database the old binary no longer opens and the new one will not finish. So `migrate` looks for the views that read the cache, at any depth, and then tries the removal and rolls it back, before it applies anything. It names what to drop and drops nothing itself, since some of it is the application's.
+
+### Upgrades start from v0.0.17
+
+**Forced by:** migration 27 was staged to shorten the pause it caused, and `migrate --prepare` let an operator run its first part early. A review of the upgrade guide found that no released version could: `--prepare` applied a migration first, and the old binary was refused from then on. What was left was over 2,000 lines that only a database from v0.0.14, v0.0.15 or v0.0.16 would ever run.
+
+**Landed:** the baseline is v0.0.17's schema. An older database goes through v0.0.24 first, and the refusal names it. Reading and verifying a history that crossed the migration stays, since such records exist. The rule for a record no release wrote covers the old baseline as well as the new one, so an altered record is not mistaken for an old database and given advice. The table the staged migration kept its progress in is dropped, and the check made before the first migration now covers every table a pending one removes.

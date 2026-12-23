@@ -151,26 +151,11 @@ process on the database first and starts them on the new binary last. The
 steps, one line each, are [the upgrade checklist](operating.md#upgrading-to-a-new-release);
 this section explains them.
 
-One migration, the canonical audit order, does most of its work before
-the step that pauses writers: new columns, constraints and indexes are
-added in steps that resume if interrupted, and only the last transaction
-holds a lock, one that waits for writers and lets readers carry on. The
-history's Merkle root is built before it too, in passes over the rows every
-writer has finished with, so the pause covers only the rows written since
-the last pass and the live claims.
-`migrate --check` reports it beforehand under `activation_preflight`: where
-the preparation stands, how many rows the root already holds, the
-estimated preparation time and writer pause, and anything that refuses the
-cutover now (a prepared transaction left open, or a session this login
-cannot see). The live claims are written as chunk rows of bounded size, so
-no register is too large to activate, and the runner's memory does not
-grow with them. A database activated by a development build from before
-those chunks is not read; recreate it. One `migrate` runs at a time
-on a database; a second is refused while the first holds its lock.
-`migrate --prepare` stops before the pause, with the migration still
-pending and `--check` saying `ready`. It does not shorten the window: it
-applies the migrations before that one, and the release you are leaving
-is refused from then on.
+Each migration is saved with its own record. If `migrate` is interrupted,
+run `migrate --check`: it says how far the database got, and `migrate`
+does the rest. A process that died is no proof that its last step failed;
+the database is the record. One `migrate` runs at a time on a database; a
+second is refused while the first runs.
 
 To try the migration first, migrate a copy, as [the checklist](operating.md#upgrading-to-a-new-release) does. A copy holds the same grants as its source, so `migrate` on it warns that this deployment's roles also hold privileges in the source database. For a copy that is expected, and no reason to move roles. Drop the copy before you migrate the live database, or that migrate warns about the copy too.
 
@@ -191,11 +176,26 @@ database records, and otherwise leaves an already-current one alone. A fresh
 `morpholog init` needs none of them: it provisions at the head, and the
 schema records that it is.
 
-The baseline is the schema v0.0.14 provisioned. A database from an older
-release does not record it, and every command refuses it by name: bring it
-to v0.0.14 with that release's binary first, then run this one. `migrate
---check` reports it instead, with `below_baseline` naming the release to
-upgrade with.
+**A database from before v0.0.17 takes two steps.** This binary starts from
+the schema v0.0.17 made, and every command refuses an older database by
+name. `migrate --check` reports it, with `below_baseline` naming the
+release to upgrade with first:
+
+- made by v0.0.14, v0.0.15 or v0.0.16: run v0.0.24's `migrate`, then this
+  one's;
+- older than that: v0.0.14's `migrate` first, then v0.0.24's, then this
+  one's.
+
+Both steps belong in one window, after the checkpoint and the backup, with
+every process stopped. In between, ask with this binary's `migrate --check`,
+as step 3 of [the checklist](operating.md#upgrading-to-a-new-release) does,
+and go on from there. If it reports
+`recorded_version_before` 41, v0.0.24 has done its part, even if it ended
+with an error. It does that when the deployment has roles of its own and
+someone dropped its `morpholog_read` schema, which v0.0.16's guide allowed:
+it saves every migration, then fails granting on that schema with
+`schema "morpholog_read" does not exist`. This binary's `migrate` makes the
+grants.
 
 Rollback is restoring the backup. It is never running an older binary
 against a migrated database: every command that opens the database refuses
@@ -223,48 +223,6 @@ made by hand is not in that floor: from migration 042, one that proposes needs
 `SELECT` on `morpholog.program_fit` and `EXECUTE` on
 `morpholog.fit_program(text, jsonb)`, and one that proposes, explains or runs
 `session` or `serve` needs `EXECUTE` on `morpholog.program_misfits(text, jsonb)`.
-
-### Running the migration to the canonical order
-
-Migration 027 is the one that pauses writers, so it has a procedure. All
-of it belongs in the window, with every process stopped. The
-numbers are from a laptop with a history of three million audit rows and
-three hundred thousand live claims; a server does better.
-
-1. Back the database up, as before any migration.
-2. `morpholog migrate --check`. It reports `activation_preflight`: how
-   many legacy rows there are, the estimated preparation time, the
-   estimated pause, and anything that refuses the cutover now.
-3. `morpholog migrate`. First it adds the columns, constraints and indexes
-   in steps and builds the history's Merkle root in passes (about 13
-   microseconds per row: forty seconds for three million). Interrupted, it
-   resumes from its last saved page; run it again. Then it waits for the
-   writers that have already written, and holds every writer for the
-   cutover. Measured: 3.6 seconds at three hundred thousand live claims,
-   11 seconds at a million, 22 seconds at two million, about 0.5 seconds
-   plus 11 microseconds per claim. Readers are never held. Its memory
-   stays near 60 MB whatever the table holds.
-4. `morpholog audit verify`, then `morpholog audit checkpoint`. Measured
-   at two million live claims: the checkpoint takes 19 seconds and
-   116 MB, `audit export` 20 seconds and 49 MB, `audit verify` 46 seconds
-   and 2.4 GB, since it holds every live claim twice to compare the
-   replay with the table; `audit verify-pack` on the exported pack needs
-   about 21 MB. An `--as-of` read at the activation holds the whole
-   state it rebuilds, 1.5 GB at a million claims.
-
-If `migrate` is refused, the message says why: a prepared transaction
-left open, a session this login cannot see, another `migrate` holding
-the lock, or an object of another shape under one of the migration's
-names. Fix that and run it again.
-
-If `migrate` is interrupted, or the process dies before it reports, run
-`migrate --check` first. The cutover is one transaction: either it
-committed, and `--check` reports the database current with the
-activation in place, in which case a second `migrate` changes nothing;
-or it did not, and the database is still at the migration before, with
-the preparation intact, in which case `migrate` runs the cutover again.
-A dead process is not proof that the transaction failed; the database
-is the record.
 
 ## Several projects on one machine
 

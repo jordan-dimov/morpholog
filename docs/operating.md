@@ -51,14 +51,13 @@ on the live database.
    `pg_dump "$DATABASE_URL" > before-upgrade.sql`. In that order, so a
    restored backup holds the checkpoint and still verifies against it.
 3. With the new binary, `morpholog migrate --check --database-url "$DATABASE_URL"`.
-   It only reads. Exit 1 until the schema is current. A staged migration
-   reports `activation_preflight`: the estimated preparation time and writer
-   pause, and what refuses the cutover now
-   ([the canonical-order migration](install.md#running-the-migration-to-the-canonical-order)).
-   From v0.0.24 or before it may also report `drop_first`: the statements
-   that drop the views still reading the stored copies of derived claims,
-   which this release removes. They name every such view, your own over a
-   generated one included. Save the definition and the grants of each view
+   It only reads. Exit 1 until the schema is current. `below_baseline`
+   means the database is from before v0.0.17 and needs another release
+   first ([two steps](install.md#upgrading-an-existing-database)).
+   From v0.0.24 or before it may report `drop_first`: the statements
+   that drop the views still reading a table this release removes, most
+   often the stored copies of derived claims. They name every such view,
+   your own over a generated one included. Save the definition and the grants of each view
    that is yours.
 4. Try the release on a copy first. Required when step 3 reports
    `drop_first`, and when the release notes say the semantics version
