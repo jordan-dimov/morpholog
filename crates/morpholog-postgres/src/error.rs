@@ -143,19 +143,14 @@ pub enum PgError {
          a fresh database is created at the head and needs no migrations."
     )]
     SchemaMissing,
-    /// The migration record holds a version past a baseline but not that
-    /// baseline itself, which no release writes: it was changed outside
-    /// `morpholog migrate`.
+    /// The migration record holds a later migration without one every
+    /// release records before it.
     #[error(
-        "this database records migration {newest} but not migration {baseline}, which \
-         every release since v{release} records; its migration record was changed outside \
-         `morpholog migrate`, and no release can be trusted to migrate it"
+        "this database records migration {newest} but not migration {missing}, which every \
+         release that records the later one also records; its migration record was changed \
+         outside `morpholog migrate`, and no release can be trusted to migrate it"
     )]
-    MigrationRecordAltered {
-        newest: i32,
-        baseline: i32,
-        release: &'static str,
-    },
+    MigrationRecordAltered { newest: i32, missing: i32 },
     /// A supplied `transition_id` does not name an existing audit row.
     /// Every unknown id is refused, including one that sorts between known
     /// ids.

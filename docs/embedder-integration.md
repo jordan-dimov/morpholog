@@ -319,7 +319,7 @@ When the check cannot reach the database, or this binary cannot serve it, `check
 - `schema_behind`: migrations pending, so run `migrate`;
 - `schema_ahead`: a newer binary migrated it, so run that binary;
 - `schema_below_baseline`: a release before the baseline made it, so migrate it with that release first;
-- `schema_record_altered`: the migration record holds a later version without the baseline, which no release writes, so investigate it rather than migrate.
+- `schema_record_altered`: the migration record holds a later version without one that comes before it, which no release writes, so investigate it rather than migrate.
 
 The prose stays in `error` and on stderr. Nothing durable happened. `migrate` never prints `schema_behind`, since pending migrations are what it applies, and `migrate --check` reports a database behind, ahead or below the baseline in its own report. A failure after this first step has no code. The generated client raises `MorphologRequestError` with the code.
 

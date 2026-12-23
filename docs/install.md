@@ -176,26 +176,68 @@ database records, and otherwise leaves an already-current one alone. A fresh
 `morpholog init` needs none of them: it provisions at the head, and the
 schema records that it is.
 
-**A database from before v0.0.17 takes two steps.** This binary starts from
-the schema v0.0.17 made, and every command refuses an older database by
-name. `migrate --check` reports it, with `below_baseline` naming the
-release to upgrade with first:
+**A database from before v0.0.17 needs an intermediate release.** This
+binary starts from migration 28. Its `migrate --check` reports
+`below_baseline.upgrade_with` until it can take over.
 
-- made by v0.0.14, v0.0.15 or v0.0.16: run v0.0.24's `migrate`, then this
-  one's;
-- older than that: v0.0.14's `migrate` first, then v0.0.24's, then this
-  one's.
+- For v0.0.14, v0.0.15 or v0.0.16, run v0.0.24's `migrate`, then this one's.
+- For an older database, run v0.0.14's `migrate` first, then v0.0.24's,
+  then this one's.
 
-Both steps belong in one window, after the checkpoint and the backup, with
-every process stopped. In between, ask with this binary's `migrate --check`,
-as step 3 of [the checklist](operating.md#upgrading-to-a-new-release) does,
-and go on from there. If it reports
-`recorded_version_before` 41, v0.0.24 has done its part, even if it ended
-with an error. It does that when the deployment has roles of its own and
+Rehearse the whole sequence on a copy first. Only after the intermediate
+upgrades can this binary list the views to drop. Before each `migrate`,
+run the same binary's `migrate --check`. When migration 27 is pending,
+v0.0.24 reports `activation_preflight`. Clear any `refusals` before
+continuing, including prepared transactions and sessions your login
+cannot see.
+
+Run the live migrations in one window after the checkpoint and backup,
+with every process stopped. Between releases, repeat
+[step 3 of the checklist](operating.md#upgrading-to-a-new-release).
+If `recorded_version_before` is 41, v0.0.24 has saved its migrations.
+It can still report an error if the deployment has roles of its own and
 someone dropped its `morpholog_read` schema, which v0.0.16's guide allowed:
 it saves every migration, then fails granting on that schema with
 `schema "morpholog_read" does not exist`. This binary's `migrate` makes the
 grants.
+
+### A database that was prepared
+
+The old `migrate --prepare` could leave a database at migration 26. An
+interrupted `migrate` can also leave it at 26 or 27. Check
+`below_baseline.recorded` with this binary's `migrate --check`. No released
+binary can take a checkpoint or verify the database at either version.
+
+1. Keep all processes stopped. Preserve the backup and checkpoint from
+   before the first migration. Export their directory as `UPGRADE_DIR`.
+   Step 7 expects the original checkpoint in `before-upgrade.json`.
+2. Dump the interrupted database into a fresh directory and restore to an
+   empty trial database. Set `TRIAL_URL` as in
+   [step 4](operating.md#upgrading-to-a-new-release). Skip the old binary's
+   verification on this copy.
+
+   ```bash
+   (
+     trial=$(mktemp -d "$PWD/recovery.XXXXXXXX") || exit 1
+     pg_dump "$DATABASE_URL" > "$trial/interrupted.sql" || exit 1
+     : "${TRIAL_URL:?set the URL of an empty trial database}"
+     if test "$TRIAL_URL" = "$DATABASE_URL"; then echo "Trial URL is live" >&2; exit 1; fi
+     export DATABASE_URL="$TRIAL_URL"
+     psql -X -v ON_ERROR_STOP=1 -f "$trial/interrupted.sql" "$DATABASE_URL" &&
+       bash --norc   # steps 5 to 12 except 6, then exit
+   )
+   ```
+
+3. In the trial shell, start step 5 with v0.0.24. At 26 its check must
+   show no activation refusals. At 27 it omits `activation_preflight`.
+   Verify against the original checkpoint in step 7. If there is no
+   original checkpoint, omit `--anchor-file` and its path. That checks
+   only the record's internal consistency.
+4. After a successful trial, drop the trial database and run steps 5
+   onwards on the live database. To go back instead, restore the backup
+   from before the first migration and start the original binary.
+
+### Going back, and who may migrate
 
 Rollback is restoring the backup. It is never running an older binary
 against a migrated database: every command that opens the database refuses
