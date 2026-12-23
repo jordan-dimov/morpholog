@@ -1944,4 +1944,10 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 
 **Forced by:** replacing one claim on a record of 100,000 forms took 93 ms, against 4 ms at 1,000 (#1066). The act touches two cases, the claim that goes and the one that comes, and the check wrote every column as an array of keys, the shared person included. PostgreSQL carries an equality across a join and not an array, so it could not see that this person was a common one, and read their whole history through the person's index.
 
-**Landed:** a column whose cases share one key is held equal to it, and only the columns that vary are arrays, read together as tuples. Cases of different shapes are still joined with `or`, where nothing is shared, and can still be served by a poor index.
+**Landed:** a column whose cases share one key is held equal to it, and only the columns that vary are arrays, read together as tuples. Cases of different shapes are still joined with `or`, where nothing is shared; the next entry covers those.
+
+### A claim named by its unique key is sought by that key
+
+**Forced by:** the same replacement under a rule whose cases have different shapes: `Replaces(form, prior) and Submitted(form, slot, week, person) implies Submitted(prior, slot, week, person)` (#1066). The form names one claim, but each other field had an index of its own, the estimates tied, and PostgreSQL read every form of the slot.
+
+**Landed:** where the antecedent gives the whole of a `unique by` or `current pointer by` key, a consequent's claim is sought by the key's indexes alone. The other fields are still compared, by their keys and not by the digests the indexes hold, so claims that break the key are judged as before. A value the consequent itself binds keeps its index, since the planner may do better to start there.
