@@ -1153,17 +1153,6 @@ CREATE TABLE index_requirement (
     PRIMARY KEY (program_identity, spec_digest)
 );
 
--- Progress of a migration that prepares in steps before its own
--- transaction: one row per completed step. The runner reads it to resume
--- and deletes a migration's rows when it records the migration.
-CREATE TABLE morpholog.migration_progress (
-    version    int         NOT NULL,
-    step       text        NOT NULL,
-    detail     jsonb       NOT NULL DEFAULT '{}'::jsonb,
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (version, step)
-);
-
 -- The admitted state at settled places in the audit log, so an as-of
 -- read replays only the rows after the nearest one. A cache built from
 -- the log on request, never written by a commit and never evidence: a
@@ -1564,9 +1553,8 @@ REVOKE ALL ON FUNCTION morpholog.audit_program_fits() FROM PUBLIC;
 CREATE TRIGGER audit_program_fits BEFORE INSERT ON morpholog.audit
     FOR EACH ROW EXECUTE FUNCTION morpholog.audit_program_fits();
 
--- The ledger of the v0.0.14 schema this file embodies, so that a v0.0.14
--- binary reads a fresh database as current too. The newest row is the
--- baseline this binary starts from; a test holds it there.
+-- Every migration this file embodies, so a fresh database has none
+-- pending. A test holds the newest to the head.
 INSERT INTO schema_migrations (version, name) VALUES
     (1, 'outbox_delivery_state'),
     (2, 'compensation_in_progress'),
@@ -1610,4 +1598,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (40, 'outbox_lease_count'),
     (41, 'audit_order_plan'),
     (42, 'program_fit'),
-    (43, 'no_derived_cache');
+    (43, 'no_derived_cache'),
+    (44, 'no_migration_progress');

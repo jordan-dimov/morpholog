@@ -397,9 +397,9 @@ pub(crate) fn classify_pg_error(err: morpholog_postgres::PgError) -> RowError {
         | PgError::MigrationRecordAltered { .. }
         | PgError::LockNotAcquired { .. }
         | PgError::MigrationRunning
-        | PgError::DerivedCacheRead { .. }
+        | PgError::RemovedTableRead { .. }
         | PgError::DerivedCacheLeft { .. }
-        | PgError::DerivedCacheCircle { .. }
+        | PgError::ViewsInACircle { .. }
         | PgError::TransitionNotFound(_)
         | PgError::TransitionNotSettled(_)
         | PgError::BaselineChunk { .. }

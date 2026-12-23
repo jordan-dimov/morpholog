@@ -8,7 +8,7 @@
 use anyhow::Context;
 use morpholog_postgres::{
     MigrationReport, PgError, PgPool, apply_migrations, claims_held_twice, deployment_roles,
-    migration_status, other_sessions, single_connection_pool, views_over_the_derived_cache,
+    migration_status, other_sessions, single_connection_pool, views_to_drop_first,
 };
 
 use crate::MigrateArgs;
@@ -20,9 +20,6 @@ use morpholog_cli::envelopes::PreflightCode;
 
 /// The migration that merges claims held in two spellings.
 const CLAIM_KEY_VERSION: i32 = 38;
-
-/// The migration that drops the copies of derived claims.
-const CACHE_REMOVAL_VERSION: i32 = 43;
 
 pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
     // One connection, so the sessions census never counts this command's
@@ -41,12 +38,16 @@ pub(crate) async fn run(args: MigrateArgs) -> anyhow::Result<()> {
             .context("reading the database's migration state failed")
             .map_err(|err| preflight_failed(true, err))?,
     };
-    let pending = |version| before.pending.iter().any(|p| p.version == version);
-    if args.check && pending(CLAIM_KEY_VERSION) {
+    if args.check
+        && before
+            .pending
+            .iter()
+            .any(|p| p.version == CLAIM_KEY_VERSION)
+    {
         before.respelt = claims_held_twice(&pool).await?;
     }
-    if args.check && pending(CACHE_REMOVAL_VERSION) {
-        let statements = views_over_the_derived_cache(&pool).await?;
+    if args.check {
+        let statements = views_to_drop_first(&pool, &before.pending).await?;
         if !statements.is_empty() {
             eprintln!(
                 "warning: these views read tables this release removes, and `migrate` applies \

@@ -1643,3 +1643,39 @@ async fn a_run_that_stops_between_migrations_is_finished_by_the_next() {
         (31..=morpholog_postgres::head_version()).collect::<Vec<_>>()
     );
 }
+
+/// A database that already dropped the stored copies and still has the
+/// progress table, as a build between the two migrations left it. Only the
+/// pending removal is asked about, and it is still asked about.
+#[tokio::test]
+async fn a_removal_is_checked_when_it_is_the_only_one_pending() {
+    let (pool, admin, name) = baseline_database("onlylast").await;
+    morpholog_postgres::apply_migrations(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "DELETE FROM morpholog.schema_migrations WHERE version = 44;
+         CREATE TABLE morpholog.migration_progress (step text);
+         CREATE VIEW public.progress AS SELECT step FROM morpholog.migration_progress;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let refused = morpholog_postgres::apply_migrations(&pool).await;
+    ddl(&pool, "DROP VIEW public.progress".to_string())
+        .await
+        .unwrap();
+    let applied = morpholog_postgres::apply_migrations(&pool).await;
+    pool.close().await;
+    drop_database(&admin, &name).await;
+
+    let said = refused.expect_err("a view reads the table").to_string();
+    assert!(said.contains("DROP VIEW public.progress;"), "{said}");
+    assert_eq!(
+        applied
+            .unwrap()
+            .applied
+            .iter()
+            .map(|m| m.version)
+            .collect::<Vec<_>>(),
+        [44]
+    );
+}

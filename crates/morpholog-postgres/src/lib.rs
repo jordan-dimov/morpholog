@@ -142,7 +142,7 @@ pub use migration_lock::{LockPolicy, MIGRATION_LOCK_KEY};
 pub use migrations::{
     BASELINE_VERSION, BelowBaseline, MigrationRef, MigrationReport, apply_migrations,
     apply_migrations_paused, apply_migrations_with, head_version, migration_status,
-    require_current_schema, views_over_the_derived_cache,
+    require_current_schema, views_to_drop_first,
 };
 pub use outbox::{
     CompensationSpec, Deliverer, DeliveryOutcome, OutboxRow, OutboxStatus, OutboxUpdate,

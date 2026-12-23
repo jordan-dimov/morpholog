@@ -625,12 +625,8 @@ pub morpholog_postgres::PgError::DeploymentIdentityMissing
 pub morpholog_postgres::PgError::DeploymentRootDiffers
 pub morpholog_postgres::PgError::DeploymentRootDiffers::root_actor: alloc::string::String
 pub morpholog_postgres::PgError::DeploymentRootDiffers::root_login: alloc::string::String
-pub morpholog_postgres::PgError::DerivedCacheCircle
-pub morpholog_postgres::PgError::DerivedCacheCircle::views: alloc::string::String
 pub morpholog_postgres::PgError::DerivedCacheLeft
 pub morpholog_postgres::PgError::DerivedCacheLeft::removal: alloc::string::String
-pub morpholog_postgres::PgError::DerivedCacheRead
-pub morpholog_postgres::PgError::DerivedCacheRead::detail: alloc::string::String
 pub morpholog_postgres::PgError::DuplicateIntent
 pub morpholog_postgres::PgError::Encoding(serde_json::error::Error)
 pub morpholog_postgres::PgError::InstantNotSettled(jiff::timestamp::Timestamp)
@@ -655,6 +651,8 @@ pub morpholog_postgres::PgError::ProgramDoesNotFit::misfits: alloc::vec::Vec<mor
 pub morpholog_postgres::PgError::ProgramDoesNotFit::program: alloc::string::String
 pub morpholog_postgres::PgError::ProgramNamedTwice(alloc::string::String)
 pub morpholog_postgres::PgError::RejectionLogFailure(alloc::boxed::Box<morpholog_postgres::PgError>)
+pub morpholog_postgres::PgError::RemovedTableRead
+pub morpholog_postgres::PgError::RemovedTableRead::detail: alloc::string::String
 pub morpholog_postgres::PgError::RootActorUnauthorised
 pub morpholog_postgres::PgError::RootActorUnauthorised::actor: morpholog_core::ir::Subject
 pub morpholog_postgres::PgError::RootActorUnauthorised::login_role: alloc::string::String
@@ -689,6 +687,8 @@ pub morpholog_postgres::PgError::TransitionNotFound(uuid::Uuid)
 pub morpholog_postgres::PgError::TransitionNotSettled(uuid::Uuid)
 pub morpholog_postgres::PgError::UnknownTransformation
 pub morpholog_postgres::PgError::UnknownTransformation::name: morpholog_core::ir::TransformationName
+pub morpholog_postgres::PgError::ViewsInACircle
+pub morpholog_postgres::PgError::ViewsInACircle::views: alloc::string::String
 impl core::convert::From<morpholog_core::eval::EvalError> for morpholog_postgres::PgError
 pub fn morpholog_postgres::PgError::from(morpholog_core::eval::EvalError) -> Self
 impl core::convert::From<serde_json::error::Error> for morpholog_postgres::PgError
@@ -3289,7 +3289,7 @@ pub fn morpholog_postgres::verify_selective(&morpholog_postgres::SelectiveEviden
 pub fn morpholog_postgres::verify_tree_head(&ed25519_dalek::verifying::VerifyingKey, &ed25519::Signature, &str, &str, &morpholog_postgres::TreeHead<'_>) -> bool
 pub async fn morpholog_postgres::verify_views(&sqlx_postgres::PgPool, &str) -> core::result::Result<morpholog_postgres::ViewsVerification, morpholog_postgres::PgError>
 pub fn morpholog_postgres::verify_window(&morpholog_postgres::WindowEvidencePack, core::option::Option<&morpholog_postgres::Checkpoint>) -> core::result::Result<morpholog_postgres::WindowVerification, morpholog_postgres::PackError>
-pub async fn morpholog_postgres::views_over_the_derived_cache(impl sqlx_postgres::PgExecutor<'_>) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, morpholog_postgres::PgError>
+pub async fn morpholog_postgres::views_to_drop_first(impl sqlx_postgres::PgExecutor<'_>, &[morpholog_postgres::MigrationRef]) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, morpholog_postgres::PgError>
 pub fn morpholog_postgres::with_anchor_signatures(&[morpholog_postgres::Checkpoint], core::option::Option<&morpholog_postgres::Checkpoint>) -> alloc::vec::Vec<morpholog_postgres::Checkpoint>
 pub fn morpholog_postgres::with_connection_defaults(&str) -> alloc::string::String
 pub fn morpholog_postgres::with_connection_defaults_as(&str, &str) -> alloc::string::String

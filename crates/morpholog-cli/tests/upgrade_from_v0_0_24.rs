@@ -631,10 +631,14 @@ async fn views_that_read_each_other_are_listed_once() {
     .execute(&pool)
     .await
     .unwrap();
+    let pending = morpholog_postgres::migration_status(&pool)
+        .await
+        .unwrap()
+        .pending;
     let search = || async {
         tokio::time::timeout(
             std::time::Duration::from_secs(20),
-            morpholog_postgres::views_over_the_derived_cache(&pool),
+            morpholog_postgres::views_to_drop_first(&pool, &pending),
         )
         .await
         .expect("the search ends")
@@ -674,6 +678,59 @@ async fn views_that_read_each_other_are_listed_once() {
         .execute(&pool)
         .await
         .expect("it drops them together");
+    pool.close().await;
+    db.drop_it().await;
+}
+
+/// The last migration drops the table the staged migration kept its
+/// progress in, and a deployment may watch that table. What reads it is
+/// named before the first migration, not after two of them are saved, so
+/// the release the database came from can go on writing.
+#[tokio::test(flavor = "current_thread")]
+async fn what_watches_the_progress_table_is_named_before_anything_is_applied() {
+    let Some(old) = common::v0_0_24() else {
+        return;
+    };
+    let file = common::write_fixture("watched", TOTALS);
+    let db = Upgrade::new(&old, "watched").await;
+    let pool = PgPool::connect(&db.url).await.unwrap();
+    let sql = async |sql: &'static str| sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+    sql(
+        "CREATE VIEW public.upgrade_progress AS SELECT step FROM morpholog.migration_progress;
+         CREATE FUNCTION public.steps_done() RETURNS bigint LANGUAGE sql
+         BEGIN ATOMIC SELECT count(*) FROM morpholog.migration_progress; END;",
+    )
+    .await;
+    let refused = |names: &str, entry_name: &str| {
+        let migrated = db.new_run(&["migrate"]);
+        let said = stderr(&migrated);
+        let posted = act(&old, &db.url, &file, "post", &entry(entry_name, "1"));
+        assert!(!migrated.status.success(), "{said}");
+        assert!(
+            said.contains("nothing was migrated") && said.contains(names),
+            "{said}"
+        );
+        assert_eq!(posted["status"], "committed", "still v0.0.24's: {posted}");
+    };
+    let recorded = async || {
+        sqlx::query_scalar::<_, i32>("SELECT max(version) FROM morpholog.schema_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+
+    let checked = db.new_run(&["migrate", "--check"]);
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let drop_view = "DROP VIEW public.upgrade_progress;";
+    refused(drop_view, "e1");
+    assert_eq!(recorded().await, 41);
+    assert_eq!(report["drop_first"], json!([drop_view]), "{report}");
+    sql(drop_view).await;
+    refused("steps_done()", "e2");
+    assert_eq!(recorded().await, 41);
+    sql("DROP FUNCTION public.steps_done()").await;
+    db.migrate();
+    assert_eq!(recorded().await, morpholog_postgres::head_version());
     pool.close().await;
     db.drop_it().await;
 }

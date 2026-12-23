@@ -98,13 +98,13 @@ pub enum PgError {
          then rerun"
     )]
     MigrationRunning,
-    /// This release removes the stored copies of derived claims, and
-    /// something in the database still reads them.
+    /// A pending migration removes a table that something in the database
+    /// still reads.
     #[error(
-        "nothing was migrated: this release removes the `morpholog_read` tables, and something \
-         here still reads them; {detail}"
+        "nothing was migrated: a pending migration removes a table that something here still \
+         reads; {detail}"
     )]
-    DerivedCacheRead { detail: String },
+    RemovedTableRead { detail: String },
     /// A ledger would be dropped or made beside the stored copies of
     /// derived claims an older release left, and a view over them would go
     /// on showing the old ledger's figures.
@@ -114,15 +114,15 @@ pub enum PgError {
          Save the definition and the grants of each view that is your own, then run: {removal}"
     )]
     DerivedCacheLeft { removal: String },
-    /// Views over the stored copies read each other in a circle, and one of
-    /// the views is materialised, so no order of statements surely drops
+    /// Views over a table to be removed read each other in a circle, and one
+    /// of the views is materialised, so no order of statements surely drops
     /// them all.
     #[error(
-        "nothing was changed: some of the views that read the `morpholog_read` tables read each \
+        "nothing was changed: some of the views that read a table to be removed read each \
          other in a circle, so there is no sure order to drop them in. Save the definition and \
          the grants of each view that is your own, drop them by hand, then run this again: {views}"
     )]
-    DerivedCacheCircle { views: String },
+    ViewsInACircle { views: String },
     /// The database does not record the baseline migration, v0.0.17's
     /// head: an older release made it, and this binary carries nothing
     /// that brings it forward.
