@@ -1643,6 +1643,65 @@ async fn a_domain_over_an_or_condition_keeps_each_key_once() {
     assert_eq!(agree(&pool, &validated, &state, "roles built").await, 2);
 }
 
+/// A name a call is given twice is one value: a trade between two people
+/// is not a trade someone made with themselves, whichever branch finds it,
+/// in a domain or under a sum.
+#[tokio::test]
+async fn a_name_given_twice_to_a_call_is_one_value() {
+    const SOURCE: &str = "program given_twice
+predicate Entry(o: Subject)
+predicate Fill(o: Subject, maker: Subject, taker: Subject)
+predicate Cross(o: Subject, maker: Subject, taker: Subject)
+predicate SelfTraded(o: Subject)
+predicate SelfTrades(o: Subject, n: Decimal)
+define traded(o, a, b):
+    Fill(o, a, b) or Cross(o, a, b)
+derived SelfTraded(o):
+    over Entry(o) and traded(o, x, x)
+derived SelfTrades(o):
+    over Entry(o)
+    value n = sum(1 | traded(o, x, x))
+transformation enter(o):
+    admit Entry(o)
+";
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(SOURCE).unwrap();
+    let validated = program.validated().unwrap();
+    let trade = |kind: &str, o: &str, maker: &str, taker: &str| {
+        claim_instance(kind, &[subj(o), subj(maker), subj(taker)])
+    };
+    let mut claims: Vec<ClaimInstance> = ["apart", "crossed", "fill", "both", "twice", "idle"]
+        .iter()
+        .map(|o| claim_instance("Entry", &[subj(o)]))
+        .collect();
+    claims.extend([
+        trade("Fill", "apart", "ann", "bob"),
+        trade("Cross", "crossed", "ann", "bob"),
+        trade("Fill", "fill", "ann", "ann"),
+        trade("Fill", "both", "ann", "ann"),
+        trade("Cross", "both", "bob", "bob"),
+        trade("Fill", "twice", "ann", "ann"),
+        trade("Cross", "twice", "ann", "ann"),
+        trade("Cross", "twice", "ann", "bob"),
+    ]);
+    let state = State::from_claims(claims);
+    assert_eq!(agree(&pool, &validated, &state, "given twice").await, 2);
+    let mut rows = live_rows(&pool, &validated, "SelfTrades").await;
+    rows.sort();
+    let row = |o: &str, n: &str| (vec![o.to_string(), n.to_string()], None);
+    assert_eq!(
+        rows,
+        [
+            row("apart", "0"),
+            row("both", "2"),
+            row("crossed", "0"),
+            row("fill", "1"),
+            row("idle", "0"),
+            row("twice", "1"),
+        ]
+    );
+}
+
 /// The extremum of each part's serials, as the kernel computes it: a tie
 /// counted once, a join through a variant, an empty body guarded to zero.
 /// Unguarded, an empty body raises in the kernel and the view names
