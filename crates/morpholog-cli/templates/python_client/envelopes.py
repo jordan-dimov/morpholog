@@ -3681,8 +3681,8 @@ class WitnessVerdict:
     submitted_to: str
     status: str
     attested_at: datetime | None = None
-    no_later_than: datetime | None = None
     detail: str | None = None
+    no_later_than: datetime | None = None
 
     @classmethod
     def from_json(cls, payload: object) -> WitnessVerdict:
@@ -3699,8 +3699,8 @@ class WitnessVerdict:
                 "status", {"verified", "untrusted", "unverified", "unsupported", "invalid"}
             ),
             attested_at=data.optional_timestamp("attested_at"),
-            no_later_than=data.optional_timestamp("no_later_than"),
             detail=data.optional_text("detail"),
+            no_later_than=data.optional_timestamp("no_later_than"),
         )
 
 
