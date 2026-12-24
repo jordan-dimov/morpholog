@@ -3593,6 +3593,76 @@ transformation enable(flag):
     }
 }
 
+/// A sum may add a name its own body does not bind, once for each match
+/// (#1086). PostgreSQL would give such a total to the outer query, so
+/// every spelling is decided here with no match, one and several, on both
+/// sides of the limit, and over a price of another kind.
+#[tokio::test]
+async fn a_sum_of_a_name_from_outside_adds_it_once_for_each_match() {
+    let pool = test_pool().await;
+    for rule in [
+        "Order(o, price) implies sum(price | Line(o, _)) <= 30",
+        "forall o in Order(o, price): sum(price | Line(o, _)) <= 30",
+        "not (Order(o, price) and 30 < sum(price | Line(o, _)))",
+        "Order(o, price) implies sum(price | Line(o, l) and Priced(l, price)) <= 30",
+    ] {
+        let source = format!(
+            "program outside_name
+predicate Order(o: Subject, price: Decimal)
+predicate Line(o: Subject, line: Subject)
+predicate Priced(line: Subject, price: Decimal)
+invariant within_limit:
+    {rule}
+transformation order(o, price: Decimal):
+    admit Order(o, price)
+transformation line(o, line):
+    admit Line(o, line)
+"
+        );
+        let program = morpholog_surface::parse_program(&source).expect("parses");
+        let sql_set = compile_invariants(&program.validated().expect("validates")).expect(rule);
+        let prepared = PreparedProgram::new(program).expect("valid");
+        let held = async |price: serde_json::Value, lines: usize| {
+            reset_db(&pool).await;
+            insert_rows(&pool, "Order", &[serde_json::json!([subject("o"), price])]).await;
+            for l in 0..4 {
+                let line = subject(&format!("l{l}"));
+                let priced = serde_json::json!([line, decimal("10")]);
+                insert_rows(&pool, "Priced", &[priced]).await;
+                if l < lines {
+                    insert_rows(&pool, "Line", &[serde_json::json!([subject("o"), line])]).await;
+                }
+            }
+        };
+        for (lines, accepted) in [(0, true), (1, true), (2, true), (3, false)] {
+            held(decimal("10"), lines).await;
+            let args = vec![subj("o"), subj("l3")];
+            let obs = observe(&pool, &prepared, &sql_set, "line", args).await;
+            assert_eq!(
+                governed_contract(&obs),
+                Ok(accepted),
+                "{rule}: a line beside {lines}"
+            );
+        }
+        reset_db(&pool).await;
+        let args = vec![subj("o"), dec(10)];
+        let obs = observe(&pool, &prepared, &sql_set, "order", args).await;
+        assert_eq!(governed_contract(&obs), Ok(true), "{rule}: no line yet");
+    }
+    const FOREIGN: &str = "program outside_name
+predicate Order(o: Subject, price: Decimal)
+predicate Line(o: Subject, line: Subject)
+invariant within_limit:
+    Order(o, price) implies sum(price | Line(o, _)) <= 30
+transformation line(o, line):
+    admit Line(o, line)
+";
+    reset_db(&pool).await;
+    let price = subject("ten");
+    insert_rows(&pool, "Order", &[serde_json::json!([subject("o"), price])]).await;
+    expect_kernel_error_agreed(FOREIGN, "line", vec![subj("o"), subj("l1")]).await;
+}
+
 /// Both branches of an antecedent's `or` bind the name its consequent
 /// reads, inside a condition a sum only tests. The consequent is about
 /// that value: a release of another does not clear the line.
