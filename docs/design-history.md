@@ -1977,3 +1977,9 @@ The arc stopped there, deliberately. Every gallery invariant the compiler refuse
 **Landed:** one path for one act and for several, the one a refusal's own explanation already used. What the invariants name is still read whole, since the kernel judges every invariant; only what the act's body reads is keyed.
 
 A review then found that sharing the loader had shared a defect. A rule's later pattern can key an earlier one, so with no sponsor on record the members were never loaded, and the refusal said a member was missing when a sponsor was. Commits had done this since those keys were added. An act is still decided on the narrow load. When its body refuses, the same transaction reads again with each pattern keyed only by what comes before it, and the reason comes from that. A commit reads nothing more.
+
+### The record does not say what a decision read
+
+**Forced by:** #644, and the prototype that hands an act its own derived rows (#1057), whose rows can differ from an as-of read of the same act. The embedder guide promised that a commit could be re-run exactly from the history before it, while a test showed a rehearsal of the unchanged programme refusing a lawful one.
+
+**Landed:** the guide says what follows from a row and what does not, in one section. The rows before a commit are an upper bound on what it read. Two real histories, both consistent under `audit verify`, one where the act saw another's change and one where it did not, leave the same log, so nothing worked out from the record can tell them apart. No evidence was added: an act that will have to show what it rested on can require that claim and record its name.

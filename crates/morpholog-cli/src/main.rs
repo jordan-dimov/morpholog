@@ -1211,7 +1211,7 @@ pub(crate) struct InitArgs {
 /// malformed value errors before any database work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AsOf {
-    /// State immediately after this committed transition.
+    /// The state the log builds up to and including this transition.
     Transition(Uuid),
     /// State at the last transition placed at or before this instant.
     AtOrBefore(jiff::Timestamp),
