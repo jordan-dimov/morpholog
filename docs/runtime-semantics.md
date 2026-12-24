@@ -599,9 +599,12 @@ read from, since the snapshot holds neither.
 **Diagnostics keep both levels.** A failing call renders as the named
 condition first and the responsible body conjunct second (`inside
 two_distinct_prior_verifications(...): MatchVerified(...)`), and the
-explanation engine's missing-claims walk descends through the body
-under the call's frame - a gate factored into named conditions reports
-the same directly-missing claims its inline form would.
+same walk names a missing claim from inside the body, under the call's
+frame - a gate factored into named conditions reports
+the same directly-missing claims its inline form would. When the body
+holds and no match fits the call's own arguments, as `linked(x, x)` over
+one `Link(ann, bob)`, the call is what failed: it is named as written,
+and no claim is missing.
 
 **Audit honesty.** Editing a definition changes the meaning of every
 invariant that calls it without changing the invariant's own text, so

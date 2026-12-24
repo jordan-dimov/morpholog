@@ -198,18 +198,14 @@ pub(crate) fn invariant_witness_cases_over(
             | Prop::Neq(..)
             | Prop::Compare { .. }
             | Prop::In(..) => {
-                return Ok(Diagnosis::of(
-                    find_failure(&inv.body, ctx).unwrap_or_else(|| Failure::here(&inv.body, ctx)),
-                ));
+                return Ok(Diagnosis::of(find_failure(&inv.body, ctx, false)));
             }
         };
         let mut diagnosis = Diagnosis::default();
         for_each_case_match(left, ctx, cases, |m| {
             let ext = ctx.with_bindings(m);
             if find_matches(right, &ext)?.is_empty() {
-                let failure =
-                    find_failure(right, &ext).unwrap_or_else(|| Failure::here(right, &ext));
-                diagnosis = Diagnosis::of(failure);
+                diagnosis = Diagnosis::of(find_failure(right, &ext, false));
                 return Ok(false);
             }
             Ok(true)
@@ -284,10 +280,7 @@ pub(crate) fn invariant_witness_over(
         if matches!(inv.body, Prop::Not(_)) {
             return Ok(Diagnosis::default());
         }
-        Ok(Diagnosis::of(
-            crate::eval::find_failure(&inv.body, ctx)
-                .unwrap_or_else(|| Failure::here(&inv.body, ctx)),
-        ))
+        Ok(Diagnosis::of(find_failure(&inv.body, ctx, false)))
     })
 }
 
