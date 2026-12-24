@@ -44,8 +44,8 @@ in the [glossary](#glossary) at the end.
 
 - [Runtime semantics](runtime-semantics.md) - exactly what the rules mean,
   including the table of what each surface form compiles into.
-- [Design history](design-history.md) - which worked example forced each
-  design decision, and why.
+- [Design history](design-history.md) - why each design decision went the way
+  it did, and what was turned down.
 - [Prior art](prior-art.md) - the theory underneath, and what was
   deliberately left out.
 - [Roadmap](roadmap.md) - what comes next, what waits for an example, and

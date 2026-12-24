@@ -128,7 +128,7 @@ Comments and docs earn their place by the same subtraction test as code. This is
 - **rustdoc is the exception** - precise and complete on every public item, since it is the API contract. The WHY-not-WHAT bar is for inline `//` comments, not `///` docs.
 - **One concept, one home.** Each doc has a single role (see [Reference](#reference)); explain a thing where it belongs and link to it rather than restating it - duplicated prose drifts out of sync.
 - **Audience prose evokes the why** (README, `docs/`, example READMEs): lead with the question Morpholog answers, not the feature list.
-- **History compresses as it ages.** `design-history.md` entries distil to Forced-by/Landed stubs once the work settles; git holds the per-PR detail. The cadence is the release: at each one, every entry that landed before the previous release and still runs past roughly 350 words is cut to its stub - keep the decisions and the refutations (what was tried and why it was wrong), drop the blow-by-blow.
+- **Design history holds reasons, not a log.** [`design-history.md`](docs/design-history.md) is arranged by subject. A change adds a few sentences under its subject - what forced it, the decision, and any alternative a reader might propose again - or edits what it overturns. How it works belongs in the page that documents it; measurements belong with the benchmark or on the issue.
 
 ## Adding code
 
