@@ -201,6 +201,7 @@ fn validation_error_display_strings_are_pinned() {
             context: ValidationContext::Invariant {
                 name: "at_most_one".into(),
             },
+            fields: Vec::new(),
         }
         .to_string(),
         "undeclared predicate `Approved` referenced in invariant `at_most_one`"

@@ -209,12 +209,15 @@ fn suggestion_suffix(suggestion: &Option<&'static str>, actual: &PredicateArgKin
 /// every error rather than stopping at the first.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ValidationError {
-    /// A reference names something that is not declared.
-    #[error("undeclared {vocabulary} `{name}` referenced in {context}")]
+    /// A reference names something that is not declared. For the predicate
+    /// a derived claim fills, `fields` are what to declare: its keys, then
+    /// its values, unless two share a name. Empty for any other reference.
+    #[error("undeclared {vocabulary} `{name}` referenced in {context}{}", to_declare(.fields))]
     Undeclared {
         vocabulary: VocabularyKind,
         name: String,
         context: ValidationContext,
+        fields: Vec<String>,
     },
     /// A reference passes a different number of arguments than the
     /// declaration calls for.
@@ -886,6 +889,16 @@ pub enum ValidationError {
         version: u32,
         context: ValidationContext,
     },
+}
+
+fn to_declare(fields: &[String]) -> String {
+    if fields.is_empty() {
+        return String::new();
+    }
+    format!(
+        "; a derived claim needs its predicate declared too, with these fields in this order: {}",
+        fields.join(", ")
+    )
 }
 
 impl std::fmt::Display for ValidationContext {

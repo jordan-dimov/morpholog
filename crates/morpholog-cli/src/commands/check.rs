@@ -105,7 +105,13 @@ pub(crate) async fn run(args: CheckArgs) -> anyhow::Result<()> {
         write!(super::out::stdout(), "{text}")?;
     }
     if let (Some(prepared), true) = (&collected.prepared, args.ir) {
-        return print_ir(prepared.program());
+        print_ir(prepared.program())?;
+    }
+    // Last, so a reader that closed stdout ends the command with no text.
+    if args.database_url.is_none() && std::env::var_os("DATABASE_URL").is_some() {
+        super::out::hint(format_args!(
+            "note: not compared with a database; add --database-url \"$DATABASE_URL\" to do that"
+        ));
     }
     Ok(())
 }

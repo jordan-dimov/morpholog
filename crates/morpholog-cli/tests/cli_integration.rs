@@ -2625,6 +2625,68 @@ async fn run_args_named_commits_with_the_friendly_codec() {
     assert_eq!(receipt["status"], "committed");
 }
 
+/// A rule writes `#day_rate`; the argument is `day_rate`. Written with the
+/// `#` it is another subject, and a valid one, so the act is decided as
+/// sent and stderr says what was probably meant, once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_hash_typed_into_an_argument_is_remarked_on_and_not_refused() {
+    reset_db().await;
+    let file = common::write_fixture(
+        "hashes",
+        "program hashes\n\
+         predicate T(t: Subject, shape: Subject)\n\
+         transformation free(t, shape):\n    admit T(t, shape)\n\
+         transformation gated(t, shape):\n    require g: shape = #day_rate\n    admit T(t, shape)\n",
+    );
+    let path = file.to_str().unwrap();
+    let run = |verb: &str, act: &str, shape: &str, extra: &[&str]| {
+        let args = format!(r#"{{"t":"a","shape":"{shape}"}}"#);
+        let mut argv = vec![verb, path, act, "--actor", "x", "--args-named", &args];
+        argv.extend(extra);
+        run_cli(&argv)
+    };
+    let hint = "hint: the subject `#day_rate` is not the one a rule means by `#day_rate`: \
+                that is `day_rate`, with no `#`";
+
+    let (status, stdout, stderr) = run("propose", "free", "#day_rate", &[]);
+    assert!(status.success(), "{stderr}");
+    let receipt: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        receipt["asserted_claims"][0]["args"][1]["value"], "#day_rate",
+        "the claim is as sent: {receipt}"
+    );
+    assert_eq!(stderr.matches(hint).count(), 1, "{stderr}");
+    for (verb, extra) in [("propose", &[][..]), ("explain", &["--json"])] {
+        let (_, stdout, stderr) = run(verb, "gated", "#day_rate", extra);
+        assert!(stderr.contains(hint), "{verb}: {stderr}");
+        let answer: Value = serde_json::from_str(&stdout).unwrap();
+        assert!(!answer.to_string().contains("hint"), "{answer}");
+    }
+    // Nobody reading the hint is no reason to stop before the database.
+    for (verb, status) in [("propose", "committed"), ("explain", "admissible")] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut argv = vec![verb, path, "free", "--actor", "x", "--args-named"];
+        argv.push(r##"{"t":"b","shape":"#day_rate"}"##);
+        if verb == "explain" {
+            argv.push("--json");
+        }
+        let unread = std::process::Command::new(common::bin())
+            .args(&argv)
+            .stderr(writer)
+            .output()
+            .unwrap();
+        assert!(unread.status.success(), "{verb}: {:?}", unread.status);
+        let answer = String::from_utf8(unread.stdout).unwrap();
+        assert!(answer.contains(status), "{verb}: {answer}");
+    }
+    // The name itself, and what no rule could write after a `#`.
+    for shape in ["day_rate", "#1042", "#day-rate"] {
+        let (status, _, stderr) = run("propose", "free", shape, &[]);
+        assert!(status.success() && !stderr.contains("hint:"), "{stderr}");
+    }
+}
+
 /// Propose `post_simple_entry` with the named codec and expect an error
 /// whose stderr contains every needle. Takes the path so a multi-case test
 /// resets and writes once.

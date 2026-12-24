@@ -13,7 +13,9 @@ use morpholog_postgres::{
 use std::io::Write as _;
 
 use crate::ProposeArgs;
-use crate::commands::args::{CliArgs, decode_args, refused_parameter, with_schema_hint};
+use crate::commands::args::{
+    CliArgs, decode_args, hint_at_a_written_hash, refused_parameter, with_schema_hint,
+};
 use crate::commands::{
     AlreadyReported, CommitOutcomeUnknown, ParsedSource, connect, lookup_transformation,
     parse_or_report, prepare_or_report, print_json,
@@ -156,6 +158,7 @@ async fn prepare(
     };
     let eval_args = decode_args(&prepared.validated(), transformation, codec_input)
         .map_err(|e| RowError::coded(ProposeCode::InvalidArguments, e).hinted(&args.file))?;
+    hint_at_a_written_hash(&eval_args);
     let Some(actor) = args.actor.clone() else {
         return Err(RowError::coded(
             ProposeCode::InvalidRequest,
