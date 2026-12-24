@@ -1,6 +1,7 @@
 use crate::attestation::{AuditAttestation, Proposal};
 use crate::audit::{Operation, OperationKind};
 use crate::compiled::{DeltaStep, Run, Stage};
+use crate::derived::KeyedRead;
 use crate::error::{PgError, classify, classify_checked_query, classify_commit};
 use crate::program::{ExecutionPlan, PgProgram};
 use crate::sql_quote::quote_literal;
@@ -290,6 +291,10 @@ pub(crate) struct ProposalRun {
     drawn_subjects: Vec<Subject>,
     decided_at: jiff::Timestamp,
     phases: Option<ProposalPhases>,
+    /// The rows of each read asked for, in order; none when refused. A run
+    /// is handed out only after its COMMIT, so no other act's are here.
+    #[cfg_attr(not(test), expect(dead_code, reason = "#1057 is a prototype"))]
+    rows: Vec<Vec<ClaimInstance>>,
 }
 
 /// A subject source that remembers what it handed out, in order.
@@ -440,10 +445,47 @@ pub(crate) async fn propose_against_pg_run(
         transition,
         prepared,
         timed,
+        &[],
         async || {},
         async || {},
     )
     .await
+}
+
+/// [`propose_against_pg`] that also hands back the rows of each read in
+/// `wanted`, worked out over the claims the act was decided on and what it
+/// changed. They are read in the act's own transaction, so if it commits
+/// there is an order of the acts in which they are what the record held
+/// straight after this one. The audit log's order can be another: an
+/// overlapping act this one did not see may stand before it there, and an
+/// as-of read then counts it.
+///
+/// A read that fails is an error and nothing commits.
+#[cfg(test)]
+pub(crate) async fn propose_against_pg_reading(
+    pool: &PgPool,
+    program: &PgProgram,
+    proposal: &Proposal,
+    wanted: &[KeyedRead],
+    after_load: impl AsyncFnOnce(),
+    after_decide: impl AsyncFnOnce(),
+) -> Result<(PgProposalOutcome, Vec<Vec<ClaimInstance>>), PgError> {
+    let (transformation, _, _) = resolve(program.prepared(), &proposal.transformation_name)?;
+    let transition = proposal.transition();
+    let run = propose_against_pg_run_pausing(
+        pool,
+        program.execution(),
+        program.execution().reads(),
+        transformation,
+        &transition,
+        program.prepared(),
+        false,
+        wanted,
+        after_load,
+        after_decide,
+    )
+    .await?;
+    Ok((run.outcome, run.rows))
 }
 
 /// [`propose_against_pg`] with a pause after the transaction has read the
@@ -466,6 +508,7 @@ pub(crate) async fn propose_against_pg_pausing(
         &transition,
         program.prepared(),
         false,
+        &[],
         after_load,
         async || {},
     )
@@ -494,6 +537,7 @@ pub(crate) async fn propose_against_pg_holding(
         &transition,
         program.prepared(),
         false,
+        &[],
         async || {},
         after_decide,
     )
@@ -503,7 +547,7 @@ pub(crate) async fn propose_against_pg_holding(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "propose_against_pg_run's arguments and the two pauses"
+    reason = "propose_against_pg_run's arguments, the reads asked for and the two pauses"
 )]
 async fn propose_against_pg_run_pausing(
     pool: &PgPool,
@@ -513,6 +557,7 @@ async fn propose_against_pg_run_pausing(
     transition: &Transition,
     prepared: &PreparedProgram,
     timed: bool,
+    wanted: &[KeyedRead],
     after_load: impl AsyncFnOnce(),
     after_decide: impl AsyncFnOnce(),
 ) -> Result<ProposalRun, PgError> {
@@ -550,6 +595,15 @@ async fn propose_against_pg_run_pausing(
         Ok(written) => (Ok(written), None),
         Err(refused) => (Err(refused.reason), Some(refused.state.unwrap_or(state))),
     };
+    // Before the audit row, which holds the act's place in the log until
+    // it commits.
+    let mut rows = Vec::with_capacity(wanted.len());
+    if decided.is_ok() && !wanted.is_empty() {
+        let program = prepared.validated();
+        for read in wanted {
+            rows.push(read.rows(&mut tx, &program).await?);
+        }
+    }
     let kernel = elapsed(clock) - begin - load;
     after_decide().await;
 
@@ -576,6 +630,7 @@ async fn propose_against_pg_run_pausing(
             kernel,
             finalise,
         }),
+        rows,
     })
 }
 

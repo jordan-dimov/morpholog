@@ -18,6 +18,10 @@ mod fit_race;
 #[cfg(test)]
 mod independent_cases;
 #[cfg(test)]
+mod rows_from_the_act;
+#[cfg(test)]
+mod rows_from_the_act_cost;
+#[cfg(test)]
 mod unique_key_race;
 
 pub use sql_views::{

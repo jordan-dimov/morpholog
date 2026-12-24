@@ -593,7 +593,7 @@ transformation post(entry, number, account, d, c):
     admit Line(entry, number, account, d, c)
 ";
 
-fn programs() -> Vec<Program> {
+pub(crate) fn programs() -> Vec<Program> {
     let mut out: Vec<Program> = [
         SPIKE,
         EDGES,
