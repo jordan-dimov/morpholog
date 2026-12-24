@@ -2,8 +2,8 @@
 //! proposed transition would be admitted or rejected against live state.
 //!
 //! The read-only counterpart of `propose`: same parsing and argument
-//! codec, but it loads the relevant state, runs `morpholog_core::explain`
-//! in memory, and prints the `Explanation` as prose or JSON. With
+//! codec, but it reads the relevant state, runs the kernel in memory, and
+//! prints the `Explanation` as prose or JSON. With
 //! `--acts`, the read-only counterpart of `transact`: the same acts,
 //! explained as one decision.
 //!
@@ -16,7 +16,7 @@ use std::io::Write;
 
 use anyhow::Context;
 use morpholog_core::{Subject, Transition};
-use morpholog_postgres::{PgProgram, explain_acts_against_pg, load_explanation_state};
+use morpholog_postgres::{PgProgram, Proposal, explain_acts_against_pg, explain_against_pg};
 
 use crate::ExplainArgs;
 use crate::commands::args::{CliArgs, decode_args, with_schema_hint};
@@ -47,24 +47,17 @@ pub(crate) async fn run(args: ExplainArgs) -> anyhow::Result<()> {
     let eval_args = decode_args(&prepared.validated(), transformation, codec_input)
         .map_err(|e| with_schema_hint(e, &args.file))?;
 
-    let pool = connect(&args.db.database_url).await?;
-    let (state, decided_at) = load_explanation_state(&pool, &prepared, &transformation.name)
-        .await
-        .context("failed to load scoped pre-state")?
-        .context("the transformation was looked up in this programme")?;
-
-    let transition = Transition {
+    let proposal = Proposal::gateway(&Transition {
         transformation_name: transformation.name.clone(),
         args: eval_args,
         actor: Subject::from(actor.clone()),
-        decided_at: Some(decided_at),
-    };
-
-    let explanation = prepared.explain(
-        &transition,
-        &state,
-        &mut morpholog_postgres::runtime_subjects(),
-    );
+        decided_at: None,
+    });
+    let program = PgProgram::new(prepared);
+    let pool = connect(&args.db.database_url).await?;
+    let explanation = explain_against_pg(&pool, &program, &proposal)
+        .await
+        .context("failed to explain the act")?;
     if args.json {
         print_json(&explanation)
     } else {

@@ -23,6 +23,12 @@
 //! of that parameter's elements. A key a `let` produces is still unknown
 //! here and makes its reads whole.
 //!
+//! A key found later in a conjunction, or a membership test there, also
+//! narrows the patterns before it. That cannot change a decision, but it
+//! drops rows that matched before the conjunction failed, and a refusal
+//! names those. [`ReadPlan::in_order`] keys a pattern only by what comes
+//! before it, for a reader that has a refusal to describe.
+//!
 //! Admits are kept apart from reads: an interpreter needs the admitted
 //! predicates' membership to tell an effective admission from a repeat,
 //! while a route that writes the delta and lets the database say what
@@ -292,7 +298,22 @@ pub struct WholeRead {
 impl ReadPlan {
     pub fn of(transformation: &Transformation, definitions: &[Definition]) -> Self {
         let mut plan = ReadPlan::default();
-        Self::walk(transformation, definitions, &mut plan, None);
+        Self::walk(
+            transformation,
+            definitions,
+            &mut plan,
+            Keyed::EitherWay,
+            None,
+        );
+        plan
+    }
+
+    /// [`ReadPlan::of`] with each pattern keyed only by what comes before
+    /// it, so a load by this plan holds every row the kernel matches on
+    /// its way to the conjunct that fails.
+    pub fn in_order(transformation: &Transformation, definitions: &[Definition]) -> Self {
+        let mut plan = ReadPlan::default();
+        Self::walk(transformation, definitions, &mut plan, Keyed::InOrder, None);
         plan
     }
 
@@ -307,6 +328,7 @@ impl ReadPlan {
             transformation,
             definitions,
             &mut ReadPlan::default(),
+            Keyed::EitherWay,
             Some(&mut trace),
         );
         trace.found
@@ -319,6 +341,7 @@ impl ReadPlan {
         transformation: &Transformation,
         definitions: &[Definition],
         plan: &mut ReadPlan,
+        keyed: Keyed,
         trace: Option<&mut Trace>,
     ) {
         let mut rebound = BTreeSet::new();
@@ -338,6 +361,7 @@ impl ReadPlan {
             rebound,
             let_bound,
             plan,
+            keyed,
             trace,
         };
         for (index, stmt) in transformation.body.iter().enumerate() {
@@ -418,7 +442,17 @@ struct Walker<'a> {
     /// Names a `let` or a `new Subject()` binds: never an element.
     let_bound: BTreeSet<Var>,
     plan: &'a mut ReadPlan,
+    keyed: Keyed,
     trace: Option<&'a mut Trace>,
+}
+
+/// Which way a key travels between the conjuncts of a conjunction.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keyed {
+    /// To the conjuncts after it, and back to the patterns before it.
+    EitherWay,
+    /// Only to the conjuncts after it.
+    InOrder,
 }
 
 /// Where the walk is, and the whole reads found so far, for
@@ -546,7 +580,8 @@ impl Walker<'_> {
     /// membership test, which can raise (`In expects a collection`), and
     /// never to itself. A call in the run makes what its body's patterns
     /// key known to the conjuncts after it only: its body can raise, so
-    /// the run of membership tests stops there.
+    /// the run of membership tests stops there. Under [`Keyed::InOrder`]
+    /// nothing reaches back.
     ///
     /// Also returns what the run makes known, for a reader of the whole
     /// conjunction.
@@ -568,9 +603,14 @@ impl Walker<'_> {
             .position(|c| !matches!(c, Prop::Claim { .. } | Prop::In(..) | Prop::Defined { .. }))
             .unwrap_or(conjuncts.len());
         let mut env = known.clone();
-        for conjunct in &conjuncts[..backward_limit] {
+        let member = |conjunct: &Prop, env: &mut Env| {
             if let Prop::In(Term::Var(x), ValueExpr::Term(Term::Var(source))) = conjunct {
-                self.element(x, source, None, &mut env);
+                self.element(x, source, None, env);
+            }
+        };
+        if self.keyed == Keyed::EitherWay {
+            for conjunct in &conjuncts[..backward_limit] {
+                member(conjunct, &mut env);
             }
         }
         let mut envs = Vec::with_capacity(conjuncts.len());
@@ -585,12 +625,18 @@ impl Walker<'_> {
                 at += 1;
                 continue;
             }
-            let block = conjuncts[at..forward_limit.max(at)]
+            let mut block = conjuncts[at..forward_limit.max(at)]
                 .iter()
                 .take_while(|c| matches!(c, Prop::Claim { .. }))
                 .count();
+            if self.keyed == Keyed::InOrder {
+                block = block.min(1);
+            }
             if block == 0 {
                 envs.push(env.clone());
+                if at < backward_limit {
+                    member(&conjuncts[at], &mut env);
+                }
                 at += 1;
                 continue;
             }

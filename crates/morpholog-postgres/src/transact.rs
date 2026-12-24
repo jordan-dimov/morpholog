@@ -24,8 +24,8 @@ use crate::compiled::DeltaStep;
 use crate::error::{PgError, classify, classify_checked_query, classify_commit};
 use crate::program::PgProgram;
 use crate::propose::{
-    Drawn, LoadScope, Reads, Refusal, decide_act, load_state, record_refusal, resolve,
-    write_acceptance_record,
+    Drawn, LoadScope, Reads, Refusal, decide_act, describing_scope, load_state, record_refusal,
+    resolve, write_acceptance_record,
 };
 use crate::txn::{TxIsolation, begin_authorised_proposal_tx, begin_isolated_tx};
 
@@ -121,7 +121,10 @@ pub async fn propose_all_against_pg(
         transition.decided_at = Some(decided_at);
     }
 
-    let mut state = load_state(&mut tx, &batch_scope(program, &acts, plan.reads())).await?;
+    let scope = batch_scope(&acts, |t, transition| {
+        program.load_scope(t, transition, plan.reads())
+    });
+    let mut state = load_state(&mut tx, &scope).await?;
 
     // The batch runs on one login in one snapshot, so only its own acts
     // can change the policy. When none can, an actor authorised once stays
@@ -155,7 +158,9 @@ pub async fn propose_all_against_pg(
         .await?;
         let written = match decided {
             Ok(written) => written,
-            Err(reason) => return refuse(pool, tx, transformation, transition, reason, row).await,
+            Err(refused) => {
+                return refuse(pool, tx, transformation, transition, refused.reason, row).await;
+            }
         };
         write_acceptance_record(
             &mut tx,
@@ -209,14 +214,13 @@ fn resolve_acts<'a>(
 /// kernel's candidate state, never a reread. A key an act reads through
 /// a predicate an earlier act admits is dropped.
 fn batch_scope(
-    program: &PgProgram,
     acts: &[(&Transformation, Transition)],
-    reads: Reads<'_>,
+    scope_of: impl Fn(&Transformation, &Transition) -> LoadScope,
 ) -> LoadScope {
     let mut scope = LoadScope::default();
     let mut admitted_before = std::collections::BTreeSet::new();
     for (t, transition) in acts {
-        let mut own = program.load_scope(t, transition, reads);
+        let mut own = scope_of(t, transition);
         own.after_admissions_of(&admitted_before);
         scope.union(own);
         for stmt in &t.body {
@@ -248,11 +252,17 @@ pub async fn explain_acts_against_pg(
         .await
         .map_err(classify_checked_query)?;
     crate::fit::require_program_fits(&mut *tx, program.prepared()).await?;
-    let state = load_state(
-        &mut tx,
-        &batch_scope(program, &acts, Reads::BodyAndInvariants),
-    )
-    .await?;
+    let (declared, reads) = (program.prepared().program(), Reads::BodyAndInvariants);
+    let scope = batch_scope(&acts, |t, transition| {
+        describing_scope(
+            t,
+            transition,
+            &declared.invariants,
+            &declared.definitions,
+            reads,
+        )
+    });
+    let state = load_state(&mut tx, &scope).await?;
     tx.rollback().await.map_err(classify)?;
     for (_, transition) in &mut acts {
         transition.decided_at = Some(decided_at.into());
@@ -261,6 +271,18 @@ pub async fn explain_acts_against_pg(
     Ok(program
         .prepared()
         .explain_acts(&transitions, &state, &mut crate::runtime_subjects()))
+}
+
+/// Explain one act: [`explain_acts_against_pg`] of a list of one.
+pub async fn explain_against_pg(
+    pool: &PgPool,
+    program: &PgProgram,
+    proposal: &Proposal,
+) -> Result<Explanation, PgError> {
+    explain_acts_against_pg(pool, program, std::slice::from_ref(proposal))
+        .await?
+        .pop()
+        .ok_or_else(|| PgError::InvalidState("an act was given no explanation".to_string()))
 }
 
 /// Roll the whole batch back, then record the refusing act. Its witness

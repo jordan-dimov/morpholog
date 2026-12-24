@@ -1,10 +1,6 @@
 use crate::error::{PgError, classify, classify_checked_query};
-use crate::propose::{Reads, compute_load_scope};
 use crate::sql_quote::quote_literal;
-use crate::txn::{TxIsolation, begin_isolated_tx};
-use morpholog_core::{
-    ClaimInstance, PredicateArgKind, PredicateName, PreparedProgram, State, TransformationName,
-};
+use morpholog_core::{ClaimInstance, PredicateArgKind, PredicateName};
 use sqlx::PgPool;
 use std::fmt::Write as _;
 use uuid::Uuid;
@@ -290,61 +286,6 @@ pub(crate) fn claims_where_sql(
             AND jsonb_array_length(arguments) <> {declared_arity}) AS found
           ORDER BY asserted_at, predicate_name, arguments::text"
     ))
-}
-
-/// Load the current pre-state a transformation would see, and the
-/// decision time an explanation of it uses: the read-only counterpart of
-/// the load inside [`crate::propose_against_pg`]. Only the predicates the
-/// body reads and the invariants reference are fetched; nothing else can
-/// affect the verdict.
-///
-/// One read-only REPEATABLE READ transaction, not a SERIALIZABLE one:
-/// `explain` shows what would happen and commits nothing. The decision
-/// time is that transaction's start, as a proposal uses its own. It is an
-/// input to the explanation, not a promise about a later proposal, which
-/// starts its own transaction and may decide differently.
-///
-/// The transformation is `prepared`'s own, by name, so the scope always
-/// comes from the same programme's rules. `Ok(None)` when no
-/// transformation has that name.
-pub async fn load_explanation_state(
-    pool: &PgPool,
-    prepared: &PreparedProgram,
-    name: &TransformationName,
-) -> Result<Option<(State, jiff::Timestamp)>, PgError> {
-    let Some(scope) = explanation_scope(prepared, name) else {
-        return Ok(None);
-    };
-    let mut tx = begin_isolated_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
-    let decided_at = sqlx::query_scalar!(r#"SELECT transaction_timestamp() AS "decided_at!""#)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(classify_checked_query)?;
-    crate::fit::require_program_fits(&mut *tx, prepared).await?;
-    let claims = claims_of(claim_reads_in(&mut *tx, &scope).await?);
-    tx.rollback().await.map_err(crate::error::classify)?;
-    Ok(Some((State::from_claims(claims), decided_at.into())))
-}
-
-/// The predicates an explanation of `name` reads. A diagnostic read: the
-/// explanation runs the interpreter, so the invariants' predicates are
-/// loaded whatever the programme's plan.
-fn explanation_scope(prepared: &PreparedProgram, name: &TransformationName) -> Option<Vec<String>> {
-    let transformation = prepared.transformation(name)?;
-    let program = prepared.program();
-    Some(
-        compute_load_scope(
-            transformation,
-            None,
-            &program.invariants,
-            &program.definitions,
-            Reads::BodyAndInvariants,
-        )
-        .predicates()
-        .into_iter()
-        .map(|p| p.to_string())
-        .collect(),
-    )
 }
 
 #[cfg(test)]

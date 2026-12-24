@@ -122,7 +122,7 @@ pub(crate) async fn judge(
     // The kernel judges this probe too, so its invariants' reads load.
     let scope = compute_load_scope(
         transformation,
-        Some(&transition),
+        &transition,
         invariants,
         definitions,
         Reads::BodyAndInvariants,

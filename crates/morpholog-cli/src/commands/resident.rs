@@ -31,7 +31,7 @@ use crate::commands::transact::{Act, decode_acts};
 use crate::commands::{parse_or_report, prepare_or_report};
 use morpholog_cli::envelopes::{ErrorCode, SessionReady};
 use morpholog_core::PreparedProgram;
-use morpholog_postgres::{PgError, PgPool, PgProgram};
+use morpholog_postgres::{PgError, PgPool, PgProgram, Proposal};
 
 pub(crate) enum ResidentFailure {
     Request {
@@ -297,10 +297,10 @@ impl Resident {
     }
 
     /// The one-shot `explain`, answered with its explanation plus this
-    /// request's row: the same decoder as a proposal, the same
-    /// one-statement read of the state, the kernel in memory, nothing
-    /// recorded. A kernel error is a verdict inside the explanation, as
-    /// on the one-shot command; only a failure to read the state aborts.
+    /// request's row: the same decoder and scope as a proposal, the kernel
+    /// in memory, nothing recorded. A kernel error is a verdict inside the
+    /// explanation, as on the one-shot command; only a failure to read the
+    /// state aborts.
     async fn explain(
         &self,
         body: serde_json::Value,
@@ -314,24 +314,19 @@ impl Resident {
             args: body.args,
             args_named: body.args_named,
         };
-        let prepared = self.prepared();
-        let mut transition = decode_row(prepared, batch_row).map_err(row_failure)?;
-        let (state, decided_at) = morpholog_postgres::load_explanation_state(
+        let transition = decode_row(self.prepared(), batch_row).map_err(row_failure)?;
+        let explanation = morpholog_postgres::explain_against_pg(
             &self.pool,
-            prepared,
-            &transition.transformation_name,
+            &self.programme.program,
+            &Proposal::gateway(&transition),
         )
         .await
-        .context("loading the state to explain against")
-        .map_err(ResidentFailure::Operational)?
-        .context("the transformation was looked up in this programme")
-        .map_err(ResidentFailure::Operational)?;
-        transition.decided_at = Some(decided_at);
-        let explanation = prepared.explain(
-            &transition,
-            &state,
-            &mut morpholog_postgres::runtime_subjects(),
-        );
+        .map_err(|e| match e {
+            PgError::ActorPolicyDeclaration { .. } => row_failure(classify_pg_error(e)),
+            e => ResidentFailure::Operational(
+                anyhow::Error::new(e).context("loading the state to explain against"),
+            ),
+        })?;
         let mut envelope = serde_json::to_value(&explanation)
             .context("serialising the explanation")
             .map_err(ResidentFailure::Operational)?;

@@ -1172,6 +1172,41 @@ async fn an_explain_records_nothing_and_answers_as_the_one_shot_command() {
     assert!(child.wait().unwrap().success());
 }
 
+/// A programme whose actor policy the runtime would not recognise is
+/// refused an explanation, as it is refused a proposal, and the session
+/// goes on.
+#[tokio::test]
+async fn an_explain_of_a_programme_no_proposal_can_use_is_a_receipt() {
+    reset_db().await;
+    let fixture = common::write_fixture(
+        "misshapen_policy",
+        "program misshapen_policy\n\n\
+         predicate ActorKind(who: Subject)\n\
+         predicate Thing(id: Subject)\n\n\
+         transformation add(id):\n    admit Thing(id)\n",
+    );
+    let mut child = spawn_session(&fixture.path);
+    let mut stdin = child.stdin.take().unwrap();
+    let recv = lines_of(&mut child);
+    recv.recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the ready line");
+    for (row, op) in ["explain", "propose", "explain"].into_iter().enumerate() {
+        let refused = answer(
+            &mut stdin,
+            &recv,
+            &serde_json::json!({"op": op, "transformation": "add", "actor": "x", "args_named": {"id": "a"}}),
+        );
+        assert_eq!(refused["code"], "not_committed", "{op}: {refused}");
+        assert_eq!(refused["row"], row + 1, "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("ActorKind"),
+            "{refused}"
+        );
+    }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
 /// An explain reads the database, so a session whose database stops
 /// accepting connections aborts on it: no explanation, no receipt.
 #[tokio::test]

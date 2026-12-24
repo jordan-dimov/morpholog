@@ -23,8 +23,8 @@ use morpholog_core::{EvalValue, Transition};
 use morpholog_postgres::testing::AlwaysNonRetryable;
 use morpholog_postgres::{
     CompensationSpec, MisfitKind, PgError, PgPool, PgProgram, PgProposalOutcome, ProcessOutcome,
-    Proposal, declare_fields, explain_acts_against_pg, load_explanation_state,
-    process_one_outbox_row, program_misfits, propose_against_pg, propose_against_pg_timed,
+    Proposal, declare_fields, explain_acts_against_pg, explain_against_pg, process_one_outbox_row,
+    program_misfits, propose_against_pg, propose_against_pg_timed,
     propose_against_pg_with_rejection_state, propose_against_pg_with_trace, propose_all_against_pg,
     provision_least_privilege,
 };
@@ -188,7 +188,7 @@ async fn every_route_refuses_a_programme_that_does_not_fit() {
         ),
         (
             "an explanation",
-            load_explanation_state(&pool, reshaped.prepared(), &"place".into())
+            explain_against_pg(&pool, &reshaped, &order)
                 .await
                 .err()
                 .unwrap(),

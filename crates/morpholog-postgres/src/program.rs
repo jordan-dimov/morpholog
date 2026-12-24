@@ -132,7 +132,7 @@ impl PgProgram {
         let program = self.prepared.program();
         compute_load_scope(
             transformation,
-            Some(transition),
+            transition,
             &program.invariants,
             &program.definitions,
             reads,

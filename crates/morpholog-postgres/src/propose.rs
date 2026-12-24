@@ -531,13 +531,7 @@ async fn propose_against_pg_run_pausing(
     };
     let begin = elapsed(clock);
 
-    let scope = compute_load_scope(
-        transformation,
-        Some(transition),
-        invariants,
-        definitions,
-        reads,
-    );
+    let scope = compute_load_scope(transformation, transition, invariants, definitions, reads);
     let state = load_state(&mut tx, &scope).await?;
     let load = elapsed(clock) - begin;
     after_load().await;
@@ -552,7 +546,10 @@ async fn propose_against_pg_run_pausing(
         &mut Vec::new(),
     )
     .await?;
-    let rejection_state = decided.is_err().then_some(state);
+    let (decided, rejection_state) = match decided {
+        Ok(written) => (Ok(written), None),
+        Err(refused) => (Err(refused.reason), Some(refused.state.unwrap_or(state))),
+    };
     let kernel = elapsed(clock) - begin - load;
     after_decide().await;
 
@@ -683,6 +680,56 @@ async fn check_in_order(
     Ok(None)
 }
 
+/// Why an act was refused. `state` is what the reason was read from, when
+/// that is more than the act was decided on.
+pub(crate) struct Refused {
+    pub(crate) reason: RejectionReason,
+    pub(crate) state: Option<State>,
+}
+
+/// The reason a body refused, as the whole record gives it. The load an
+/// act is decided on may leave out rows that matched before the rule
+/// failed, which the reason names, so they are read here, in the same
+/// transaction, and the body is run again over them. A commit never pays
+/// for this.
+async fn body_refusal(
+    tx: &mut Transaction<'_, Postgres>,
+    prepared: &PreparedProgram,
+    transition: &Transition,
+    draws: &DrawRecord,
+    reason: RejectionReason,
+    steps: &[DeltaStep],
+) -> Result<Refused, PgError> {
+    let (transformation, _, definitions) = resolve(prepared, &transition.transformation_name)?;
+    let scope =
+        |of: fn(
+            &Transformation,
+            &Transition,
+            &[Invariant],
+            &[Definition],
+            Reads<'_>,
+        ) -> LoadScope| { of(transformation, transition, &[], definitions, Reads::BODY) };
+    let wider = scope(describing_scope);
+    if wider == scope(compute_load_scope) {
+        return Ok(Refused {
+            reason,
+            state: None,
+        });
+    }
+    let state = load_state_after(tx, &wider, steps).await?;
+    let again = stage_drawing(prepared, transition, &state, draws.subjects().into_iter())?;
+    let StagedDelta::Rejected { reason } = again.decided else {
+        return Err(PgError::InvalidState(format!(
+            "`{}` was refused on the rows it was decided on and not on more of them; this is a defect in Morpholog",
+            transition.transformation_name
+        )));
+    };
+    Ok(Refused {
+        reason,
+        state: Some(state),
+    })
+}
+
 /// Decide one act inside the open transaction, committing nothing: run
 /// the body, write its delta, check it. The delta joins `steps`, every
 /// one the transaction has written in order.
@@ -694,10 +741,13 @@ pub(crate) async fn decide_act(
     state: &State,
     source: impl SubjectSource,
     steps: &mut Vec<DeltaStep>,
-) -> Result<Drawn<Result<Written, RejectionReason>>, PgError> {
+) -> Result<Drawn<Result<Written, Box<Refused>>>, PgError> {
     let Drawn { decided, draws } = stage_drawing(prepared, transition, state, source)?;
     let decided = match decided {
-        StagedDelta::Rejected { reason } => Err(reason),
+        StagedDelta::Rejected { reason } => {
+            let refused = body_refusal(tx, prepared, transition, &draws, reason, steps).await?;
+            Err(Box::new(refused))
+        }
         StagedDelta::Staged {
             asserted,
             retracted,
@@ -710,7 +760,12 @@ pub(crate) async fn decide_act(
             });
             let refused =
                 check_in_order(tx, plan, &prepared.admission(), state, &written, steps).await?;
-            refused.map_or(Ok(written), Err)
+            refused.map_or(Ok(written), |reason| {
+                Err(Box::new(Refused {
+                    reason,
+                    state: None,
+                }))
+            })
         }
     };
     Ok(Drawn { decided, draws })
@@ -770,9 +825,9 @@ pub(crate) async fn propose_against_pg_with_trace_inner(
     };
 
     // Always interpreted, so the trace shows the specification's own steps.
-    let scope = compute_load_scope(
+    let scope = describing_scope(
         transformation,
-        Some(transition),
+        transition,
         invariants,
         definitions,
         Reads::BodyAndInvariants,
@@ -811,7 +866,7 @@ pub(crate) async fn propose_against_pg_with_trace_inner(
         transformation,
         transition,
         prepared,
-        decided,
+        decided.map_err(|refused| refused.reason),
         &draws,
         &login_role,
     )
@@ -940,22 +995,66 @@ pub(crate) async fn load_state(
     tx: &mut Transaction<'_, Postgres>,
     scope: &LoadScope,
 ) -> Result<State, PgError> {
+    state_of(ordered_rows(tx, scope, "").await?)
+}
+
+/// The rows of `scope`, each once, by predicate and then digest. `also`
+/// names further columns.
+async fn ordered_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: &LoadScope,
+    also: &str,
+) -> Result<Vec<LoadedRow>, PgError> {
     if scope.filters.is_empty() {
-        return Ok(State::default());
+        return Ok(Vec::new());
     }
     refuse_past_bind_limit(scope)?;
-    if scope.patterns() <= PATTERNS_PER_LOAD {
-        return state_of(load_rows(tx, load_sql(scope)?).await?);
-    }
     let mut rows = Vec::new();
-    for part in scope.parts(PATTERNS_PER_LOAD) {
-        rows.extend(load_rows(tx, load_sql(&part)?).await?);
+    if scope.patterns() <= PATTERNS_PER_LOAD {
+        rows = load_rows(tx, load_sql_with(scope, also)?).await?;
+    } else {
+        for part in scope.parts(PATTERNS_PER_LOAD) {
+            rows.extend(load_rows(tx, load_sql_with(&part, also)?).await?);
+        }
+        // Repeats must meet, and each predicate's claims come by digest, as
+        // from one statement. The predicates may come in another order than
+        // the database's collation gives; the kernel reads one at a time.
+        rows.sort_by(|a, b| (&a.predicate, &a.hash).cmp(&(&b.predicate, &b.hash)));
     }
-    // Repeats must meet, and each predicate's claims come by digest, as
-    // from one statement. The predicates may come in another order than
-    // the database's collation gives; the kernel reads one at a time.
-    rows.sort_by(|a, b| (&a.predicate, &a.hash).cmp(&(&b.predicate, &b.hash)));
-    state_of(rows)
+    each_once(&mut rows);
+    Ok(rows)
+}
+
+/// [`load_state`] after the acts of `steps`, which this transaction has
+/// written: their admissions come last, in the order they were made, as
+/// the kernel's candidate state holds them.
+async fn load_state_after(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: &LoadScope,
+    steps: &[DeltaStep],
+) -> Result<State, PgError> {
+    if steps.is_empty() {
+        return load_state(tx, scope).await;
+    }
+    let mut placed = Vec::new();
+    for row in ordered_rows(tx, scope, ", asserted_in").await? {
+        let admitted_by: Uuid = row.row.try_get("asserted_in").map_err(classify)?;
+        let claim = row.claim()?;
+        let place = steps
+            .iter()
+            .position(|step| step.transition_id == admitted_by)
+            .map(|step| {
+                let within = steps[step].asserted.iter().position(|c| *c == claim);
+                (step, within)
+            });
+        placed.push((place, claim));
+    }
+    // Stable, and `None` first: what was there before the acts keeps the
+    // order it was loaded in.
+    placed.sort_by_key(|(place, _)| *place);
+    Ok(State::from_claims(
+        placed.into_iter().map(|(_, claim)| claim).collect(),
+    ))
 }
 
 /// [`load_state`] for a read that shows what it finds: the claims in the
@@ -973,7 +1072,9 @@ pub(crate) async fn load_state_as_asserted(
     let sql = format!(
         "SELECT predicate_name, arguments, arguments_hash FROM (\n{union}\n) AS scope\n ORDER BY asserted_at, predicate_name, arguments::text, arguments_hash"
     );
-    state_of(load_rows(tx, (sql, binds)).await?)
+    let mut rows = load_rows(tx, (sql, binds)).await?;
+    each_once(&mut rows);
+    state_of(rows)
 }
 
 fn refuse_past_bind_limit(scope: &LoadScope) -> Result<(), PgError> {
@@ -1015,33 +1116,49 @@ async fn load_rows(
         .collect()
 }
 
-/// The claims of a load's rows, each once: a repeat is beside the row it
-/// repeats.
-fn state_of(mut rows: Vec<LoadedRow>) -> Result<State, PgError> {
-    rows.dedup_by(|a, b| a.predicate == b.predicate && a.hash == b.hash);
-    let mut claims = Vec::with_capacity(rows.len());
-    for LoadedRow { predicate, row, .. } in rows {
-        let arguments: serde_json::Value = row.try_get("arguments").map_err(classify)?;
+impl LoadedRow {
+    fn claim(self) -> Result<ClaimInstance, PgError> {
+        let arguments: serde_json::Value = self.row.try_get("arguments").map_err(classify)?;
         let args: Vec<EvalValue> = serde_json::from_value(arguments)?;
-        claims.push(ClaimInstance {
-            predicate: PredicateName::from(predicate),
+        Ok(ClaimInstance {
+            predicate: PredicateName::from(self.predicate),
             args,
-        });
+        })
     }
+}
+
+/// Drop the repeats of a row, which sit beside it.
+fn each_once(rows: &mut Vec<LoadedRow>) {
+    rows.dedup_by(|a, b| a.predicate == b.predicate && a.hash == b.hash);
+}
+
+fn state_of(rows: Vec<LoadedRow>) -> Result<State, PgError> {
+    let claims = rows
+        .into_iter()
+        .map(LoadedRow::claim)
+        .collect::<Result<_, _>>()?;
     Ok(State::from_claims(claims))
 }
 
 /// The loader's statement and its bound values, apart so a plan gate can
 /// explain what production runs.
+#[cfg(test)]
 pub(crate) fn load_sql(scope: &LoadScope) -> Result<(String, Vec<serde_json::Value>), PgError> {
-    let (union, binds) = load_union(scope, "")?;
+    load_sql_with(scope, "")
+}
+
+fn load_sql_with(
+    scope: &LoadScope,
+    also: &str,
+) -> Result<(String, Vec<serde_json::Value>), PgError> {
+    let (union, binds) = load_union(scope, also)?;
     // Ordered because a refusal's witness is the first violating match;
     // an unordered scan could explain the same refusal differently between
     // runs. By the primary key, which the index already provides: ordering
     // by `asserted_at` forces a sort (measured ~1.8x propose latency at 20k
     // claims) and depends on history.
     let sql = format!(
-        "SELECT predicate_name, arguments, arguments_hash FROM (\n{union}\n) AS scope\n ORDER BY predicate_name, arguments_hash"
+        "SELECT predicate_name, arguments, arguments_hash{also} FROM (\n{union}\n) AS scope\n ORDER BY predicate_name, arguments_hash"
     );
     Ok((sql, binds))
 }
@@ -1410,6 +1527,7 @@ impl LoadScope {
     }
 
     /// The predicates in scope, whatever their filters.
+    #[cfg(test)]
     pub(crate) fn predicates(&self) -> Vec<PredicateName> {
         self.filters.keys().cloned().collect()
     }
@@ -1497,23 +1615,57 @@ fn key_values(key: &Key, full: &State) -> Vec<EvalValue> {
 ///   keyed the same way (the interpreter decides from its state whether
 ///   an admit changed anything).
 ///
-/// Without a transition the coordinates cannot be resolved, so every
-/// predicate is whole: the diagnostic reads. The promise is equivalence:
-/// proposing against this projection behaves as against full state,
-/// pinned by the scope differential.
+/// The promise is equivalence: proposing against this projection decides
+/// as against full state, pinned by the scope differential. What a
+/// refusal says takes [`describing_scope`].
 pub(crate) fn compute_load_scope(
     transformation: &Transformation,
-    transition: Option<&Transition>,
+    transition: &Transition,
     invariants: &[Invariant],
     definitions: &[Definition],
     reads: Reads<'_>,
 ) -> LoadScope {
-    let plan = ReadPlan::of(transformation, definitions);
-    let resolve =
-        |filter: &ReadFilter| match transition.and_then(|t| filter.resolve(transformation, t)) {
-            Some(patterns) => LoadFilter::Keyed(patterns),
-            None => LoadFilter::Whole,
-        };
+    scope_of_plan(
+        &ReadPlan::of(transformation, definitions),
+        transformation,
+        transition,
+        invariants,
+        definitions,
+        reads,
+    )
+}
+
+/// [`compute_load_scope`] for a load a refusal is described from: it also
+/// holds every row matched before the conjunct that fails.
+pub(crate) fn describing_scope(
+    transformation: &Transformation,
+    transition: &Transition,
+    invariants: &[Invariant],
+    definitions: &[Definition],
+    reads: Reads<'_>,
+) -> LoadScope {
+    scope_of_plan(
+        &ReadPlan::in_order(transformation, definitions),
+        transformation,
+        transition,
+        invariants,
+        definitions,
+        reads,
+    )
+}
+
+fn scope_of_plan(
+    plan: &ReadPlan,
+    transformation: &Transformation,
+    transition: &Transition,
+    invariants: &[Invariant],
+    definitions: &[Definition],
+    reads: Reads<'_>,
+) -> LoadScope {
+    let resolve = |filter: &ReadFilter| match filter.resolve(transformation, transition) {
+        Some(patterns) => LoadFilter::Keyed(patterns),
+        None => LoadFilter::Whole,
+    };
     let mut scope = LoadScope::default();
     for (predicate, filter) in &plan.reads {
         scope.add(predicate.clone(), resolve(filter));

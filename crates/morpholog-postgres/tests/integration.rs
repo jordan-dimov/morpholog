@@ -22,7 +22,7 @@ use morpholog_examples::{
 };
 use morpholog_postgres::{
     PgProposalOutcome, PgTracedOutcome, compute_idempotency_key, list_audit_rows, list_claims,
-    list_derived, list_pending_outbox, load_explanation_state,
+    list_derived, list_pending_outbox,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -2256,44 +2256,6 @@ async fn insurance_claim_settlement_full_chain_through_pg() {
         usage_rows[0].args,
         vec![subj("policy_001"), dec(100_000)],
         "PolicyLimitUsage should show £100k consumed",
-    );
-}
-
-/// `load_explanation_state`, the pre-state load behind `explain`, uses the
-/// same predicate scope as `propose_against_pg`, so an explanation sees
-/// exactly the state a real proposal would.
-#[tokio::test]
-async fn load_explanation_state_loads_only_in_scope_predicates() {
-    let pool = test_pool().await;
-    reset_db(&pool).await;
-
-    // One claim the netting transformation actually reads, and one of a
-    // predicate nothing in the programme references.
-    seed_claims(
-        &pool,
-        &[
-            claim("ApprovedSettlementLine", vec![subj("l1")]),
-            claim("UnrelatedNoise", vec![subj("x")]),
-        ],
-    )
-    .await;
-
-    let (state, _) = load_explanation_state(
-        &pool,
-        common::pg_program(settlement_netting::program()).prepared(),
-        &settlement_netting::create_net_settlement().name,
-    )
-    .await
-    .expect("load_explanation_state should not error")
-    .expect("the programme declares the transformation");
-
-    assert!(
-        common::has_claim(&state, "ApprovedSettlementLine", &[subj("l1")]),
-        "in-scope claim should be loaded"
-    );
-    assert!(
-        !common::has_claim(&state, "UnrelatedNoise", &[subj("x")]),
-        "out-of-scope claim must not be loaded"
     );
 }
 
