@@ -10,7 +10,7 @@ use morpholog_core::{State, Subject, Transition};
 use morpholog_surface::parse_program;
 use morpholog_test_support::narrowing::{Act, SPELLINGS, act, programme};
 
-const RULES: u64 = 300;
+const RULES: u64 = 1_000;
 const ACTS_A_RULE: usize = 30;
 
 #[derive(Debug, PartialEq)]
@@ -47,52 +47,86 @@ fn decided(program: &PreparedProgram, n: usize, act: &Act) -> Answer {
     }
 }
 
+/// What a run covered, so that agreement cannot come of nothing asked.
+#[derive(Debug, Default)]
+struct Seen {
+    rules: u64,
+    by_case: usize,
+    accepted: usize,
+    refused: usize,
+}
+
 #[test]
 fn judging_the_touched_cases_decides_as_the_whole_record_whatever_the_names() {
-    let (mut rules, mut by_case, mut accepted, mut refused) = (0, 0, 0, 0);
-    for seed in 0..RULES {
-        let acts: [Act; ACTS_A_RULE] =
-            std::array::from_fn(|n| act(seed * ACTS_A_RULE as u64 + n as u64));
-        let sources = SPELLINGS.map(|names| programme(seed, &names, &acts));
-        let spelled = sources.each_ref().map(|source| prepared(source));
-        // Some rules are refused by the checks, under every spelling alike.
-        let [Some(program), Some(apart), Some(crossed)] = &spelled else {
-            assert!(spelled.iter().all(Option::is_none), "{sources:#?}");
-            continue;
-        };
-        rules += 1;
-        let bound = program.impact_plans()[0].bounding() == Bounding::Bound;
-        for (n, act) in acts.iter().enumerate() {
-            let answer = decided(program, n, act);
-            for (renamed, source) in [(apart, &sources[1]), (crossed, &sources[2])] {
-                assert_eq!(
-                    decided(renamed, n, act),
-                    answer,
-                    "rule {seed}: the names changed the decision.\n{}\n{source}\n{act:?}",
-                    sources[0],
-                );
+    // Preparing the programmes is most of the time, so the rules are shared
+    // out over the cores.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+    let seen = std::thread::scope(|scope| {
+        let shares: Vec<_> = (0..threads)
+            .map(|first| {
+                scope.spawn(move || {
+                    let mut seen = Seen::default();
+                    for seed in (first..RULES).step_by(threads as usize) {
+                        agree(seed, &mut seen);
+                    }
+                    seen
+                })
+            })
+            .collect();
+        shares.into_iter().fold(Seen::default(), |all, share| {
+            let share = share
+                .join()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e));
+            Seen {
+                rules: all.rules + share.rules,
+                by_case: all.by_case + share.by_case,
+                accepted: all.accepted + share.accepted,
+                refused: all.refused + share.refused,
             }
-            // A bounded check says nothing of a record already broken.
-            if holds(program, &act.before) != Some(true) {
-                continue;
-            }
-            let expected = match holds(program, &act.after) {
-                Some(true) => Answer::Accepted,
-                Some(false) => Answer::Refused,
-                None => continue,
-            };
-            by_case += usize::from(bound);
-            accepted += usize::from(expected == Answer::Accepted);
-            refused += usize::from(expected == Answer::Refused);
+        })
+    });
+    println!("{seen:?}");
+    assert!(seen.rules == RULES && seen.by_case > 10_000, "{seen:?}");
+    assert!(seen.accepted > 10_000 && seen.refused > 2_000, "{seen:?}");
+}
+
+/// One rule and its acts, under each spelling.
+fn agree(seed: u64, seen: &mut Seen) {
+    let acts: [Act; ACTS_A_RULE] =
+        std::array::from_fn(|n| act(seed * ACTS_A_RULE as u64 + n as u64));
+    let sources = SPELLINGS.map(|names| programme(seed, &names, &acts));
+    let spelled = sources.each_ref().map(|source| prepared(source));
+    let [Some(program), Some(apart), Some(crossed)] = &spelled else {
+        panic!("rule {seed} is refused by the checks: {}", sources[0]);
+    };
+    seen.rules += 1;
+    let bound = program.impact_plans()[0].bounding() == Bounding::Bound;
+    for (n, act) in acts.iter().enumerate() {
+        let answer = decided(program, n, act);
+        for (renamed, source) in [(apart, &sources[1]), (crossed, &sources[2])] {
             assert_eq!(
-                answer, expected,
-                "rule {seed}: the whole record says otherwise.\n{}\n{act:?}",
+                decided(renamed, n, act),
+                answer,
+                "rule {seed}: the names changed the decision.\n{}\n{source}\n{act:?}",
                 sources[0],
             );
         }
+        // A bounded check says nothing of a record already broken.
+        if holds(program, &act.before) != Some(true) {
+            continue;
+        }
+        let expected = match holds(program, &act.after) {
+            Some(true) => Answer::Accepted,
+            Some(false) => Answer::Refused,
+            None => continue,
+        };
+        seen.by_case += usize::from(bound);
+        seen.accepted += usize::from(expected == Answer::Accepted);
+        seen.refused += usize::from(expected == Answer::Refused);
+        assert_eq!(
+            answer, expected,
+            "rule {seed}: the whole record says otherwise.\n{}\n{act:?}",
+            sources[0],
+        );
     }
-    let seen = format!("{rules} rules, {by_case} by case, {accepted} accepted, {refused} refused");
-    println!("{seen}");
-    assert!(rules == RULES && by_case > 3_000, "{seen}");
-    assert!(accepted > 1_000 && refused > 500, "{seen}");
 }
