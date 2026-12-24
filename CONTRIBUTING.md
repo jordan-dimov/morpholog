@@ -70,8 +70,8 @@ The script is the list of what runs, and `.github/workflows/ci.yml` runs the sam
 `morpholog serve` keeps an untrusted caller from the record only when the caller is a different OS user from the service. The suites run as one user, so they cannot show that. `scripts/serve_acceptance.sh` does: it creates three OS users and a throwaway PostgreSQL 18 cluster on :55433, bootstraps the closed-loop execution example, and has the agent attack the real binary. It needs root, removes everything it made on exit, and is not in CI. Run it after a change to `serve`, its socket handling, or the actor-assertion path:
 
 ```bash
-cargo build -p morpholog-cli
-sudo bash scripts/serve_acceptance.sh
+cli=$(scripts/shared/built_cli.sh)
+sudo bash scripts/serve_acceptance.sh "$cli"
 ```
 
 ### Public Rust API
