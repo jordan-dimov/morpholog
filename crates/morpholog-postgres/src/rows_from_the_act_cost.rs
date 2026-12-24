@@ -32,12 +32,12 @@ enum Arm {
 /// `resting` orders, each filled once, and one order too large to fill,
 /// in a record that holds five thousand other claims: PostgreSQL scans a
 /// table of a few hundred rows, and then every writer meets every other
-/// whatever it asks. The orders rest at `venues` venues.
+/// whatever it asks. The orders rest at `venues` venues, evenly.
 async fn record(pool: &PgPool, program: &PgProgram, resting: i64, venues: i64) {
     crate::testing::reset_database(pool).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
-         SELECT 'Order', jsonb_build_array(jsonb_build_object('type','subject','value','o' || i), jsonb_build_object('type','subject','value','lse' || i % {venues}), jsonb_build_object('type','decimal','value', CASE i WHEN 0 THEN '1000000' ELSE '10' END)), '00000000-0000-0000-0000-000000000000'::uuid
+         SELECT 'Order', jsonb_build_array(jsonb_build_object('type','subject','value','o' || i), jsonb_build_object('type','subject','value','venue' || i % {venues}), jsonb_build_object('type','decimal','value', CASE i WHEN 0 THEN '1000000' ELSE '10' END)), '00000000-0000-0000-0000-000000000000'::uuid
            FROM generate_series(0, {resting}) AS i
          UNION ALL
          SELECT 'Halted', jsonb_build_array(jsonb_build_object('type','subject','value','v' || i)), '00000000-0000-0000-0000-000000000000'::uuid
@@ -160,9 +160,11 @@ enum Work {
     /// All fill one order, and ask for its state.
     OneOrder,
     /// Each rests orders at a venue of its own, and asks for its book. The
-    /// record has one other venue, so the index on venues is a few pages.
+    /// record's orders rest at those four venues.
     OwnBook,
-    /// The same where the record has a thousand venues.
+    /// The same where they rest at fifty, the writers' four among them.
+    OwnBookOfFifty,
+    /// The same where they rest at a thousand.
     OwnBookOfMany,
     /// Each rests its own orders at one venue, and asks for the venue's
     /// book, which the act itself does not read.
@@ -173,13 +175,16 @@ impl Work {
     fn venues(self) -> i64 {
         match self {
             Work::OwnBookOfMany => 1_000,
-            Work::OwnOrders | Work::OneOrder | Work::OwnBook | Work::OneBook => 1,
+            Work::OwnBookOfFifty => 50,
+            Work::OwnOrders | Work::OneOrder | Work::OwnBook | Work::OneBook => 4,
         }
     }
 }
 
-/// Four writers, each with `ACTS` acts, trying again until each commits.
-async fn burst(pool: &PgPool, arm: Arm, work: Work) -> (usize, Duration) {
+/// Four writers, each with `ACTS` acts, trying again until each commits:
+/// the retries, the time in all, and each act's milliseconds until its
+/// host has what it asked for, retries and all.
+async fn burst(pool: &PgPool, arm: Arm, work: Work) -> (usize, Duration, Vec<f64>) {
     const WRITERS: usize = 4;
     const ACTS: usize = 40;
     let clock = Instant::now();
@@ -190,6 +195,7 @@ async fn burst(pool: &PgPool, arm: Arm, work: Work) -> (usize, Duration) {
             let program = exchange();
             let venue = format!("venue{w}");
             let mut retries = 0usize;
+            let mut waits = Vec::with_capacity(ACTS);
             for i in 0..ACTS {
                 let (own, name) = (format!("w{w}_{}", i / 4), format!("x{w}_{i}"));
                 let (act, asked) = match work {
@@ -198,11 +204,12 @@ async fn burst(pool: &PgPool, arm: Arm, work: Work) -> (usize, Duration) {
                     }
                     Work::OwnOrders => (fill(&name, &own, 1), ("OrderState", own.as_str())),
                     Work::OneOrder => (fill(&name, "o0", 1), ("OrderState", "o0")),
-                    Work::OwnBook | Work::OwnBookOfMany => {
+                    Work::OwnBook | Work::OwnBookOfFifty | Work::OwnBookOfMany => {
                         (rest(&name, &venue), ("Book", venue.as_str()))
                     }
-                    Work::OneBook => (rest(&name, "xetra"), ("Book", "xetra")),
+                    Work::OneBook => (rest(&name, "venue0"), ("Book", "venue0")),
                 };
+                let asked_at = Instant::now();
                 while let Err(e) = run(&pool, &program, arm, &act, asked).await {
                     assert!(
                         matches!(e, PgError::SerializationFailure | PgError::DeadlockDetected),
@@ -211,44 +218,48 @@ async fn burst(pool: &PgPool, arm: Arm, work: Work) -> (usize, Duration) {
                     retries += 1;
                     assert!(retries < 100_000, "the writers never finish");
                 }
+                waits.push(asked_at.elapsed().as_secs_f64() * 1e3);
             }
-            retries
+            (retries, waits)
         }));
     }
-    let mut retries = 0;
+    let (mut retries, mut waits) = (0, Vec::new());
     for writer in writers {
-        retries += writer.await.unwrap();
+        let (its_retries, its_waits) = writer.await.unwrap();
+        retries += its_retries;
+        waits.extend(its_waits);
     }
-    (retries, clock.elapsed())
+    (retries, clock.elapsed(), waits)
 }
 
 async fn retries(work: Work, rounds: usize) {
-    const ARMS: [Arm; 3] = [Arm::Plain, Arm::PlainAgain, Arm::Asking];
+    const ARMS: [Arm; 4] = [Arm::Plain, Arm::PlainAgain, Arm::Asking, Arm::Then];
     let pool = test_pool().await;
     let program = exchange();
-    println!("retries for each 100 commits, each round; median commits a second");
     for resting in RESTING {
-        let mut seen = [const { Vec::<(f64, f64)>::new() }; 3];
+        let mut seen = [const { (Vec::new(), Vec::new(), Vec::new()) }; 4];
         for round in 0..rounds {
             for turn in 0..ARMS.len() {
                 let which = (turn + round) % ARMS.len();
                 record(&pool, &program, resting, work.venues()).await;
-                let (retries, took) = burst(&pool, ARMS[which], work).await;
-                seen[which].push((retries as f64 / 1.6, 160.0 / took.as_secs_f64()));
+                let (retries, took, waits) = burst(&pool, ARMS[which], work).await;
+                seen[which].0.push(retries as f64 / 1.6);
+                seen[which].1.push(160.0 / took.as_secs_f64());
+                seen[which].2.extend(waits);
             }
         }
-        for (arm, seen) in ARMS.iter().zip(&seen) {
-            let mut retries: Vec<f64> = seen.iter().map(|s| s.0).collect();
-            let mut rate: Vec<f64> = seen.iter().map(|s| s.1).collect();
-            retries.sort_by(f64::total_cmp);
-            rate.sort_by(f64::total_cmp);
+        for (arm, (retries, rate, waits)) in ARMS.iter().zip(&mut seen) {
+            for of in [&mut *retries, &mut *rate, &mut *waits] {
+                of.sort_by(f64::total_cmp);
+            }
             println!(
-                "{work:?} {resting:>5} {arm:?}: median {:.1}, mean {:.1}, from {:.1} to {:.1}; {:.0}/s",
-                at(&retries, 0.5),
-                retries.iter().sum::<f64>() / retries.len() as f64,
+                "{work:?} {resting:>5} {arm:?}: retries per 100 {:.1} ({:.1} to {:.1}); {:.0} commits/s; ms median {:.2}, p99 {:.1}",
+                at(retries, 0.5),
                 retries[0],
                 retries[retries.len() - 1],
-                at(&rate, 0.5),
+                at(rate, 0.5),
+                at(waits, 0.5),
+                at(waits, 0.99),
             );
         }
     }
@@ -257,7 +268,7 @@ async fn retries(work: Work, rounds: usize) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement"]
 async fn retries_on_own_orders() {
-    retries(Work::OwnOrders, 16).await;
+    retries(Work::OwnOrders, 12).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -270,6 +281,12 @@ async fn retries_on_one_order() {
 #[ignore = "a measurement"]
 async fn retries_on_own_book() {
     retries(Work::OwnBook, 10).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn retries_on_own_book_of_fifty() {
+    retries(Work::OwnBookOfFifty, 10).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
