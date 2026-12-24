@@ -4433,6 +4433,23 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                     });
                 }
             };
+            // A live view reads a stored number once a row: `OFFSET 0`
+            // keeps the planner from copying it into both the total and
+            // the flag. PostgreSQL gives an aggregate over outer columns
+            // alone to the outer query, so a name from outside the body
+            // is read into a column of the rows it is added up over.
+            let from_outside =
+                matches!(value.as_ref(), ValueExpr::Term(Term::Var(v)) if env.contains_key(v));
+            let rows = format!("{} WHERE {}", from_list(&r), r.conjunction());
+            let (val, kind_test, rows) = if can_meet_foreign && (ctx.live || from_outside) {
+                (
+                    "v".to_string(),
+                    "bool_or(v IS NULL)".to_string(),
+                    format!("(SELECT {val} AS v FROM {rows} OFFSET 0) v"),
+                )
+            } else {
+                (val, kind_test, rows)
+            };
             // Computed once per row of the enclosing scope, so the
             // comparison, the representability test and the kind test
             // read one pass.
@@ -4460,9 +4477,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 // each within it cannot sum past it and cancel later.
                 let aggregate = if computed {
                     format!(
-                        "morpholog.dec_budget_v1(CASE WHEN COALESCE(max(scale({val})), 0) <= 600 OR (SELECT morpholog.rat_sum_v1(morpholog.rat_v1({val})) FROM {} WHERE {} AND ({val}) IS NOT NULL) IS NOT NULL THEN COALESCE(sum({val}), 0::numeric) END)",
-                        from_list(&r),
-                        r.conjunction()
+                        "morpholog.dec_budget_v1(CASE WHEN COALESCE(max(scale({val})), 0) <= 600 OR (SELECT morpholog.rat_sum_v1(morpholog.rat_v1({val})) FROM {rows} WHERE {val} IS NOT NULL) IS NOT NULL THEN COALESCE(sum({val}), 0::numeric) END)"
                     )
                 } else {
                     format!("COALESCE(sum({val}), 0::numeric)")
@@ -4488,19 +4503,9 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 )
             };
             let exact = rat && !ctx.materialise;
-            let rows = format!("{} WHERE {}", from_list(&r), r.conjunction());
-            // A live view's read of a stored number is worth doing once a
-            // row: `OFFSET 0` keeps the planner from copying it into both
-            // the total and the flag.
-            let lateral = if ctx.live && can_meet_foreign && !computed {
-                format!(
-                    "LATERAL (SELECT COALESCE(sum(v), 0::numeric) AS s, COALESCE(bool_or(v IS NULL), false) AS f FROM (SELECT {val} AS v FROM {rows} OFFSET 0) v) {alias}"
-                )
-            } else {
-                format!(
-                    "LATERAL (SELECT {aggregate} AS s, COALESCE({kind_test}, false) AS f FROM {rows}) {alias}"
-                )
-            };
+            let lateral = format!(
+                "LATERAL (SELECT {aggregate} AS s, COALESCE({kind_test}, false) AS f FROM {rows}) {alias}"
+            );
             ctx.pending.push(Pending::Sum(RenderedSum {
                 lateral,
                 body,

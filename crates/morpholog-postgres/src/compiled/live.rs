@@ -665,11 +665,15 @@ fn extremum_value(
             detail: "an extremum body raising before it binds a claim".to_string(),
         });
     }
+    let mut rows = format!("{} WHERE {}", from_list(&r), r.conjunction());
     let (target, kind_test) = match value {
         Term::Var(v) => match r.env.get(v) {
+            // As for a sum: over outer columns alone, PostgreSQL gives the
+            // aggregate to the outer query.
             Some(Bound::Col(col)) => {
                 let (target, foreign) = column_value(col, kind)?;
-                (target, format!("bool_or({foreign})"))
+                rows = format!("(SELECT {target} AS v, {foreign} AS f FROM {rows}) v");
+                ("v.v".to_string(), "bool_or(v.f)".to_string())
             }
             Some(Bound::Lit(value)) => (literal_value(value, kind)?.sql, "false".to_string()),
             None => {
@@ -692,9 +696,7 @@ fn extremum_value(
         ExtremumOp::Min => "min",
     };
     laterals.push(format!(
-        "LATERAL (SELECT {aggregate}({target}) AS m, count(*) AS n, COALESCE({kind_test}, false) AS f FROM {} WHERE {}) {alias}",
-        from_list(&r),
-        r.conjunction()
+        "LATERAL (SELECT {aggregate}({target}) AS m, count(*) AS n, COALESCE({kind_test}, false) AS f FROM {rows}) {alias}"
     ));
     let mut failures: Vec<(String, &'static str)> = lifted
         .probes
