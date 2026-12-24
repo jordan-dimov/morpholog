@@ -17,7 +17,11 @@
 # skipped, and an existing tag is accepted only if it points at the
 # commit the gate recorded.
 #
-# Needs: git, gh (authenticated), jq, cargo, the register database
+# The binary, the register's programme and the public key all come from
+# the commit being released, so the checkout must be clean and at that
+# commit. To resume once main has moved on, check the tag out first.
+#
+# Needs: git, gh (authenticated), jq, python3, cargo, the register database
 # (RELEASE_DATABASE_URL, default postgres:///morpholog_release - not a
 # test database, which the suites reset), and the register's signing
 # key (RELEASE_SIGNING_KEY, default
@@ -32,10 +36,8 @@ esac
 VERSION="${TAG#v}"
 SUBJECT="${TAG//./_}"
 DB="${RELEASE_DATABASE_URL:-postgres:///morpholog_release}"
-MORPH=examples/16_release_governance/release_governance.morph
 NOTES="release-notes/$TAG.md"
 KEY_ID=release-register-1
-PUBLIC_KEY_FILE=examples/16_release_governance/release-register.pub
 SIGNING_KEY="${RELEASE_SIGNING_KEY:-$HOME/.config/morpholog/release-register.pem}"
 RECORD="release-record-$TAG"
 # The first release that published its record; each later one checks
@@ -55,10 +57,18 @@ trap 'rm -rf "$TMPDIR"' EXIT
 die() { echo "error: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
 
-[ -r "$SIGNING_KEY" ] || die "no signing key at $SIGNING_KEY"
+# A git that fails says nothing, which must not read as a clean checkout.
+require_release_checkout() {
+    local head changes
+    head="$(git rev-parse HEAD)" || die "git cannot say which commit this checkout is at"
+    [ "$head" = "$SHA" ] \
+        || die "this checkout is at ${head:0:8}, not at ${SHA:0:8}, the commit $TAG names; check that out and run again"
+    changes="$(git status --porcelain --untracked-files=normal)" \
+        || die "git status failed, so nothing says the working tree is clean"
+    [ -z "$changes" ] || die "the working tree is not clean"
+}
 
-cargo build --quiet --locked -p morpholog-cli
-MORPHOLOG=target/debug/morpholog
+[ -r "$SIGNING_KEY" ] || die "no signing key at $SIGNING_KEY"
 
 # ---------------------------------------------------------------- the commit
 # Version tags only: main-latest is recreated on every push to main, so
@@ -73,25 +83,18 @@ if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
     say "$TAG exists at $SHA; resuming"
 else
     [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || die "not on main"
-    [ -z "$(git status --porcelain)" ] || die "the working tree is not clean"
     [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] \
         || die "main is not origin/main; pull first"
     SHA="$(git rev-parse HEAD)"
 fi
 git merge-base --is-ancestor "$SHA" origin/main || die "$SHA is not on main"
+require_release_checkout
 
 at_sha_version="$(git show "$SHA:Cargo.toml" | sed -n 's/^version = "\(.*\)"$/\1/p' | head -1)"
 [ "$at_sha_version" = "$VERSION" ] \
     || die "Cargo.toml at $SHA says $at_sha_version, not $VERSION"
-if git cat-file -e "$SHA:$NOTES" 2> /dev/null; then
-    notes="$(git show "$SHA:$NOTES")"
-elif git rev-parse -q --verify "refs/tags/$TAG" > /dev/null && [ -f "$NOTES" ]; then
-    # A release tagged before its notes were committed: check what was
-    # published against the file on this branch.
-    notes="$(cat "$NOTES")"
-else
-    die "$NOTES is not in $SHA; it belongs in the bump PR"
-fi
+notes="$(git show "$SHA:$NOTES" 2> /dev/null)" \
+    || die "$NOTES is not in $SHA; it belongs in the bump PR"
 
 # A count of merges stated in the notes must still be true now that the
 # bump PR has landed. Fail rather than rewrite reviewed prose.
@@ -102,6 +105,20 @@ if [ -n "$stated" ] && [ -n "$previous" ]; then
     [ "$stated" = "$actual merges since $previous" ] \
         || die "the notes say '$stated'; it is $actual merges since $previous"
 fi
+
+# ------------------------------------------------ what judges the release
+# Copies of the commit's own files: the run waits for the release workflow,
+# and another build or a switch of branch meanwhile must not change them.
+built="$(scripts/shared/built_cli.sh)" || die "no binary built from $SHA"
+mkdir "$TMPDIR/release"
+MORPHOLOG="$TMPDIR/release/morpholog"
+MORPH="$TMPDIR/release/release_governance.morph"
+PUBLIC_KEY_FILE="$TMPDIR/release/release-register.pub"
+cp "$built" "$MORPHOLOG"
+# Again, since the build takes long enough for the checkout to change.
+require_release_checkout
+git show "$SHA:examples/16_release_governance/release_governance.morph" > "$MORPH"
+git show "$SHA:examples/16_release_governance/release-register.pub" > "$PUBLIC_KEY_FILE"
 
 # ------------------------------------------------------------- the register
 say "register: $DB"

@@ -376,7 +376,10 @@ jobs:
           python-version: "3.12"
 
       - name: Build the CLI
-        run: cargo build -p morpholog-cli --locked
+        id: cli
+        run: |
+          path=$(./scripts/shared/built_cli.sh)
+          echo "path=$path" >> "$GITHUB_OUTPUT"
 
       - name: Client types (pinned mypy, as scripts/python_types.sh names it)
         run: |
@@ -393,13 +396,13 @@ jobs:
 
       - name: Worked embedder end to end (postgres 18)
         env:
-          MORPHOLOG_BIN: ${{ github.workspace }}/target/debug/morpholog
+          MORPHOLOG_BIN: ${{ steps.cli.outputs.path }}
           PGPASSWORD: postgres
         run: python examples/etrm_embedder/etrm_lifecycle.py
 
       - name: Worked embedder end to end (postgres 19)
         env:
-          MORPHOLOG_BIN: ${{ github.workspace }}/target/debug/morpholog
+          MORPHOLOG_BIN: ${{ steps.cli.outputs.path }}
           PGPASSWORD: postgres
           DATABASE_URL: postgres://postgres:postgres@localhost:5433/postgres
         run: python examples/etrm_embedder/etrm_lifecycle.py

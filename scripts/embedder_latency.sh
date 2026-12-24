@@ -33,8 +33,7 @@ fi
 FILE="examples/03_double_entry_ledger/ledger.morph"
 
 echo "building morpholog CLI (release)..."
-cargo build --release -p morpholog-cli -q
-BIN="target/release/morpholog"
+BIN=$(./scripts/shared/built_cli.sh --release)
 
 echo "resetting schema in ${DATABASE_URL}..."
 psql "$DATABASE_URL" -q -c "DROP SCHEMA IF EXISTS morpholog CASCADE"
