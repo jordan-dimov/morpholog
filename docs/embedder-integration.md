@@ -367,7 +367,7 @@ The whole contract in one artefact, with top-level keys `program`, `hash`, `pred
 
 The targeted read of governed state, for building a transition's arguments from claims the embedder did not itself mint (the in-force pointer after a correction, say). `--predicate <Name>` repeats; the result is only claims of the named predicates. Composes with `--as-of` for the historical equivalent - a `transition_id`, or an RFC 3339 timestamp resolved to the last transition placed in the audit order at or before it (`ordered_at`: when the transaction took its place, before it committed) - where it scopes the replay itself rather than filtering afterwards. The transition must be settled, as for the tail's `--after` below: while a transaction ordered before it is still open, the read is refused rather than answering one way now and another once that transaction commits. A timestamp is answered once no open transaction can be placed at or before it and the instant has passed; until then it is refused as `InstantNotSettled`. Deciding that moves the ordering clock, which is a write. Both forms run against the primary: settlement is read off the orders held open on the connected server, and a standby does not see the primary's, so it cannot tell a final prefix from one still being written.
 
-`--as-of` is the record's own time: what had been committed by then. A contract's effective dates are not that clock. They are ordinary fields on the claims: `effective by (keys) on (date)` gives the version in force on a date, and what had happened by a business date is the claims whose date field is on or before it, for example a `WHERE` on that column in the generated views. Together the two answer what was known by a commit about what was in force on a date.
+`--as-of` is the record's own time: what the log held by then, in its order. A contract's effective dates are not that clock. They are ordinary fields on the claims: `effective by (keys) on (date)` gives the version in force on a date, and what had happened by a business date is the claims whose date field is on or before it, for example a `WHERE` on that column in the generated views. Together the two answer what was known by a commit about what was in force on a date.
 
 Stdout is a JSON array of claim objects, each `{"predicate": "<Name>", "args": [<tagged values>], "asserted_in": "<transition_id>"}` - the same tagged-value encoding as the `--args` codec and intent payloads. An unknown predicate name yields an empty array, not an error: the claims table is the authority, not any one programme's vocabulary, so a typo is indistinguishable from a true zero by design.
 
@@ -454,7 +454,7 @@ A reader may skip the control rows by name and rely on it. A row is a control ro
 
 **`semantics_version`** names the contract the programme ran under: the kernel's `SEMANTICS_VERSION` when the row committed, an integer from 1. With `model_hash` it says which rules, under which meaning, admitted the row. It is inside the Merkle leaf (a fifth encoding, chosen by presence, and only on a row that also names its programme). It is evidence, not a compatibility check: verification proves a row with any version authentic, and only something that re-executes the decision needs to implement that version. Rows from before migration 021 carry none; the migration never backfills them (an absent version means it was not recorded, not version 1), and refuses any new row without one.
 
-**`drawn_subjects`** lists the subjects the act drew from `new Subject()`, in draw order, as plain strings: with the history before the row and the fields above, every input the decision read, so, with the authenticated history and a programme and semantics implementation matching the row, the commit can be re-run exactly. It is an empty list when the act drew nothing, and includes draws whose value appears in no admitted claim. It is inside the Merkle leaf (a sixth encoding, chosen by presence, and only on a row that also names its semantics). Rows from before migration 022 carry none, and the migration never backfills them; an absent list means the draws were not recorded, and it refuses any new row without one.
+**`drawn_subjects`** lists the subjects the act drew from `new Subject()`, in draw order, as plain strings. They are the last of a decision's inputs besides the state it read: given that state, and a programme and semantics implementation matching the row, the commit can be re-run exactly. The state is the rows before it in the log only for a commit that overlapped no other: see [what the record says about a decision](#what-the-record-says-about-a-decision). It is an empty list when the act drew nothing, and includes draws whose value appears in no admitted claim. It is inside the Merkle leaf (a sixth encoding, chosen by presence, and only on a row that also names its semantics). Rows from before migration 022 carry none, and the migration never backfills them; an absent list means the draws were not recorded, and it refuses any new row without one.
 
 ### `morpholog inspect outbox`
 
@@ -741,13 +741,38 @@ The report ends with `final_record`: the rules the record breaks as it stands, e
 
 Rehearse when the pinned binary moves, not only when the programme does. The programme hash names the rules, not what a binary makes of them, so a new release can decide a committed proposal differently under the same hash. A CI that rehearses on change should key on the binary pin as well as the hash.
 
-Two limits, which the report's `contract` line (`canonical_audit_prefix_v1`) names. The prefix state is each row's recorded operations applied in the one audit order, `(audit_order, act_ordinal)`. That order is the order of effects, taken when each transaction wrote its first audit row, not the order in which each decision saw the state: a proposal that read a claim, then committed after another that removed it, sorts after the removal, so re-deciding it against its prefix can find the claim gone. For a serial history the two coincide. `evaluate` reconstructs state the same way and carries the same limit, and its `--train-until <timestamp>` splits by each row's instant as its snapshot holds the log, settled or not. And it compares whole programmes: a candidate built on a newer baseline carries that baseline's other changes, and a refusal by one of them is a true answer about the candidate, not about the amendment you meant to measure. To measure one rule, build the candidate from the programme that admitted the rows plus that rule alone. The log holds admitted history only: a rehearsal says what the candidate would have refused, never what demand there was, and nothing about proposals it has not seen. A row admitted under another semantics version is still rehearsed under this binary's, which the report states beside each row's; that is the question asked, not a reproduction of the original decision.
+Two limits, which the report's `contract` line (`canonical_audit_prefix_v1`) names. The prefix state is each row's recorded operations applied in the one audit order, `(audit_order, act_ordinal)`. That is not always the state the decision read: see [what the record says about a decision](#what-the-record-says-about-a-decision). `evaluate` reconstructs state the same way and carries the same limit, and its `--train-until <timestamp>` splits by each row's instant as its snapshot holds the log, settled or not. And it compares whole programmes: a candidate built on a newer baseline carries that baseline's other changes, and a refusal by one of them is a true answer about the candidate, not about the amendment you meant to measure. To measure one rule, build the candidate from the programme that admitted the rows plus that rule alone. The log holds admitted history only: a rehearsal says what the candidate would have refused, never what demand there was, and nothing about proposals it has not seen. A row admitted under another semantics version is still rehearsed under this binary's, which the report states beside each row's; that is the question asked, not a reproduction of the original decision.
 
 A reshape is refused: see [a predicate's shape, once there is history](#a-predicates-shape-once-there-is-history). `check --database-url` says so before the deploy, and every proposal after it.
 
 Then run the deploy sequence below with the new programme. A new rule can need new indexes, and a generated client pinned to the old model hash refuses the new programme until it is regenerated.
 
 `crates/morpholog-cli/tests/ledger_across_programmes.rs` runs each of these on one ledger; `rehearse_e2e.rs` runs every rehearsal class over another.
+
+### What the record says about a decision
+
+The audit log says exactly what each commit changed. It does not always say what the commit's decision read.
+
+Two proposals can overlap. One halts a venue; the other, which began before that was committed, rests an order there. PostgreSQL accepts both, because there is an order in which they make sense: the order first, then the halt. But the log is in the order the effects were written, and it can put the halt first. Nothing in it says that the order's decision never saw the halt.
+
+This section is about rows written since migration 027, which came with v0.0.17. A database made since then has no others. Older rows record what each act proposed, not what it changed, and their order is not certain, so none of the guarantees below reaches them. The claims as they stood at the migration are on record, and `audit verify` can answer `indeterminate` when the older rows do not lead to them.
+
+What you can rely on:
+
+- **The effects are exact.** Applying the rows in order rebuilds the claims, overlap or not. That is what `audit verify` checks.
+- **A decision read nothing from after its own row.** Every commit it saw stands before it in the log. Some commits that stand before it, it may not have seen.
+- **Its gates held in the state it read.** If an act must `require` a named claim, and the row's arguments name that claim, then the claim was there when the act was decided.
+
+What you cannot conclude:
+
+- **The rows before a commit are not proof of what it read.** They are, if it overlapped no other proposal, but the log does not record whether it did. Its times do not settle it either: a commit can begin after another took its place in the log and still not see it.
+- **`rehearse` is not a re-enactment.** It decides each act again, gates and all, from the state the rows before it build. `would_reject` under the programme that admitted the row does not show it was wrongly admitted, and `same` does not show it read those rows.
+- **`evaluate` does not decide the act again.** It applies the row's recorded changes to that same state, and asks which of the new invariants the result breaks. So `would_refuse` is about the record as the log orders it, not about what the act was decided on.
+- **`--as-of` a transition is a place in the log.** It can count a commit that the transition's decision never saw.
+
+If you will need to show what a decision rested on, make it part of the act: pass the claim's identifier as an argument, require the claim, and admit a claim that names it. The covenant test in [the developer introduction](developer-intro.md) does this with the figure it used.
+
+`crates/morpholog-postgres/tests/decision_context.rs` builds two histories, one where the act saw the halt and one where it did not, whose logs are the same row for row.
 
 ## The deploy sequence
 
