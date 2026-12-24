@@ -2135,7 +2135,7 @@ pub(crate) fn resolve_term_shared(
 /// Found in one descent, so the rendering and the values always blame
 /// the same iteration.
 pub(crate) struct Failure {
-    pub(crate) rendered: String,
+    pub(crate) rendered: Option<String>,
     /// Bindings in scope at the failure. Inside a definition body these
     /// are its parameters, matching the names in the rendering.
     pub(crate) bindings: Bindings,
@@ -2150,14 +2150,36 @@ pub(crate) struct Failure {
     pub(crate) missing: Option<RenderedClaim>,
 }
 
+/// Only a traced gate needs text. Under an implication or a quantifier
+/// it still names the failing part, but no one claim is directly missing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Detail {
+    Witness,
+    Part,
+    Direct,
+}
+
+impl Detail {
+    fn indirect(self) -> Self {
+        match self {
+            Self::Witness => Self::Witness,
+            Self::Part | Self::Direct => Self::Part,
+        }
+    }
+}
+
 impl Failure {
-    pub(crate) fn here(prop: &Prop, ctx: &EvalContext<'_>) -> Self {
+    fn here(prop: &Prop, ctx: &EvalContext<'_>, detail: Detail) -> Self {
         Self {
-            rendered: crate::format::format_prop_inline(prop),
+            rendered: None,
             bindings: ctx.bindings.clone(),
             compared: compared_at(prop, ctx),
             compared_branches: compared_branches_at(prop, ctx),
-            missing: render_claim(prop, ctx),
+            missing: if detail == Detail::Direct {
+                render_claim(prop, ctx)
+            } else {
+                None
+            },
         }
     }
 }
@@ -2216,6 +2238,25 @@ pub(crate) fn compared_at(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Compared
     })
 }
 
+/// A refusal always needs the witness and comparisons. Only a trace
+/// needs the failing part and any directly missing claim.
+pub(crate) fn find_failure(prop: &Prop, ctx: &EvalContext<'_>, trace: bool) -> Failure {
+    let detail = if trace {
+        Detail::Direct
+    } else {
+        Detail::Witness
+    };
+    descend(prop, ctx, detail).unwrap_or_else(|| Failure::here(prop, ctx, detail))
+}
+
+/// Blame this part itself when there is no finer diagnosis.
+fn blame(prop: &Prop, ctx: &EvalContext<'_>, detail: Detail) -> Failure {
+    descend(prop, ctx, detail).unwrap_or_else(|| Failure {
+        rendered: (detail != Detail::Witness).then(|| crate::format::format_prop_inline(prop)),
+        ..Failure::here(prop, ctx, detail)
+    })
+}
+
 /// Descend to the most specific failing sub-expression, carrying the
 /// binding context; `None` when no drill-down applies.
 ///
@@ -2240,7 +2281,7 @@ pub(crate) fn compared_at(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Compared
 ///
 /// A failure reached through an implication or a `forall` carries no
 /// missing claim: another case, or a false condition, would do as well.
-pub(crate) fn find_failure(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Failure> {
+fn descend(prop: &Prop, ctx: &EvalContext<'_>, detail: Detail) -> Option<Failure> {
     match prop {
         Prop::And(conjuncts) => {
             // Thread bindings as `find_conjunction` does. Checking each
@@ -2258,10 +2299,7 @@ pub(crate) fn find_failure(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Failure
                     // first surviving binding context.
                     let failing_bindings = current.first().unwrap_or(ctx.bindings);
                     let failing_ctx = ctx.with_bindings(failing_bindings);
-                    return Some(
-                        find_failure(c, &failing_ctx)
-                            .unwrap_or_else(|| Failure::here(c, &failing_ctx)),
-                    );
+                    return Some(blame(c, &failing_ctx, detail));
                 }
                 current = next;
             }
@@ -2279,12 +2317,7 @@ pub(crate) fn find_failure(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Failure
                 let ext_ctx = ctx.with_bindings(ext);
                 let right_matches = find_matches(right, &ext_ctx).ok()?;
                 if right_matches.is_empty() {
-                    let inner = find_failure(right, &ext_ctx)
-                        .unwrap_or_else(|| Failure::here(right, &ext_ctx));
-                    return Some(Failure {
-                        missing: None,
-                        ..inner
-                    });
+                    return Some(blame(right, &ext_ctx, detail.indirect()));
                 }
             }
             None
@@ -2301,12 +2334,7 @@ pub(crate) fn find_failure(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Failure
                 let ext_ctx = ctx.with_bindings(ext);
                 let body_matches = find_matches(body, &ext_ctx).ok()?;
                 if body_matches.is_empty() {
-                    let inner = find_failure(body, &ext_ctx)
-                        .unwrap_or_else(|| Failure::here(body, &ext_ctx));
-                    return Some(Failure {
-                        missing: None,
-                        ..inner
-                    });
+                    return Some(blame(body, &ext_ctx, detail.indirect()));
                 }
             }
             None
@@ -2323,22 +2351,22 @@ pub(crate) fn find_failure(prop: &Prop, ctx: &EvalContext<'_>) -> Option<Failure
             let body = def.body.as_prop()?;
             let frame = definition_call_frame(def, args, ctx).ok()?;
             let body_ctx = ctx.enter_definition(&frame);
-            // The body held, so it was the call's own arguments that no
-            // match fitted, as `linked(x, x)` over `Link(ann, bob)`: the
-            // call is what failed, and nothing in the body is missing.
-            if !find_matches(body, &body_ctx).ok()?.is_empty() {
+            // Only a repeated unbound variable can discard a body match
+            // on projection, as in `linked(x, x)` over `Link(ann, bob)`. In
+            // every other case we already know the body failed.
+            let repeated = args.iter().enumerate().any(|(i, arg)| {
+                let Term::Var(v) = arg else { return false };
+                !ctx.bindings.contains_key(v) && args[..i].contains(arg)
+            });
+            if repeated && !find_matches(body, &body_ctx).ok()?.is_empty() {
                 return None;
             }
-            let inner =
-                find_failure(body, &body_ctx).unwrap_or_else(|| Failure::here(body, &body_ctx));
-            Some(Failure {
-                rendered: format!(
-                    "inside {}: {}",
-                    crate::format::format_prop_inline(prop),
-                    inner.rendered
-                ),
-                ..inner
-            })
+            let mut inner = blame(body, &body_ctx, detail);
+            if let Some(part) = &mut inner.rendered {
+                let call = crate::format::format_prop_inline(prop);
+                *part = format!("inside {call}: {part}");
+            }
+            Some(inner)
         }
         // No useful drill-down for these:
         Prop::Not(_)

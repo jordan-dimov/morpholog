@@ -15,15 +15,15 @@ use crate::admission::{Admission, EffectiveDelta, effective_delta};
 use crate::definitions::DefinitionTable;
 use crate::derive::{eval_invariant_over, sorted_witness};
 use crate::eval::{
-    EvalContext, EvalError, Failure, Memo, RenderedClaim, eval_value, find_failure, find_matches,
+    EvalContext, EvalError, Memo, RenderedClaim, eval_value, find_failure, find_matches,
     matching_claims, resolve_term,
 };
 use crate::format;
 use crate::impact::Impact;
 use crate::ir::{
     ArgDecl, Claim, DeclaredKind, Definition, Intent, IntentName, Invariant, InvariantName,
-    LoopBinding, PredicateName, Prop, RuleName, Stmt, Subject, Term, Transformation,
-    TransformationName, ValueExpr, Var,
+    LoopBinding, PredicateName, RuleName, Stmt, Subject, Term, Transformation, TransformationName,
+    ValueExpr, Var,
 };
 use crate::state::{
     Bindings, Bound, Candidate, ClaimInstance, EvalValue, IntentInstance, State, StateRef,
@@ -397,15 +397,6 @@ fn holds_row(fields: &[ArgDecl], value: &EvalValue) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// Why a refused gate failed, and its failing part when that is more
-/// specific than the whole gate.
-fn gate_failure(expr: &Prop, ctx: &EvalContext<'_>) -> (Option<String>, Failure) {
-    match find_failure(expr, ctx) {
-        Some(failure) => (Some(failure.rendered.clone()), failure),
-        None => (None, Failure::here(expr, ctx)),
-    }
 }
 
 pub(crate) enum StmtOutcome {
@@ -1137,7 +1128,7 @@ pub(crate) fn execute_stmt(
                 // One descent names the failing part, the bindings it
                 // failed under and the claim it is missing, so the trace
                 // and the witness agree.
-                let (failing, failure) = gate_failure(expr, &ctx);
+                let failure = find_failure(expr, &ctx, trace.is_on());
                 let reason = RejectionReason::Require {
                     name: name.clone(),
                     rendered: rendered.clone(),
@@ -1151,7 +1142,7 @@ pub(crate) fn execute_stmt(
                         name: name.as_ref().map(ToString::to_string),
                         outcome: RequireOutcome::Rejected {
                             reason: reason.to_string(),
-                            failing_sub_expression: failing,
+                            failing_sub_expression: failure.rendered,
                             directly_missing_claims: failure.missing.into_iter().collect(),
                         },
                     });
@@ -1179,13 +1170,13 @@ pub(crate) fn execute_stmt(
             match matches.len() {
                 0 => {
                     let rendered = format::format_prop_inline(expr);
-                    let (failing, failure) = gate_failure(expr, &ctx);
+                    let failure = find_failure(expr, &ctx, trace.is_on());
                     if trace.is_on() {
                         trace.push(TraceEntry::BindOne {
                             expression: rendered.clone(),
                             name: name.as_ref().map(ToString::to_string),
                             outcome: BindOneOutcome::NoMatch {
-                                failing_sub_expression: failing,
+                                failing_sub_expression: failure.rendered,
                                 directly_missing_claims: failure.missing.into_iter().collect(),
                             },
                         });
