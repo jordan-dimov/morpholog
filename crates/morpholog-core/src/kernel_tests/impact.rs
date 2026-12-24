@@ -233,6 +233,44 @@ fn a_case_variable_composes_through_nested_calls_and_a_literal_guards() {
     );
 }
 
+/// A pattern that fixes a field to a value is reached by every claim that
+/// holds an equal one, however it is spelled, whatever its kind.
+#[test]
+fn a_literal_of_any_kind_guards_by_its_value() {
+    use rust_decimal::Decimal;
+    let of_kind = [
+        (
+            Value::Bool(true),
+            [EvalValue::Bool(true), EvalValue::Bool(false)],
+        ),
+        (
+            Value::Decimal(Decimal::ONE.into()),
+            [EvalValue::Decimal(Decimal::new(100, 2)), dec(2)],
+        ),
+        (Value::Subject("t".into()), [subj("t"), subj("s")]),
+    ];
+    for (literal, [same, other]) in of_kind {
+        let inv = invariant(
+            "marked",
+            implies(
+                claim("A", vec![var("x")]),
+                claim("Mark", vec![var("x"), Term::Literal(literal)]),
+            ),
+        );
+        let mark = |x: &str, v: &EvalValue| claim_instance("Mark", &[subj(x), v.clone()]);
+        let universe = [
+            claim_instance("A", &[subj("a")]),
+            claim_instance("A", &[subj("b")]),
+            mark("a", &same),
+            mark("b", &same),
+            mark("a", &other),
+        ];
+        assert_never_narrower(&inv, &[], &universe);
+        let plan = ImpactPlan::with_definitions(&inv, &[]);
+        assert_eq!(admitted(&plan, mark("a", &other)), Impact::Untouched);
+    }
+}
+
 /// One case variable passed twice must agree with itself: a claim whose
 /// two positions differ can reach no case.
 #[test]
@@ -265,6 +303,35 @@ fn a_repeated_argument_binds_both_parameters_to_one_case() {
         Impact::Bounded(vec![case(&[("x", subj("a"))])])
     );
     assert_eq!(admitted(&plan, pair("a", "b")), Impact::Bounded(vec![]));
+}
+
+/// A pattern a claim cannot match says nothing of the patterns after it:
+/// a pair of two things is no pair of one with itself, and still counts
+/// among the first one's pairs.
+#[test]
+fn a_claim_one_pattern_cannot_match_still_reaches_the_next() {
+    use crate::ir_builder::{exists, neq};
+    let inv = invariant(
+        "paired_beyond_itself",
+        implies(
+            claim("Pair", vec![var("x"), var("x")]),
+            exists(
+                "y",
+                and(vec![
+                    claim("Pair", vec![var("x"), var("y")]),
+                    neq(var("y"), var("x")),
+                ]),
+            ),
+        ),
+    );
+    let pair = |p: &str, q: &str| claim_instance("Pair", &[subj(p), subj(q)]);
+    let universe = [
+        pair("a", "a"),
+        pair("a", "b"),
+        pair("b", "a"),
+        pair("b", "b"),
+    ];
+    assert_never_narrower(&inv, &[], &universe);
 }
 
 /// A wildcard argument or a variable that is not a case variable leaves

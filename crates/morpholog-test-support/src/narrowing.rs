@@ -3,9 +3,11 @@
 //! whole record does.
 //!
 //! The rules reach for what narrowing finds hard: a quantity in the rule
-//! spelled another way in the act, a condition called twice, an aggregate
-//! or a test before the claim that binds its name, and acts that touch
-//! more than 32 cases. One seed gives one programme, whose bound names the
+//! spelled another way in the act, a condition called twice or through
+//! another, one name given to two parameters, an aggregate or a test before
+//! the claim that binds its name, an aggregate over a join or a condition,
+//! and acts that touch more than 32 cases or take one claim of a case and
+//! give another. One seed gives one programme, whose bound names the
 //! caller picks, since a name must change nothing.
 
 use crate::{claim_instance, coll, date, qty, subj};
@@ -86,7 +88,7 @@ const DATES: [&str; 3] = ["2026-05-01", "2026-06-30", "2026-07-01"];
 /// A test of `v`, or of both variables: a condition's call, or its like
 /// written out. None binds a name.
 fn test(draws: &mut Draws, v: &str, w: &str) -> String {
-    match draws.below(13) {
+    match draws.below(22) {
         0..=2 => format!("cleared({v})"),
         3 => format!("busy({v})"),
         4 => format!("vouched({v})"),
@@ -97,17 +99,43 @@ fn test(draws: &mut Draws, v: &str, w: &str) -> String {
         9 => format!("(exists by: Ban({v}, by))"),
         10 => format!("5 USD < sum(fee | Fee({v}, fee))"),
         11 => format!("max(on | Filed({v}, on)) before @2026-06-30"),
+        12 => format!("settled({v}, {w})"),
+        13 => format!("not settled({w}, {v})"),
+        14 => format!("settled(#p1, {v})"),
+        15 => format!("selfish({v})"),
+        16 => format!("linked({v}, {v})"),
+        17 => format!("sum(1 | Pays({v}, _)) < 2"),
+        18 => format!("sum(fee | linked({v}, z) and Fee(z, fee)) < 9 USD"),
+        19 => format!("suspect({v}, {w})"),
+        20 => format!("backed({v})"),
         _ => format!("not late({v})"),
     }
 }
 
+/// A test only a bound name may be given: a figure's call is refused
+/// before its arguments have values.
+fn test_of_bound(draws: &mut Draws, v: &str, w: &str) -> String {
+    match draws.below(14) {
+        0 => format!("fees({v}) < 9 USD"),
+        1 => format!("owed({v}, {w}) < 13 USD"),
+        2 => format!("owed({v}, {v}) < 13 USD"),
+        3 => format!("fees({v}) <= fees({w})"),
+        4 | 5 => format!("Pays({w}, {v})"),
+        _ => test(draws, v, w),
+    }
+}
+
 fn rule(draws: &mut Draws, [a, b]: [&str; 2]) -> String {
-    let (binding, w, over_rest) = match draws.below(10) {
+    let (binding, w, over_rest) = match draws.below(14) {
         0 | 1 => (format!("Pays({a}, {b})"), b, None),
         2 => (format!("Pays({a}, {b}) and Party({b})"), b, None),
         3 | 4 => (format!("Party({a}) and Pays({a}, {b})"), b, None),
         5 => (format!("Party({a})"), a, None),
         6 => (format!("Fee({a}, {} USD)", draws.one(&AMOUNTS)), a, None),
+        9 => (format!("Pays({a}, {b}) and Pays({b}, {a})"), b, None),
+        10 => (format!("Pays({a}, {a})"), a, None),
+        11 => (format!("Pays({a}, {b}) and Pays({b}, _)"), b, None),
+        12 => (format!("Fee({a}, fee) and Fee({b}, fee)"), b, None),
         7 | 8 => (
             format!("Party({a}) and Fee({a}, fee)"),
             a,
@@ -121,24 +149,23 @@ fn rule(draws: &mut Draws, [a, b]: [&str; 2]) -> String {
     };
     let mut antecedent = binding;
     if draws.chance(40) {
-        let extra = test(draws, a, w);
         antecedent = if draws.chance(60) {
-            format!("{extra} and {antecedent}")
+            format!("{} and {antecedent}", test(draws, a, w))
         } else {
-            format!("{antecedent} and {extra}")
+            format!("{antecedent} and {}", test_of_bound(draws, a, w))
         };
     }
     if draws.chance(15) {
         return format!("not ({antecedent})");
     }
-    let first = test(draws, a, w);
+    let first = test_of_bound(draws, a, w);
     let consequent = match (draws.below(4), over_rest) {
         // What one match of a case binds beyond the case.
         (0 | 1, Some(over_rest)) => over_rest.to_string(),
         // The same condition called of each variable.
         (0 | 1, None) if w != a => format!("cleared({a}) and cleared({w})"),
-        (2, _) => format!("{first} and {}", test(draws, w, a)),
-        (3, _) => format!("({first} or {})", test(draws, w, a)),
+        (2, _) => format!("{first} and {}", test_of_bound(draws, w, a)),
+        (3, _) => format!("({first} or {})", test_of_bound(draws, w, a)),
         _ => first,
     };
     format!("{antecedent} implies {consequent}")
@@ -150,7 +177,13 @@ fn conditions([q, r]: [&str; 2], s: &str) -> String {
          define busy({q}):\n    5 USD < sum(fee | Fee({q}, fee)) and Party({q})\n\n\
          define late({q}):\n    @2026-06-30 before max(on | Filed({q}, on)) and Party({q})\n\n\
          define vouched({q}):\n    Ban({q}, {s}) and Party({s})\n\n\
-         define linked({q}, {r}):\n    Pays({q}, {r}) or Pays({r}, {q})\n\n"
+         define linked({q}, {r}):\n    Pays({q}, {r}) or Pays({r}, {q})\n\n\
+         define settled({q}, {r}):\n    linked({r}, {q}) and cleared({q})\n\n\
+         define selfish({q}):\n    settled({q}, {q})\n\n\
+         define suspect({q}, {r}):\n    busy({r}) and cleared({q})\n\n\
+         define backed({s}):\n    vouched({s})\n\n\
+         define fees({q}) = (sum(fee | Fee({q}, fee)))\n\n\
+         define owed({q}, {r}) = (fees({r}) + fees({q}))\n\n"
     )
 }
 
@@ -237,7 +270,30 @@ pub fn act(seed: u64) -> Act {
         vec![coll(vec![]), coll(listed)]
     };
     let mut body = String::new();
-    for _ in 0..=draws.below(3) {
+    // One claim of a case for another, or for itself.
+    let swaps = !before.is_empty() && draws.chance(35);
+    if swaps {
+        let taken = draws.one(&before);
+        let mut given = taken.clone();
+        if draws.chance(80) {
+            let positions: Vec<usize> = (0..given.args.len()).collect();
+            let arg = &mut given.args[draws.one(&positions)];
+            *arg = match arg {
+                EvalValue::Date(_) => date(draws.one(&DATES)),
+                EvalValue::Quantity { .. } => qty(draws.one(&AMOUNTS), "USD"),
+                _ => party(draws.below(3)),
+            };
+        }
+        body.push_str(&format!(
+            "    retract {}\n    admit {}\n",
+            written(&taken),
+            written(&given)
+        ));
+        retracted.push(taken);
+        admitted.push(given);
+    }
+    // An act that swaps may do nothing else.
+    for _ in u64::from(swaps)..=draws.below(3) {
         let (verb, staged, held) = if !before.is_empty() && draws.chance(35) {
             ("retract", &mut retracted, draws.one(&before))
         } else {
