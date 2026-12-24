@@ -17,14 +17,15 @@
 # its mandate through `serve`, and the executor places what was admitted.
 #
 # Needs root (it creates OS users and a throwaway PostgreSQL 18 cluster on
-# :55433) and a built binary:
-#   cargo build -p morpholog-cli
-#   sudo bash scripts/serve_acceptance.sh
+# :55433) and the binary to test, built as yourself first:
+#   cli=$(scripts/shared/built_cli.sh) && sudo bash scripts/serve_acceptance.sh "$cli"
 # Removes the cluster, the users and the work directory it made on exit, and
 # refuses to start if a user, group or cluster of the same name exists. Exits
 # non-zero if any check fails. Touches no other cluster.
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 2; }
+[[ $# -eq 1 && -x $1 ]] || { echo "usage: $0 <morpholog binary>" >&2; exit 2; }
+binary=$(realpath "$1")
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 port=55433
@@ -72,7 +73,7 @@ operator_uid=$(id -u mlg_operator)
 work=$(mktemp -d /var/tmp/morpholog-serve-acceptance.XXXXXX)
 chmod 755 "$work"
 mkdir -m 755 "$work/bin"
-install -m 755 "$repo/target/debug/morpholog" "$work/bin/morpholog"
+install -m 755 "$binary" "$work/bin/morpholog"
 install -m 755 "$repo/scripts/serve_probe.py" "$work/bin/serve_probe.py"
 install -m 644 "$repo/examples/21_closed_loop_execution/closed_loop_execution.morph" \
     "$work/rules.morph"

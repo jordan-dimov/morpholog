@@ -21,6 +21,8 @@ each step only after checking it (CI green on the exact commit, the
 tag on that commit, every declared platform's asset present, the
 published notes matching the reviewed `release-notes/` file), and
 skips any step the register already holds, so a failed run resumes.
+It runs only from a clean checkout of the commit being released, and
+takes its binary, this programme and the public key from there.
 The commands it runs are the ones below.
 
 ## The programme at a glance

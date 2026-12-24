@@ -232,6 +232,8 @@ async fn one_record_can_come_of_two_decisions() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_a_decision_read_is_before_it_in_the_log() {
     let (pool, program) = set_up().await;
+    // One halt before they start, so every order has one to see.
+    act(&pool, &program, "halt", &["first"]).await.unwrap();
     let mut writers = Vec::new();
     for w in 0..4 {
         let (pool, program) = (pool.clone(), program.clone());
@@ -244,7 +246,10 @@ async fn what_a_decision_read_is_before_it_in_the_log() {
                 } else {
                     ("halt", vec![id.as_str()])
                 };
+                let mut tries = 0;
                 let (transition, halts) = loop {
+                    tries += 1;
+                    assert!(tries < 1_000, "{name} {id} never committed");
                     match act(&pool, &program, name, &args).await {
                         Ok(committed) => break committed,
                         Err(PgError::SerializationFailure | PgError::DeadlockDetected) => {}
@@ -280,5 +285,5 @@ async fn what_a_decision_read_is_before_it_in_the_log() {
             checked += usize::from(!seen.is_zero());
         }
     }
-    assert!(checked > 10, "{checked} acts read a halt");
+    assert_eq!(checked, 50, "every order read a halt");
 }
