@@ -352,6 +352,53 @@ fn a_defined_call_projects_each_witness_once() {
     );
 }
 
+/// A wrapper around a failed condition must not evaluate its body again.
+/// Count the matcher's binding copies, independently of machine speed.
+#[test]
+fn a_failed_call_diagnoses_its_body_once() {
+    use crate::definitions::DefinitionTable;
+    use crate::eval::{EvalContext, find_failure, find_matches};
+    use crate::kernel_tests::support::subj;
+    use crate::state::{Bindings, tally};
+
+    let body = Prop::And(vec![
+        claim("Member", vec![var("m")]),
+        claim("Sponsor", vec![var("m")]),
+    ]);
+    let call = |name: &str| defined(name, vec![]);
+    let condition = |name: &str, prop| Definition {
+        origin: crate::DefinitionOrigin::Authored,
+        name: name.into(),
+        parameters: vec![],
+        body: crate::ir::DefinitionBody::Prop(prop),
+    };
+    let defs = [
+        condition("sponsored", body.clone()),
+        condition("ready", call("sponsored")),
+    ];
+    let state = State::from_claims(vec![crate::ClaimInstance {
+        predicate: "Member".into(),
+        args: vec![subj("ann")],
+    }]);
+    let bindings = Bindings::new();
+    let table = DefinitionTable::new(&defs);
+    let ctx = EvalContext::new(&state, None, &bindings, None, table);
+    let gate = call("ready");
+    assert!(find_matches(&gate, &ctx).unwrap().is_empty());
+    for trace in [false, true] {
+        let before = tally::bindings()[0];
+        let direct = find_failure(&body, &ctx, trace);
+        let between = tally::bindings()[0];
+        let nested = find_failure(&gate, &ctx, trace);
+        let after = tally::bindings()[0];
+        assert!(between > before);
+        assert_eq!(after - between, between - before);
+        assert_eq!(nested.rendered.is_some(), trace);
+        assert_eq!(nested.missing.is_some(), trace);
+        assert_eq!(nested.missing, direct.missing);
+    }
+}
+
 #[test]
 fn the_missing_claim_diagnosis_descends_a_defined_gate() {
     // A gate that is a defined call over an absent predicate: the
