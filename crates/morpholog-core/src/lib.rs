@@ -74,6 +74,7 @@ mod recursion;
 pub mod rehearse;
 pub mod schema;
 mod score;
+mod split_names;
 mod state;
 mod sums;
 mod validate;

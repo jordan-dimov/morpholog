@@ -164,6 +164,17 @@ and `o` as well, because a claim pattern binds every free variable it
 meets, so `exists r, t, o:` is not a form. After an `or`, a name
 bound in every branch is bound; one that only some branches bind may
 not be matched again, so bind it in every branch or before the `or`.
+
+A name means one thing across a rule only once a claim pattern has bound
+it. `not`, `exists`, `forall`, `implies` and a `sum` keep the names they
+bind to themselves. So `Shipped(o) implies Paid(o)` asks each shipped
+order for its payment, and `not Paid(o) implies not Shipped(o)` does not:
+its left side asks whether no order at all is paid for, and one payment
+satisfies the rule for every order. `not (not Paid(o) and Shipped(o))`
+and `not Shipped(o) or Paid(o)` go wrong the same way. Bind the name
+first, on the left of the `implies`. `check` hints where two parts of a
+rule only seem to share a name.
+
 A rule may open with
 `let` lines naming a figure, as `invoices_follow_signing` does under
 dates below.

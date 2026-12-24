@@ -42,6 +42,7 @@ fn unsupplied_missing(found: &[Lint]) -> Vec<&str> {
             | Lint::LargeGrid { .. }
             | Lint::WildcardedCallUnderSum { .. }
             | Lint::OverlappingOrUnderSum { .. }
+            | Lint::NameNotShared { .. }
             | Lint::BindOnlyToRetract { .. } => None,
         })
         .unwrap_or_default()
@@ -71,6 +72,7 @@ fn governing_finding(found: &[Lint]) -> Option<(&str, Vec<&str>)> {
         | Lint::LargeGrid { .. }
         | Lint::WildcardedCallUnderSum { .. }
         | Lint::OverlappingOrUnderSum { .. }
+        | Lint::NameNotShared { .. }
         | Lint::BindOnlyToRetract { .. } => None,
     })
 }
@@ -406,8 +408,8 @@ predicate Settled(settlement: Subject, trade: Subject)
 transformation capture(t):
     admit Trade(t)
 
-invariant settled_trades_are_captured:
-    (exists s: Settled(s, t)) implies Trade(t)
+invariant a_settlement_needs_some_trade:
+    (exists s: Settled(s, _)) implies Trade(_)
 "#,
     );
     assert_eq!(found.len(), 1, "got {found:?}");
@@ -2454,4 +2456,194 @@ fn a_name_used_twice_or_for_a_reason_is_not_a_hint() {
          transformation pay(invoice, amount):\n    admit Paid(invoice, amount)\n",
     );
     assert!(!rule.iter().any(|l| matches!(l, Lint::NameUsedOnce { .. })));
+}
+
+const ORDERS: &str = "program p
+
+predicate Order(order: Subject)
+predicate Paid(order: Subject)
+predicate Shipped(order: Subject)
+predicate Line(line: Subject, order: Subject, amount: Decimal)
+
+transformation place(o, line, amount: Decimal):
+    admit Order(o)
+    admit Line(line, o, amount)
+
+transformation settle(o):
+    admit Paid(o)
+
+transformation ship(o):
+    admit Shipped(o)
+";
+
+/// Each split name in `rest`, added to [`ORDERS`]: the rule it is in, the
+/// name, and the suggested spelling.
+fn split_names(rest: &str) -> Vec<(String, String, Option<String>)> {
+    lints_of(&format!("{ORDERS}\n{rest}\n"))
+        .into_iter()
+        .filter_map(|l| match l {
+            Lint::NameNotShared {
+                owner,
+                name,
+                instead,
+                ..
+            } => Some((owner, name, instead)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn rule(body: &str) -> String {
+    format!("invariant rule:\n    {body}")
+}
+
+/// Three ways to write "a shipped order is paid for" that say something
+/// else: with one order paid for, another ships unpaid. Each is hinted,
+/// and the spelling the hint offers refuses that record.
+#[test]
+fn a_name_two_parts_only_seem_to_share_is_hinted_with_a_spelling_that_ties_it() {
+    let claim = |predicate, order| {
+        morpholog_test_support::claim_instance(predicate, &[morpholog_test_support::subj(order)])
+    };
+    let one_paid_two_shipped = State::from_claims(vec![
+        claim("Paid", "o1"),
+        claim("Shipped", "o1"),
+        claim("Shipped", "o2"),
+    ]);
+    let holds = |body: &str| {
+        let program = parse_program(&format!("{ORDERS}\n{}\n", rule(body))).unwrap();
+        morpholog_test_support::eval_invariant(
+            &program,
+            program.invariant("rule").unwrap(),
+            &one_paid_two_shipped,
+            None,
+        )
+        .unwrap()
+    };
+    for (written, part, says) in [
+        (
+            "not (not Paid(o) and Shipped(o))",
+            "not Paid(o) and Shipped(o)",
+            "As soon as one `o` satisfies `Paid(o)`, the whole `and` is false, whatever `o` \
+             satisfies `Shipped(o)`",
+        ),
+        (
+            "not Paid(o) implies not Shipped(o)",
+            "not Paid(o) implies not Shipped(o)",
+            "As soon as one `o` satisfies `Paid(o)`, the implication asks nothing of any other",
+        ),
+        (
+            "not Shipped(o) or Paid(o)",
+            "not Shipped(o) or Paid(o)",
+            "As soon as one `o` satisfies `Paid(o)`, the whole holds for every other",
+        ),
+    ] {
+        let found = split_names(&rule(written));
+        let [(owner, name, Some(instead))] = found.as_slice() else {
+            panic!("one hint with a spelling for `{written}`: {found:?}");
+        };
+        assert_eq!((owner.as_str(), name.as_str()), ("invariant `rule`", "o"));
+        let shown: Vec<String> = lints_of(&format!("{ORDERS}\n{}\n", rule(written)))
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            shown.iter().any(|s| s.contains(says)),
+            "{written}: {shown:?}"
+        );
+        assert!(holds(written), "`{written}` lets the unpaid order ship");
+        let tied = written.replace(part, instead);
+        assert!(!holds(&tied), "`{tied}` refuses it");
+        assert_eq!(split_names(&rule(&tied)), [], "{tied}");
+    }
+}
+
+/// The name is split whatever closes it off: an `exists`, a figure, an
+/// implication, a part of a larger condition, or a definition's own body
+/// where its call leaves the parameter unbound.
+#[test]
+fn a_split_name_is_hinted_whatever_part_keeps_it() {
+    for body in [
+        "(exists l: Line(l, o, _)) implies Paid(o)",
+        "sum(q | Line(_, o, q)) > 5 implies Paid(o)",
+        "not (sum(q | Line(_, o, q)) > 5 and Order(o))",
+        "not Paid(o) implies Shipped(o)",
+        "not Paid(o) or not Shipped(o)",
+        "(Order(o) implies Paid(o)) or Shipped(o)",
+        "Order(p) implies (not Shipped(o) or Paid(o))",
+    ] {
+        let found = split_names(&rule(body));
+        assert!(
+            matches!(found.as_slice(), [(_, name, _)] if name == "o"),
+            "{body}: {found:?}"
+        );
+    }
+    let gate = "transformation close(p):
+    require settled: not Paid(o) and Shipped(o) and Order(p)";
+    assert_eq!(split_names(gate).len(), 1);
+    let odd = "define unpaid_order(o):
+    not Paid(o) and Order(o)
+";
+    let owners = |rest: &str| -> Vec<String> {
+        split_names(&format!("{odd}{rest}"))
+            .into_iter()
+            .map(|f| f.0)
+            .collect()
+    };
+    assert_eq!(
+        owners(&rule("unpaid_order(o) implies not Shipped(o)")),
+        ["definition `unpaid_order`"],
+        "the call leaves `o` for the body to bind"
+    );
+    assert_eq!(
+        owners(&rule("Order(o) implies not unpaid_order(o)")),
+        [""; 0],
+        "every call hands it a bound `o`"
+    );
+}
+
+/// The hint says one match settles the whole only where it does: here
+/// `Order(p)` still has a say.
+#[test]
+fn a_split_name_hint_does_not_overstate_what_one_match_settles() {
+    for body in [
+        "not Shipped(o) or (Paid(o) and Order(p))",
+        "(not Paid(o) or Order(p)) implies not Shipped(o)",
+        "not ((not Paid(o) or Order(p)) and Shipped(o))",
+    ] {
+        let shown: Vec<String> = lints_of(&format!("{ORDERS}\n{}\n", rule(body)))
+            .iter()
+            .filter(|l| matches!(l, Lint::NameNotShared { .. }))
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            shown.len() == 1 && !shown[0].contains("As soon as one"),
+            "{body}: {shown:?}"
+        );
+    }
+}
+
+/// Silent where the name is bound first, where the two parts say the same
+/// tied or not, where a scope names its own, and over a list.
+#[test]
+fn a_name_that_is_shared_or_meant_to_be_separate_is_no_hint() {
+    for body in [
+        "Shipped(o) implies Paid(o)",
+        "not (Shipped(o) and not Paid(o))",
+        "Order(o) implies (not Shipped(o) or Paid(o))",
+        "not (Order(o) and not Paid(o) and Shipped(o))",
+        "not Paid(o) and not Shipped(o)",
+        "Paid(o) or Shipped(o)",
+        "(exists x: Paid(x)) implies (exists x: Shipped(x))",
+        "sum(q | Line(_, _, q)) > 5 implies sum(q | Line(_, _, q)) < 9",
+        "sum(q | Line(_, o, q)) = sum(1 | Line(_, o, _))",
+        "not Paid(o) implies not Shipped(p)",
+    ] {
+        assert_eq!(split_names(&rule(body)), [], "{body}");
+    }
+    let list = "transformation ship_lines(o, lines: Collection):
+    require few: sum(q | l in lines and Line(l, o, q)) <= 100
+    require unpaid: not Paid(o) and Order(o)
+    admit Shipped(o)";
+    assert_eq!(split_names(list), []);
 }

@@ -45,6 +45,14 @@ pub fn client_refuses_name(name: &str) -> bool {
     PYTHON_KEYWORDS.contains(&name) || PYTHON_CLIENT_MEMBERS.contains(&name)
 }
 
+/// What joins the two parts of a [`Lint::NameNotShared`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Joined {
+    And,
+    Implies,
+    Or,
+}
+
 /// One lint finding. See the module doc for the error-vs-lint line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lint {
@@ -76,6 +84,31 @@ pub enum Lint {
     /// [`Lint::WildcardedCallUnderSum`]; `disjunction` is the `or` as
     /// written.
     OverlappingOrUnderSum { owner: String, disjunction: String },
+
+    /// A name that two parts of a rule seem to share and do not:
+    /// `not Paid(o) implies not Shipped(o)`. A part that only answers yes
+    /// or no, or gives a figure, keeps the names it binds, so where
+    /// nothing has bound `o` before it, it asks about every `o` at once,
+    /// and the other `o` is another one. A hint, because the reading is
+    /// valid; `exists` says it on purpose, with a name of its own.
+    ///
+    /// Raised where a later conjunct binds the name, where both sides of
+    /// an implication use it and the left does not bind it, and where
+    /// another branch of an `or` uses it. Silent for two parts of an
+    /// `and` that both keep the name: `not A(x) and not B(x)` means what
+    /// it seems to. `effect` is what the rule asks instead; `instead` is a
+    /// spelling that ties the name, where the rule's shape gives one.
+    /// `free_in_a_call` marks a definition's parameter, read this way only
+    /// where a call leaves it unbound. `owner` as in
+    /// [`Lint::WildcardedCallUnderSum`].
+    NameNotShared {
+        owner: String,
+        name: String,
+        joined: Joined,
+        free_in_a_call: bool,
+        effect: String,
+        instead: Option<String>,
+    },
 
     /// An invariant whose antecedent positively references an
     /// append-only predicate and whose consequent positively requires a
@@ -342,6 +375,37 @@ impl std::fmt::Display for Lint {
                  exclusive, or \
                  test the `or` under `exists` when any branch holding is what counts"
             ),
+            Lint::NameNotShared {
+                owner,
+                name,
+                joined,
+                free_in_a_call,
+                effect,
+                instead,
+            } => {
+                let place = match joined {
+                    Joined::And => "in every part of this `and`",
+                    Joined::Implies => "on both sides of this implication",
+                    Joined::Or => "in every branch of this `or`",
+                };
+                write!(
+                    f,
+                    "in {owner}, `{name}` does not mean the same `{name}` {place}"
+                )?;
+                if *free_in_a_call {
+                    write!(f, " when a call leaves `{name}` unbound")?;
+                }
+                write!(f, ". {effect}. To ask it of each `{name}`, ")?;
+                match (instead, joined) {
+                    (Some(instead), _) => write!(f, "write `{instead}`"),
+                    (None, Joined::And) => write!(f, "put the part that binds `{name}` first"),
+                    (None, Joined::Implies | Joined::Or) => write!(
+                        f,
+                        "bind `{name}` first, with a claim pattern on the left of an `implies`"
+                    ),
+                }?;
+                write!(f, "; to keep the two apart, rename one")
+            }
             Lint::LargeGrid {
                 owner,
                 bound,
@@ -703,6 +767,7 @@ pub fn lints(prepared: &PreparedProgram) -> Vec<Lint> {
     wildcarded_call_findings(program, &definitions, &mut out);
     large_grid_findings(program, &mut out);
     overlapping_or_findings(program, &mut out);
+    crate::split_names::findings(program, definitions, &mut out);
     out
 }
 

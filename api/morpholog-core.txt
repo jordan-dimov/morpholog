@@ -1180,6 +1180,13 @@ pub morpholog_core::Lint::LargeGrid::bound: alloc::string::String
 pub morpholog_core::Lint::LargeGrid::owner: alloc::string::String
 pub morpholog_core::Lint::LargeGrid::periods: u128
 pub morpholog_core::Lint::LargeGrid::step: alloc::string::String
+pub morpholog_core::Lint::NameNotShared
+pub morpholog_core::Lint::NameNotShared::effect: alloc::string::String
+pub morpholog_core::Lint::NameNotShared::free_in_a_call: bool
+pub morpholog_core::Lint::NameNotShared::instead: core::option::Option<alloc::string::String>
+pub morpholog_core::Lint::NameNotShared::joined: morpholog_core::lint::Joined
+pub morpholog_core::Lint::NameNotShared::name: alloc::string::String
+pub morpholog_core::Lint::NameNotShared::owner: alloc::string::String
 pub morpholog_core::Lint::NameUsedOnce
 pub morpholog_core::Lint::NameUsedOnce::statement: usize
 pub morpholog_core::Lint::NameUsedOnce::transformation: alloc::string::String

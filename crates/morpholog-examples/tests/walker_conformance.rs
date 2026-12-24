@@ -1153,3 +1153,68 @@ fn write_set_reaches_a_nested_retraction_and_a_nested_gate_is_not_admission() {
         "a require inside a for is an iteration condition, not an admission gate"
     );
 }
+
+/// A split name is found wherever a proposition can stand, and once: the
+/// walk descends every construct, and a loop's or a pattern's own name is
+/// bound for what follows it.
+#[test]
+fn the_split_name_lint_reaches_every_place_a_proposition_stands() {
+    use morpholog_core::Lint;
+    const SPLIT: &str = "(not A(x) implies not B(x))";
+    let found = |rest: &str| -> usize {
+        let source = format!(
+            "program places\npredicate A(k: Subject)\npredicate B(k: Subject)\n\
+             predicate Q(k: Subject, q: Decimal)\npredicate Out(k: Subject, q: Decimal)\n\
+             transformation put(k, q: Decimal):\n    admit A(k)\n    admit B(k)\n    admit Q(k, q)\n{rest}\n"
+        );
+        let program = parsed("places", &source);
+        let prepared = PreparedProgram::new(program).unwrap();
+        lints(&prepared)
+            .iter()
+            .filter(|l| matches!(l, Lint::NameNotShared { name, .. } if name == "x"))
+            .count()
+    };
+    for place in [
+        "invariant r: Q(k, _) implies {}",
+        "invariant r: {} implies Q(_, _)",
+        "invariant r: not {}",
+        "invariant r: Q(_, _) xor {}",
+        "invariant r: Q(k, _) implies pre({})",
+        "invariant r: Q(k, _) implies (exists q: Q(k, q) and {})",
+        "invariant r: forall k in Q(k, _): {}",
+        "invariant r: Q(k, _) implies sum(q | Q(k, q) and {}) <= 5",
+        "invariant r: Q(k, _) implies max(q | Q(k, q) and {}) <= 5",
+        "invariant r: Q(k, q) implies if({}, q, 1) <= abs(5)",
+        "invariant r: Q(k, q) implies q <= 5 + abs(sum(p | Q(k, p) and {}))",
+        "define d(k): Q(k, _) and {}",
+        "define f(k) = (if({}, value Q(k, _) default 1, 2))",
+        "derived Out(k):\n    over Q(k, _) and {}\n    value q = 1",
+        "derived Out(k):\n    over Q(k, _)\n    value q = if({}, 1, 2)",
+        "transformation t(k):\n    require {}\n    admit A(k)",
+        "transformation t(k):\n    let n = if({}, 1, 2)\n    admit Q(k, n)",
+        "transformation t(k):\n    if {}:\n        admit A(k)",
+        "transformation t(k):\n    if A(k):\n        require {}\n        admit B(k)",
+        "transformation t(ks: Collection):\n    for k in ks:\n        require {}\n        admit A(k)",
+        "transformation t(p):\n    for Q(k, _):\n        require {}\n        admit B(p)",
+    ] {
+        assert_eq!(found(&place.replace("{}", SPLIT)), 1, "{place}");
+        assert_eq!(
+            found(&place.replace("{}", "(B(x) implies A(x))")),
+            0,
+            "{place}, tied"
+        );
+    }
+    for binds_first in [
+        "transformation t(x):\n    require {}\n    admit A(x)",
+        "transformation t(p):\n    bind B(x)\n    require {}\n    admit A(p)",
+        "transformation t(p):\n    let x = new Subject()\n    require {}\n    admit A(x)",
+        "transformation t(xs: Collection):\n    for x in xs:\n        require {}\n        admit A(x)",
+        "transformation t(p):\n    for Q(x, _):\n        require {}\n        admit B(p)",
+        "derived Out(x):\n    over Q(x, _)\n    value q = if({}, 1, 2)",
+        "define d(x): Q(x, _) and {}",
+        "invariant r: Q(x, _) implies {}",
+        "invariant r: forall x in Q(x, _): {}",
+    ] {
+        assert_eq!(found(&binds_first.replace("{}", SPLIT)), 0, "{binds_first}");
+    }
+}
