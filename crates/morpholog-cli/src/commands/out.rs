@@ -8,6 +8,9 @@
 //! truncated stream never reads as complete under `set -o pipefail`. Any
 //! other write failure stays an error, and a broken pipe anywhere else (a
 //! database socket) is not this one.
+//!
+//! A hint goes to standard error through [`hint`], which never fails a
+//! command: `eprintln!` panics when that stream's reader has gone.
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +24,11 @@ pub(crate) const EXIT_STDOUT_CLOSED: u8 = 141;
 /// Standard output, locked for as long as the handle lives.
 pub(crate) fn stdout() -> Stdout {
     Stdout(io::stdout().lock())
+}
+
+/// Write a line the command can do without to standard error.
+pub(crate) fn hint(line: std::fmt::Arguments<'_>) {
+    let _ = writeln!(io::stderr(), "{line}");
 }
 
 /// Whether a reader closed standard output under one of this process's

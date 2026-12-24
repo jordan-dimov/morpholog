@@ -101,10 +101,10 @@ pub(crate) fn with_schema_hint(reason: anyhow::Error, file: &Path) -> anyhow::Er
 /// one-shot command says this, to the person who typed the argument.
 pub(crate) fn hint_at_a_written_hash(args: &[EvalValue]) {
     if let Some(name) = args.iter().find_map(name_after_a_hash) {
-        eprintln!(
+        super::out::hint(format_args!(
             "hint: the subject `#{name}` is not the one a rule means by `#{name}`: that is \
              `{name}`, with no `#`"
-        );
+        ));
     }
 }
 

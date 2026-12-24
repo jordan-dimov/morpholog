@@ -431,6 +431,20 @@ pub(crate) struct Checked {
     pub(crate) sum_seeds: HashMap<*const ValueExpr, SumSeed>,
 }
 
+/// The names of a predicate this derived claim could fill: its keys, then
+/// its values. Empty when a name repeats, since no predicate can declare
+/// it twice and a key's field may be called anything.
+fn fields_to_declare(derived: &crate::ir::DerivedClaim) -> Vec<String> {
+    let names: Vec<String> = (derived.keys.iter().map(ToString::to_string))
+        .chain(derived.values.iter().map(|value| value.name.clone()))
+        .collect();
+    let distinct: BTreeSet<&String> = names.iter().collect();
+    if distinct.len() < names.len() {
+        return Vec::new();
+    }
+    names
+}
+
 /// Run the static checks over the whole programme. Returns every
 /// problem found (empty means it passes) and the transformations' input
 /// contracts, which the same walk observes. Definitions are walked
@@ -951,9 +965,7 @@ pub(crate) fn check_program(program: &Program) -> Checked {
                 vocabulary: VocabularyKind::Predicate,
                 name: derived.predicate.to_string(),
                 context,
-                fields: (derived.keys.iter().map(ToString::to_string))
-                    .chain(derived.values.iter().map(|value| value.name.clone()))
-                    .collect(),
+                fields: fields_to_declare(derived),
             });
             continue;
         };

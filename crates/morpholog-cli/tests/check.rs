@@ -1237,6 +1237,19 @@ fn check_never_connects_through_the_environment_and_says_so() {
     let json: serde_json::Value =
         serde_json::from_slice(&check(secure.path(), &["--json"]).stdout).unwrap();
     assert_eq!(json["diagnostics"], serde_json::json!([]));
+    // Nobody reading stderr is no reason to fail.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let unread = offline()
+        .arg("check")
+        .arg(secure.path())
+        .arg("--json")
+        .env("DATABASE_URL", "postgres:///no_such_database?port=1")
+        .stderr(writer)
+        .output()
+        .unwrap();
+    assert_eq!(unread.status.code(), Some(0));
+    assert!(serde_json::from_slice::<serde_json::Value>(&unread.stdout).is_ok());
     // A programme that fails has its own findings to read first.
     let failed = check(broken.path(), &[]);
     assert!(!failed.status.success());
@@ -1264,6 +1277,28 @@ fn a_derived_claim_with_no_predicate_names_the_fields_to_declare() {
         "undeclared predicate `Total` referenced in derived claim `Total`; a derived claim needs \
          its predicate declared too, with these fields in this order: a, q"
     );
+}
+
+/// A key and a value may share a name, but no predicate can declare it
+/// twice, so the message lists nothing it would then refuse.
+#[test]
+fn a_derived_claim_whose_names_repeat_is_not_told_to_declare_them() {
+    let derived = "predicate Line(account: Subject, amount: Decimal)\n\
+         derived Total(a):\n\
+         \x20   over Line(a, _)\n\
+         \x20   value a = sum(n | Line(a, n))\n";
+    let file = temp_morph(&format!("program totals\n{derived}"));
+    let out = check_against(file.path(), &[], &["--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        report["diagnostics"][0]["message"],
+        "undeclared predicate `Total` referenced in derived claim `Total`"
+    );
+    // The key's field can be called something else.
+    let file = temp_morph(&format!(
+        "program totals\npredicate Total(account: Subject, a: Decimal)\n{derived}"
+    ));
+    assert!(check_against(file.path(), &[], &[]).status.success());
 }
 
 #[test]

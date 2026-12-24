@@ -211,7 +211,7 @@ fn suggestion_suffix(suggestion: &Option<&'static str>, actual: &PredicateArgKin
 pub enum ValidationError {
     /// A reference names something that is not declared. For the predicate
     /// a derived claim fills, `fields` are what to declare: its keys, then
-    /// its values. Empty for any other reference.
+    /// its values, unless two share a name. Empty for any other reference.
     #[error("undeclared {vocabulary} `{name}` referenced in {context}{}", to_declare(.fields))]
     Undeclared {
         vocabulary: VocabularyKind,

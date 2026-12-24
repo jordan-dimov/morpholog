@@ -2662,6 +2662,24 @@ async fn a_hash_typed_into_an_argument_is_remarked_on_and_not_refused() {
         let answer: Value = serde_json::from_str(&stdout).unwrap();
         assert!(!answer.to_string().contains("hint"), "{answer}");
     }
+    // Nobody reading the hint is no reason to stop before the database.
+    for (verb, status) in [("propose", "committed"), ("explain", "admissible")] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut argv = vec![verb, path, "free", "--actor", "x", "--args-named"];
+        argv.push(r##"{"t":"b","shape":"#day_rate"}"##);
+        if verb == "explain" {
+            argv.push("--json");
+        }
+        let unread = std::process::Command::new(common::bin())
+            .args(&argv)
+            .stderr(writer)
+            .output()
+            .unwrap();
+        assert!(unread.status.success(), "{verb}: {:?}", unread.status);
+        let answer = String::from_utf8(unread.stdout).unwrap();
+        assert!(answer.contains(status), "{verb}: {answer}");
+    }
     // The name itself, and what no rule could write after a `#`.
     for shape in ["day_rate", "#1042", "#day-rate"] {
         let (status, _, stderr) = run("propose", "free", shape, &[]);
