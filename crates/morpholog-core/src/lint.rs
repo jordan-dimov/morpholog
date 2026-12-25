@@ -11,8 +11,8 @@ use crate::disciplines::append_only_predicates;
 use crate::fold;
 use crate::impact::ImpactPlan;
 use crate::ir::{
-    DeclaredKind, DefinitionName, Discipline, Intent, Invariant, InvariantOrigin, PredicateName,
-    Program, Prop, Stmt, Term, Value, ValueExpr, Var,
+    DeclaredKind, DefinitionName, Discipline, Intent, Invariant, InvariantOrigin, PredicateArgKind,
+    PredicateName, Program, Prop, Stmt, Term, Value, ValueExpr, Var,
 };
 use crate::prepared::PreparedProgram;
 use crate::state::EvalValue;
@@ -43,6 +43,25 @@ pub const PYTHON_CLIENT_MEMBERS: &[&str] = &[
 /// parameter.
 pub fn client_refuses_name(name: &str) -> bool {
     PYTHON_KEYWORDS.contains(&name) || PYTHON_CLIENT_MEMBERS.contains(&name)
+}
+
+/// What joins the two parts of a [`Lint::NameNotShared`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Joined {
+    And,
+    Implies,
+    Or,
+}
+
+/// What to write in place of a [`Lint::NameNotShared`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Remedy {
+    /// A spelling that ties the name, and changes what no other name means.
+    Write(String),
+    /// Bind the name before any part uses it.
+    BindFirst,
+    /// Two names: no one kind fits every use. The kinds the uses have.
+    Rename(Vec<PredicateArgKind>),
 }
 
 /// One lint finding. See the module doc for the error-vs-lint line.
@@ -76,6 +95,32 @@ pub enum Lint {
     /// [`Lint::WildcardedCallUnderSum`]; `disjunction` is the `or` as
     /// written.
     OverlappingOrUnderSum { owner: String, disjunction: String },
+
+    /// A name that two parts of a rule seem to share and do not:
+    /// `not Paid(o) implies not Shipped(o)`. A part that only answers yes
+    /// or no, or gives a figure, keeps the names it binds, so where
+    /// nothing has bound `o` before it, it asks about every `o` at once,
+    /// and the other `o` is another one. A hint, because the reading is
+    /// valid; `exists` says it on purpose, with a name of its own.
+    ///
+    /// Raised where a later conjunct binds the name, where both sides of
+    /// an implication use it and the left does not bind it, and where
+    /// another branch of an `or` uses it. Silent for two parts of an `and`
+    /// that both keep the name: `not A(x) and not B(x)` means what it seems
+    /// to. Silent for a `xor`, whose two sides are also asked together.
+    ///
+    /// `effect` is what the rule asks instead. `free_in_a_call` marks a
+    /// definition's parameter, read this way only where a call leaves it
+    /// unbound. `owner` as in
+    /// [`Lint::WildcardedCallUnderSum`].
+    NameNotShared {
+        owner: String,
+        name: String,
+        joined: Joined,
+        free_in_a_call: bool,
+        effect: String,
+        remedy: Remedy,
+    },
 
     /// An invariant whose antecedent positively references an
     /// append-only predicate and whose consequent positively requires a
@@ -342,6 +387,52 @@ impl std::fmt::Display for Lint {
                  exclusive, or \
                  test the `or` under `exists` when any branch holding is what counts"
             ),
+            Lint::NameNotShared {
+                owner,
+                name,
+                joined,
+                free_in_a_call,
+                effect,
+                remedy,
+            } => {
+                let place = match joined {
+                    Joined::And => "in every part of this `and`",
+                    Joined::Implies => "on both sides of this implication",
+                    Joined::Or => "in every branch of this `or`",
+                };
+                write!(
+                    f,
+                    "in {owner}, `{name}` does not mean the same `{name}` {place}"
+                )?;
+                if *free_in_a_call {
+                    write!(f, " when a call leaves `{name}` unbound")?;
+                }
+                write!(f, ". {effect}. ")?;
+                match remedy {
+                    Remedy::Write(instead) => write!(
+                        f,
+                        "To ask it of each `{name}`, write `{instead}`; to keep the two apart, \
+                         rename one"
+                    ),
+                    Remedy::BindFirst => write!(
+                        f,
+                        "If one `{name}` is meant, bind it before any part uses it, with a claim \
+                         pattern that binds no other name they use; if not, rename one"
+                    ),
+                    Remedy::Rename(kinds) => {
+                        write!(f, "Its uses are of different kinds")?;
+                        // An equality alone can rule a kind out unnamed.
+                        if kinds.len() > 1 {
+                            let kinds: Vec<_> = kinds.iter().map(|k| format!("`{k}`")).collect();
+                            write!(f, " ({})", kinds.join(", "))?;
+                        }
+                        write!(
+                            f,
+                            ", so no one `{name}` can be meant: give each its own name"
+                        )
+                    }
+                }
+            }
             Lint::LargeGrid {
                 owner,
                 bound,
@@ -703,6 +794,7 @@ pub fn lints(prepared: &PreparedProgram) -> Vec<Lint> {
     wildcarded_call_findings(program, &definitions, &mut out);
     large_grid_findings(program, &mut out);
     overlapping_or_findings(program, &mut out);
+    crate::split_names::findings(program, definitions, &mut out);
     out
 }
 

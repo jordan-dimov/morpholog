@@ -381,6 +381,68 @@ struct CheckCtx<'a> {
     /// The transformation being walked, for what its parameters declare.
     transformation: Option<&'a Transformation>,
     sum_seeds: HashMap<*const ValueExpr, SumSeed>,
+    supposed: Option<Supposed<'a>>,
+}
+
+/// A name taken as bound just before one proposition, as a claim pattern
+/// put there would bind it.
+#[derive(Clone)]
+struct Supposed<'a> {
+    at: &'a Prop,
+    name: &'a Var,
+    kind: InferredKind,
+    /// The cell its uses went to on the last walk of `at`.
+    cell: Option<CellId>,
+}
+
+/// Whether a name a valid rule leaves unbound at a proposition could be
+/// bound before it.
+pub(crate) enum OneName {
+    Fits,
+    /// A quantifier has the name as its own.
+    InUse,
+    /// No one kind fits every use. The kinds the uses have.
+    Kinds(Vec<PredicateArgKind>),
+}
+
+/// Ask the checker itself, so the answer is what the author would get.
+pub(crate) fn one_name(program: &Program, at: &Prop, name: &Var) -> OneName {
+    let suppose = |kind| {
+        check_supposing(
+            program,
+            Some(Supposed {
+                at,
+                name,
+                kind,
+                cell: None,
+            }),
+        )
+    };
+    let (open, kinds) = suppose(InferredKind::UnknownOrAny);
+    if open
+        .errors
+        .iter()
+        .any(|e| matches!(e, ValidationError::QuantifierNameInUse { .. }))
+    {
+        return OneName::InUse;
+    }
+    // An `or` lets each branch take a name of open kind as its own, and a
+    // name a claim binds has one kind, so each is tried.
+    let fits = if kinds.is_empty() {
+        open.errors.is_empty()
+    } else {
+        kinds.iter().any(|kind| {
+            suppose(InferredKind::Known(kind.clone()))
+                .0
+                .errors
+                .is_empty()
+        })
+    };
+    if fits {
+        OneName::Fits
+    } else {
+        OneName::Kinds(kinds)
+    }
 }
 
 /// Inferred call signature of a definition: each parameter's kind,
@@ -451,6 +513,14 @@ fn fields_to_declare(derived: &crate::ir::DerivedClaim) -> Vec<String> {
 /// first, then invariants, transformations, and derived claims, so the
 /// order of diagnostics is predictable.
 pub(crate) fn check_program(program: &Program) -> Checked {
+    check_supposing(program, None).0
+}
+
+/// [`check_program`], and the kinds a supposed name was used as.
+fn check_supposing<'a>(
+    program: &'a Program,
+    supposed: Option<Supposed<'a>>,
+) -> (Checked, Vec<PredicateArgKind>) {
     let mut cx = CheckCtx {
         transformation: None,
         derived_heads: program
@@ -489,6 +559,7 @@ pub(crate) fn check_program(program: &Program) -> Checked {
         cells: Cells::default(),
         param_kinds: BTreeMap::new(),
         sum_seeds: HashMap::new(),
+        supposed,
     };
 
     // Definitions first, callees before callers, so every call site
@@ -1021,17 +1092,38 @@ pub(crate) fn check_program(program: &Program) -> Checked {
         }
     }
 
-    Checked {
+    let kinds = cx
+        .supposed
+        .and_then(|s| s.cell)
+        .map(|cell| {
+            let concrete = |k: &&PredicateArgKind| **k != PredicateArgKind::Any;
+            cx.cells
+                .observed(cell)
+                .iter()
+                .filter(concrete)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let checked = Checked {
         errors: cx.errors,
         param_kinds: cx.param_kinds,
         sum_seeds: cx.sum_seeds,
-    }
+    };
+    (checked, kinds)
 }
 
 impl CheckCtx<'_> {
     /// Walk a proposition. `And`, `Implies`, and `Pre` thread the scope;
     /// `Or` branches each walk a clone. Claims here bind their variables.
     fn walk_prop(&mut self, prop: &Prop, scope: &mut Scope) {
+        if self
+            .supposed
+            .as_ref()
+            .is_some_and(|s| std::ptr::eq(s.at, prop))
+        {
+            self.walk_supposed(prop, scope.clone());
+        }
         match prop {
             Prop::Claim { predicate, args } => {
                 // A claim naming a definition means call resolution was
@@ -1240,6 +1332,18 @@ impl CheckCtx<'_> {
                 }
             }
         }
+    }
+
+    /// Walk the supposed proposition with its name bound first.
+    fn walk_supposed(&mut self, prop: &Prop, mut scope: Scope) {
+        let Some(mut supposed) = self.supposed.take() else {
+            return;
+        };
+        scope.bind_fresh(supposed.name, &mut self.cells);
+        self.refine_or_report(&mut scope, supposed.name, supposed.kind.clone());
+        supposed.cell = scope.kinds.cell(supposed.name);
+        self.walk_prop(prop, &mut scope);
+        self.supposed = Some(supposed);
     }
 
     /// Walk a proposition that answers yes or no and exports nothing,

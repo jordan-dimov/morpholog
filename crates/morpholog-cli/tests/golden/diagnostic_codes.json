@@ -53,6 +53,7 @@
   "large_grid",
   "lineage_unfit",
   "multiple_effective_clauses",
+  "name_not_shared",
   "name_refused_by_client",
   "name_used_once",
   "nesting_too_deep",

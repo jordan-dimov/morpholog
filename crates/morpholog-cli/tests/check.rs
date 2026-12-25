@@ -1739,6 +1739,42 @@ transformation allocate(allocation, item, q):
     assert!(!strict.status.success(), "--strict promotes it");
 }
 
+/// A name two sides of a rule only seem to share is hinted at the rule,
+/// under a stable code, and `--strict` refuses it.
+#[test]
+fn a_split_name_is_a_hint_at_its_rule_and_an_error_under_strict() {
+    let f = temp_morph(
+        "program orders
+
+predicate Paid(order: Subject)
+predicate Shipped(order: Subject)
+
+invariant shipped_is_paid:
+    not Paid(o) implies not Shipped(o)
+
+transformation ship(o):
+    admit Paid(o)
+    admit Shipped(o)
+",
+    );
+    let run = |flag: &str| {
+        let out = offline().arg("check").arg(f.path()).arg(flag).output();
+        let out = out.unwrap();
+        let shown = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        (out.status.success(), shown)
+    };
+    let (passes, json) = run("--json");
+    assert!(
+        passes && json.contains("\"name_not_shared\"") && json.contains("\"hint\""),
+        "got: {json}"
+    );
+    let (passes, strict) = run("--strict");
+    assert!(
+        !passes && strict.contains("write `Shipped(o) implies Paid(o)`") && strict.contains(":6:1"),
+        "got: {strict}"
+    );
+}
+
 /// A wildcarded call that only tests rows a claim pattern supplies
 /// collapses nothing, so `--strict` has nothing to refuse.
 #[test]

@@ -262,9 +262,10 @@ impl SourceMap {
             Lint::SharedWriter { transformation, .. } => {
                 self.place(DeclKind::Transformation, transformation)
             }
-            // On the rule that holds the sum or the grid.
+            // On the rule that holds the sum, the grid or the name.
             Lint::WildcardedCallUnderSum { owner, .. }
             | Lint::OverlappingOrUnderSum { owner, .. }
+            | Lint::NameNotShared { owner, .. }
             | Lint::LargeGrid { owner, .. } => {
                 let (kind, name) = owner.rsplit_once('`')?.0.rsplit_once('`')?;
                 let kind = if kind.contains("transformation") {
