@@ -310,6 +310,14 @@ impl BoundEnv {
         BoundEnv { bound, partial }
     }
 
+    /// The names bound here, in every branch or in some, and not in `before`.
+    fn new_since(&self, before: &BoundEnv) -> impl Iterator<Item = &Var> {
+        self.bound
+            .iter()
+            .chain(&self.partial)
+            .filter(|v| !before.is_bound(v) && !before.is_partial(v))
+    }
+
     fn is_bound(&self, name: &Var) -> bool {
         self.bound.contains(name)
     }
@@ -463,6 +471,9 @@ struct DefinitionSig {
     /// Per parameter, whether the body leaves it ambiguous when it arrives
     /// free: some branches of an `or` bind it and a later match reads it.
     ambiguous_free: Vec<bool>,
+    /// Per parameter, whether a `xor` in the body binds it when it arrives
+    /// free.
+    xor_free: Vec<bool>,
     /// The kind of the figure a value body yields; `None` for a
     /// condition.
     result: Option<InferredKind>,
@@ -614,6 +625,7 @@ fn check_supposing<'a>(
                     generator: vec![true; arity],
                     read_first: vec![false; arity],
                     ambiguous_free: vec![false; arity],
+                    xor_free: vec![false; arity],
                     result: None,
                 },
             );
@@ -659,6 +671,7 @@ fn check_supposing<'a>(
                     generator: vec![true; arity],
                     read_first: vec![false; arity],
                     ambiguous_free: vec![false; arity],
+                    xor_free: vec![false; arity],
                     result: None,
                 },
             );
@@ -690,9 +703,10 @@ fn check_supposing<'a>(
         let arity = def.parameters.len();
         let mut read_first = vec![false; arity];
         let mut ambiguous_free = vec![false; arity];
+        let mut xor_free = vec![false; arity];
         if let crate::ir::DefinitionBody::Prop(body) = &def.body {
             loop {
-                let before = read_first.clone();
+                let before = (read_first.clone(), xor_free.clone());
                 for (free, name) in def.parameters.iter().enumerate() {
                     if !generator[free] {
                         continue;
@@ -712,12 +726,17 @@ fn check_supposing<'a>(
                         && probed
                             .iter()
                             .any(|e| matches!(e, ValidationError::BoundInSomeBranches { .. }));
+                    xor_free[free] = probed.iter().any(|e| {
+                        matches!(e, ValidationError::XorBindsName { variable, .. }
+                            if variable == name.as_str())
+                    });
                 }
-                if !recursive || read_first == before {
+                if !recursive || (&read_first, &xor_free) == (&before.0, &before.1) {
                     break;
                 }
                 if let Some(sig) = cx.definition_sigs.get_mut(def.name.as_str()) {
                     sig.read_first.clone_from(&read_first);
+                    sig.xor_free.clone_from(&xor_free);
                 }
             }
         }
@@ -794,6 +813,7 @@ fn check_supposing<'a>(
                 generator,
                 read_first,
                 ambiguous_free,
+                xor_free,
                 result,
             },
         );
@@ -1195,13 +1215,25 @@ impl CheckCtx<'_> {
                 }
             }
             Prop::Xor(left, right) => {
-                // As with `or`: a name is bound after the xor only if
-                // both operands bind it.
-                let mut lb = scope.clone();
-                self.walk_prop(left, &mut lb);
-                let mut rb = scope.clone();
-                self.walk_prop(right, &mut rb);
-                scope.bound = BoundEnv::after_branches(&scope.bound, vec![lb.bound, rb.bound]);
+                // Asked as `(a or b) and not (a and b)`: a name an operand
+                // binds would be a value by the second time, and make the
+                // operands other questions. Each operand counts alone, and
+                // so does a name only some of its branches bind.
+                let mut names = BTreeSet::new();
+                for operand in [left, right] {
+                    let mut own = scope.clone();
+                    self.walk_prop(operand, &mut own);
+                    names.extend(own.bound.new_since(&scope.bound).cloned());
+                }
+                for name in names {
+                    self.report(|context| ValidationError::XorBindsName {
+                        variable: name.to_string(),
+                        context,
+                        through: None,
+                    });
+                    // Refused once, whatever reads it afterwards.
+                    scope.bound.bind(&name);
+                }
             }
             Prop::Pre(inner) => {
                 self.walk_prop(inner, scope);
@@ -2540,6 +2572,7 @@ impl CheckCtx<'_> {
         let generator = sig.generator.clone();
         let read_first = sig.read_first.clone();
         let ambiguous_free = sig.ambiguous_free.clone();
+        let xor_free = sig.xor_free.clone();
         let n = args.len().min(param_kinds.len());
         // The runtime builds the whole frame from the caller's bindings,
         // so an argument an earlier one binds still arrives free.
@@ -2553,6 +2586,16 @@ impl CheckCtx<'_> {
                 Term::Var(var_name) => {
                     if ambiguous_free[position] && free_on_entry[position] {
                         self.report(|context| ValidationError::BoundInSomeBranches {
+                            variable: var_name.to_string(),
+                            context,
+                            through: Some(format!(
+                                "`{name}` as its parameter `{}`",
+                                def.parameters[position]
+                            )),
+                        });
+                    }
+                    if xor_free[position] && free_on_entry[position] {
+                        self.report(|context| ValidationError::XorBindsName {
                             variable: var_name.to_string(),
                             context,
                             through: Some(format!(
@@ -2592,6 +2635,16 @@ impl CheckCtx<'_> {
                 Term::Wildcard => {
                     if ambiguous_free[position] {
                         self.report(|context| ValidationError::BoundInSomeBranches {
+                            variable: "_".into(),
+                            context,
+                            through: Some(format!(
+                                "`{name}` as its parameter `{}`",
+                                def.parameters[position]
+                            )),
+                        });
+                    }
+                    if xor_free[position] {
+                        self.report(|context| ValidationError::XorBindsName {
                             variable: "_".into(),
                             context,
                             through: Some(format!(

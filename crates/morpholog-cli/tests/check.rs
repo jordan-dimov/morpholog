@@ -2307,6 +2307,109 @@ fn check_refuses_a_quantifier_over_a_name_already_in_use() {
     }
 }
 
+/// `xor` asks its sides again together, with what the first asking bound, so
+/// a side that binds a name could let both hold. `check` refuses it wherever
+/// it stands, however little of the side binds the name, and through a call.
+/// Names bound before, closed off inside, or written `_` are fine (#1095).
+#[test]
+fn check_refuses_a_xor_whose_side_binds_a_name() {
+    const HEAD: &str = "program p\n\n\
+        predicate Order(o: Subject)\npredicate Paid(o: Subject)\n\
+        predicate Shipped(o: Subject)\npredicate Line(o: Subject, q: Decimal)\n\
+        predicate Next(a: Subject, b: Subject)\n\n\
+        define one(a):\n    Paid(a) xor Shipped(a)\n\n\
+        define half(a):\n    not Shipped(a) xor Paid(a)\n\n\
+        define outer(b):\n    one(b)\n\n\
+        define after(a, b):\n    Next(a, b) and (Paid(b) xor Shipped(b))\n\n\
+        define paid(a):\n    Paid(a)\n\n\
+        define reach(a, b):\n    (Paid(a) xor Shipped(a)) and Next(a, b) \
+        or Next(a, m) and reach(m, b)\n\n\
+        define turn(a, b):\n    (Paid(a) xor Shipped(a)) and Next(a, b) \
+        or Next(a, m) and turn(b, m)\n\n";
+    let refused = [
+        ("invariant r:\n    Paid(o) xor Shipped(o)\n", "o"),
+        ("invariant r:\n    not Shipped(o) xor Paid(o)\n", "o"),
+        ("invariant r:\n    Paid(o) xor not Shipped(o)\n", "o"),
+        ("invariant r:\n    Paid(o) xor Shipped(_)\n", "o"),
+        (
+            "invariant r:\n    Order(o) implies (Paid(o) xor Line(o, q))\n",
+            "q",
+        ),
+        (
+            "invariant r:\n    Order(o) implies (Paid(o) xor (Paid(o) or Line(o, q)))\n",
+            "q",
+        ),
+        (
+            "invariant r:\n    Order(o) implies (Paid(o) xor (Line(o, q) and q > 5))\n",
+            "q",
+        ),
+        ("invariant r:\n    exists o: Paid(o) xor Shipped(o)\n", "o"),
+        (
+            "invariant r:\n    sum(1 | Paid(o) xor Shipped(o)) <= 1\n",
+            "o",
+        ),
+        (
+            "invariant r:\n    Order(o) implies ((Paid(k) xor Paid(o)) and Shipped(k))\n",
+            "k",
+        ),
+        ("invariant r:\n    paid(o) xor Shipped(_)\n", "o"),
+        ("invariant r:\n    one(o) implies Order(o)\n", "o"),
+        ("invariant r:\n    one(_) implies Order(#a)\n", "_"),
+        ("invariant r:\n    half(o) implies Order(o)\n", "o"),
+        ("invariant r:\n    outer(o) implies Order(o)\n", "o"),
+        ("invariant r:\n    outer(_) implies Order(#a)\n", "_"),
+        ("invariant r:\n    reach(a, b) implies Order(b)\n", "a"),
+        (
+            "invariant r:\n    Order(a) and turn(a, b) implies Order(b)\n",
+            "b",
+        ),
+        (
+            "define bad(o):\n    Order(o) and (Paid(k) xor Paid(o))\n",
+            "k",
+        ),
+        (
+            "transformation t(o, xs: Collection):\n    require k in xs xor Paid(o)\n    admit Order(o)\n",
+            "k",
+        ),
+        (
+            "transformation t(o):\n    if Paid(k) xor Paid(o):\n        admit Order(o)\n",
+            "k",
+        ),
+        (
+            "predicate Out(o: Subject, n: Decimal)\n\nderived Out(o):\n    over Paid(o) xor Shipped(o)\n    value n = 1\n",
+            "o",
+        ),
+    ];
+    for (body, name) in refused {
+        let tmp = temp_morph(&format!("{HEAD}{body}"));
+        let (payload, ok) = check_json(tmp.path(), false);
+        assert!(!ok, "refused:\n{body}\n{payload}");
+        let found = payload["diagnostics"].as_array().unwrap();
+        let errors: Vec<_> = found.iter().filter(|d| d["severity"] == "error").collect();
+        assert_eq!(errors.len(), 1, "one error:\n{body}\n{payload}");
+        assert_eq!(errors[0]["code"], "xor_binds_name", "{body}\n{payload}");
+        let message = errors[0]["message"].as_str().unwrap();
+        assert!(message.contains(&format!("`{name}`")), "{body}\n{message}");
+    }
+    for body in [
+        "invariant r:\n    Order(o) implies (Paid(o) xor Shipped(o))\n",
+        "invariant r:\n    (exists o: Paid(o)) xor (exists o: Shipped(o))\n",
+        "invariant r:\n    Paid(_) xor Shipped(_)\n",
+        "invariant r:\n    paid(_) xor Shipped(_)\n",
+        "invariant r:\n    sum(1 | Order(o) and (Paid(o) xor Shipped(o))) <= 1\n",
+        "invariant r:\n    Order(o) implies (sum(q | Line(o, q)) > 5 xor Paid(o))\n",
+        "invariant r:\n    Order(o) implies ((Paid(k) implies Shipped(k)) xor Paid(o))\n",
+        "invariant r:\n    Order(o) implies (one(o) xor half(o))\n",
+        "invariant r:\n    after(a, b) implies Order(b)\n",
+        "invariant r:\n    Order(a) and reach(a, b) implies Order(b)\n",
+        "transformation t(o):\n    require Paid(o) xor Shipped(o)\n    admit Order(o)\n",
+    ] {
+        let tmp = temp_morph(&format!("{HEAD}{body}"));
+        let (payload, ok) = check_json(tmp.path(), false);
+        assert!(ok, "accepted:\n{body}\n{payload}");
+    }
+}
+
 /// An `or` that binds a name in some branches and not others leaves it
 /// neither bound nor free: evaluation keeps whichever branch matched. A
 /// later match on that name would filter after one branch and bind afresh
@@ -2329,7 +2432,6 @@ fn check_refuses_a_match_on_a_name_some_branches_of_an_or_bind() {
          transformation start():\n    admit A(#one)\n",
         "invariant r:\n    A(x) implies ((B(y) or C(x)) and not D(y))\n",
         "invariant r:\n    A(x) implies ((((B(y) or C(x)) and A(x)) or C(x)) and D(y))\n",
-        "invariant r:\n    A(x) implies ((B(y) xor C(x)) and D(y))\n",
         "invariant r:\n    A(x) implies sum(1 | (B(y) or C(x)) and D(y)) >= 0\n",
         "invariant r:\n    A(x) implies ((B(y) or C(x)) and bd(y))\n",
         "invariant r:\n    A(x) and Bag(xs) implies ((B(y) or C(x)) and y in xs)\n",

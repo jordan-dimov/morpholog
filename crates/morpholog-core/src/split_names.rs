@@ -264,8 +264,8 @@ impl<'a> Walk<'a> {
             Prop::Pre(inner) => self.prop(inner, bound),
             Prop::And(conjuncts) => self.conjunction(prop, conjuncts, bound),
             Prop::Or(branches) => self.disjunction(prop, branches, bound),
-            // Asked as `(a or b) and not (a and b)`, so a name one side
-            // binds does reach the other, and no hint here would be exact.
+            // Neither side binds a name; one that both close off is not
+            // reported.
             Prop::Xor(left, right) => {
                 either([left, right].map(|side| self.prop(side, bound)).into())
             }

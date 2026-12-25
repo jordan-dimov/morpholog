@@ -160,7 +160,8 @@ on the live database.
 9. On every upgrade, `morpholog check` each programme you serve,
    unchanged, on the copy, and each one a receipt you keep was decided
    under. A release can refuse a programme the last one accepted without
-   moving the semantics version, and a programme it refuses cannot be
+   moving the semantics version (v0.0.25 refuses a `xor` with a side that
+   binds a name), and a programme it refuses cannot be
    prepared by it again: verify that programme's receipts with the
    release that accepted it. When the release notes say the semantics
    version moved, run the rest of the table too. Each check answers a
