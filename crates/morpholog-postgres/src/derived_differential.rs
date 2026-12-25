@@ -2442,11 +2442,12 @@ async fn a_figure_chosen_by_an_or_that_compares_a_sum_is_the_kernels() {
     }
     let state = State::from_claims(claims);
     assert_eq!(agree(&pool, &validated, &state, "fees").await, 1);
-    let fees: Vec<Vec<String>> = live_rows(&pool, &validated, "Fee")
+    let mut fees: Vec<Vec<String>> = live_rows(&pool, &validated, "Fee")
         .await
         .into_iter()
         .map(|row| row.0)
         .collect();
+    fees.sort();
     assert_eq!(
         fees,
         [
