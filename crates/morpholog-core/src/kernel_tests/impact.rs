@@ -471,6 +471,79 @@ fn an_antecedent_call_carries_the_case_variable_in_either_order() {
     }
 }
 
+/// A condition that is the whole left side gives the rule its cases, when
+/// its own conjunction binds the parameter; the rule is as narrow as it
+/// would be with the condition written out. One that only tests its
+/// parameter, or binds it in one branch, gives none.
+#[test]
+fn a_named_left_side_gives_the_rule_its_cases() {
+    use crate::ir_builder::{not, or};
+    let universe = [
+        claim_instance("A", &[subj("a")]),
+        claim_instance("A", &[subj("b")]),
+        claim_instance("Tag", &[subj("a"), subj("b")]),
+        claim_instance("Tag", &[subj("b"), subj("a")]),
+        claim_instance("C", &[subj("a")]),
+        claim_instance("C", &[subj("b")]),
+    ];
+    let called = |name: &str, args| implies(defined(name, args), claim("C", vec![var("x")]));
+    let defs = [
+        def("active", &["p"], claim("A", vec![var("p")])),
+        // The caller's `x` is this body's own name, for another subject.
+        def(
+            "linked",
+            &["p"],
+            and(vec![
+                defined("active", vec![var("x")]),
+                claim("Tag", vec![var("x"), var("p")]),
+            ]),
+        ),
+        def(
+            "either",
+            &["p"],
+            or(vec![
+                claim("A", vec![var("p")]),
+                claim("Tag", vec![var("p"), wildcard()]),
+            ]),
+        ),
+        def(
+            "alone",
+            &["p"],
+            and(vec![
+                not(claim("Tag", vec![var("p"), var("p")])),
+                claim("A", vec![var("p")]),
+            ]),
+        ),
+    ];
+    let bounding = |body: Prop| {
+        let inv = invariant("named", body);
+        assert_never_narrower(&inv, &defs, &universe);
+        ImpactPlan::with_definitions(&inv, &defs).bounding()
+    };
+
+    assert_eq!(bounding(called("active", vec![var("x")])), Bounding::Bound);
+    assert_eq!(
+        bounding(not(and(vec![
+            defined("active", vec![var("x")]),
+            not(claim("C", vec![var("x")])),
+        ]))),
+        Bounding::Bound
+    );
+    // `linked` reads `A` under a name of its own, so an `A` changes any case.
+    assert_eq!(
+        bounding(called("linked", vec![var("x")])),
+        Bounding::Whole(Widening::NoCaseVariable("A".into()))
+    );
+    assert_eq!(
+        bounding(called("either", vec![var("x")])),
+        Bounding::Whole(Widening::Or)
+    );
+    assert_eq!(
+        bounding(called("alone", vec![var("x")])),
+        Bounding::Whole(Widening::ScopeReadsBeforeBinding("x".into()))
+    );
+}
+
 #[test]
 fn arithmetic_over_case_bound_terms_keeps_the_case_bounded() {
     use crate::ir_builder::{dec as dec_term, le, mul, sub};

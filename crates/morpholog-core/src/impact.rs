@@ -136,7 +136,7 @@ impl ImpactPlan {
     /// The plan with no definitions to follow: a defined call checks the
     /// whole invariant.
     pub fn new(inv: &Invariant) -> Self {
-        let case_vars = candidate_case_variables(&inv.body);
+        let case_vars = candidate_case_variables(&inv.body, None);
         let antecedent = antecedent_nodes(&inv.body);
         let mut occurrences = Vec::new();
         let mut widening = None;
@@ -192,11 +192,13 @@ impl ImpactPlan {
 
     /// The plan following the body's defined calls. A call carries a case
     /// variable or a literal from its argument into the claim patterns of
-    /// its body; it creates no case variable, and a body variable it does
-    /// not carry one into binds nothing, so an occurrence reached only
-    /// through such variables widens to the whole invariant when touched.
+    /// its body, and one in the antecedent gives a case variable where its
+    /// body binds the parameter. A body variable no case is carried into
+    /// binds nothing, so an occurrence reached only through such variables
+    /// widens to the whole invariant when touched.
     pub fn with_definitions(inv: &Invariant, definitions: &[Definition]) -> Self {
-        let frame: Frame = candidate_case_variables(&inv.body)
+        let table = DefinitionTable::new(definitions);
+        let frame: Frame = candidate_case_variables(&inv.body, Some(table))
             .into_iter()
             .map(|v| (v.clone(), Traced::Case(v)))
             .collect();
@@ -205,7 +207,6 @@ impl ImpactPlan {
             widening: None,
             footprint: footprint_of(inv, definitions),
         };
-        let table = DefinitionTable::new(definitions);
         follow(
             Body::Prop(&inv.body),
             &frame,
@@ -848,10 +849,17 @@ fn case_read(n: &Node<'_>, frame: &Frame, bound: &BTreeSet<Var>) -> Option<Var> 
 }
 
 /// The case variables: those the top-level antecedent's claim patterns
-/// bind, reached through conjunction only. A negated top-level body
-/// binds through its inner conjunction; any other shape has none.
-fn candidate_case_variables(body: &Prop) -> BTreeSet<Var> {
-    fn through_and(p: &Prop, out: &mut BTreeSet<Var>) {
+/// bind, reached through conjunction and, where `table` follows it, through
+/// a call whose body's own conjunction binds the parameter. A negated
+/// top-level body binds through its inner conjunction; any other shape has
+/// none.
+fn candidate_case_variables(body: &Prop, table: Option<DefinitionTable<'_>>) -> BTreeSet<Var> {
+    fn through_and(
+        p: &Prop,
+        table: Option<DefinitionTable<'_>>,
+        seen: &mut BTreeSet<DefinitionName>,
+        out: &mut BTreeSet<Var>,
+    ) {
         match p {
             Prop::Claim { args, .. } => {
                 for term in args {
@@ -862,11 +870,26 @@ fn candidate_case_variables(body: &Prop) -> BTreeSet<Var> {
             }
             Prop::And(ps) => {
                 for q in ps {
-                    through_and(q, out);
+                    through_and(q, table, seen, out);
                 }
             }
-            Prop::Defined { .. }
-            | Prop::Implies { .. }
+            Prop::Defined { name, args } => {
+                let Some(table) = table else { return };
+                table.enter(name, seen, |def, seen| {
+                    let mut inner = BTreeSet::new();
+                    if let Some(body) = def.body.as_prop() {
+                        through_and(body, Some(table), seen, &mut inner);
+                    }
+                    for (param, arg) in def.parameters.iter().zip(args) {
+                        if let Term::Var(v) = arg
+                            && inner.contains(param)
+                        {
+                            out.insert(v.clone());
+                        }
+                    }
+                });
+            }
+            Prop::Implies { .. }
             | Prop::Exists { .. }
             | Prop::Or(_)
             | Prop::Pre(_)
@@ -880,10 +903,11 @@ fn candidate_case_variables(body: &Prop) -> BTreeSet<Var> {
         }
     }
     let mut vars = BTreeSet::new();
+    let mut seen = BTreeSet::new();
     match body {
-        Prop::Implies { left, .. } => through_and(left, &mut vars),
-        Prop::Forall { source, .. } => through_and(source, &mut vars),
-        Prop::Not(inner) => through_and(inner, &mut vars),
+        Prop::Implies { left: from, .. } | Prop::Forall { source: from, .. } | Prop::Not(from) => {
+            through_and(from, table, &mut seen, &mut vars)
+        }
         Prop::Claim { .. }
         | Prop::Defined { .. }
         | Prop::Exists { .. }

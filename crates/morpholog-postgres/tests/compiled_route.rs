@@ -307,6 +307,77 @@ async fn a_rule_calling_a_definition_is_case_local_on_both_routes() {
     assert_eq!(observe(&pool, &compiled, &seeded, &late).await, spec);
 }
 
+/// The same when the call is the rule's whole left side, one condition
+/// inside another: its cases come through the calls. An order shipped
+/// unpaid is history the rule forbids. On both routes another order ships,
+/// and a refund that leaves a shipped order unpaid is refused naming it.
+#[tokio::test]
+async fn a_rule_whose_left_side_is_a_call_is_case_local_on_both_routes() {
+    let pool = test_pool().await;
+    let program = || {
+        morpholog_surface::parse_program(
+            "
+program named_left_side
+
+predicate Shipped(parcel: Subject, order: Subject)
+predicate Paid(order: Subject)
+
+define sent(o, p):
+    Shipped(p, o)
+
+define gone_out(placed):
+    sent(placed, _)
+
+invariant shipped_orders_are_paid:
+    gone_out(order) implies Paid(order)
+
+transformation ship(parcel, order):
+    admit Shipped(parcel, order)
+
+transformation refund(order):
+    retract Paid(order)
+",
+        )
+        .unwrap()
+    };
+    let claim = |predicate: &str, args: &[&str]| ClaimInstance {
+        predicate: predicate.into(),
+        args: args.iter().map(|a| subj(a)).collect(),
+    };
+    let seeded = vec![
+        claim("Shipped", &["p1", "unpaid"]),
+        claim("Paid", &["o2"]),
+        claim("Shipped", &["p3", "o3"]),
+        claim("Paid", &["o3"]),
+    ];
+    let act = |name: &str, args: &[&str]| Transition {
+        transformation_name: name.into(),
+        args: args.iter().map(|a| subj(a)).collect(),
+        actor: Subject::from("route_test"),
+        decided_at: None,
+    };
+    let compiled = PgProgram::new(PreparedProgram::new(program()).unwrap());
+    let interpreted = PgProgram::interpreted(PreparedProgram::new(program()).unwrap());
+
+    let elsewhere = act("ship", &["p2", "o2"]);
+    let spec = observe(&pool, &interpreted, &seeded, &elsewhere).await;
+    assert!(
+        matches!(&spec, RouteObservation::Decided(o) if o.outcome.starts_with("committed")),
+        "inherited dirt at another order does not block: {spec:?}"
+    );
+    assert_eq!(observe(&pool, &compiled, &seeded, &elsewhere).await, spec);
+
+    let refund = act("refund", &["o3"]);
+    let spec = observe(&pool, &interpreted, &seeded, &refund).await;
+    assert!(
+        matches!(&spec, RouteObservation::Decided(o)
+            if o.outcome.contains("shipped_orders_are_paid")
+                && o.outcome.contains("witness vars [\"order\"]")),
+        "the refunded order is refused by name: {spec:?}"
+    );
+    assert_eq!(observe(&pool, &compiled, &seeded, &refund).await, spec);
+}
+
 /// The kernel sums wider than a decimal and checks only the final
 /// total, so an overflow that cancels is no error. The compiled check
 /// must agree and admit.

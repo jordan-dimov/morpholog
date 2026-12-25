@@ -418,6 +418,50 @@ transformation mark_b(x):
         &decided,
     );
 
+    // A rule whose whole left side is a named condition, over a history
+    // that breaks it at `a`. Version 12 found no case through the call and
+    // checked the rule whole, so it refused the change at `b` as well.
+    let program = morpholog_surface::parse_program(
+        "
+program named_left_side
+
+predicate Shipped(order: Subject)
+predicate Paid(order: Subject)
+
+define gone_out(placed):
+    Shipped(placed)
+
+invariant shipped_orders_are_paid:
+    gone_out(order) implies Paid(order)
+
+transformation ship(order):
+    admit Shipped(order)
+
+transformation refund(order):
+    retract Paid(order)
+",
+    )
+    .unwrap();
+    let dirty = State::from_claims(vec![
+        morpholog_test_support::claim_instance("Shipped", &[subj("a")]),
+        morpholog_test_support::claim_instance("Paid", &[subj("b")]),
+        morpholog_test_support::claim_instance("Shipped", &[subj("c")]),
+        morpholog_test_support::claim_instance("Paid", &[subj("c")]),
+    ]);
+    for (case, act, order) in [
+        ("untouched_case_admits", "ship", "b"),
+        ("touched_case_is_judged", "refund", "c"),
+    ] {
+        let t = program.transformation(act).unwrap();
+        let (input, decided) = proposal_case(&program, t, vec![subj(order)], &dirty);
+        record(
+            out,
+            format!("fixture/named_left_side/{case}"),
+            &input,
+            &decided,
+        );
+    }
+
     // A negated rule whose `or` arm reads its case variable inside a
     // scope before the rule binds it: no `X` at all is part of the rule,
     // so retracting the last `X` breaks it at another case. Version 7
