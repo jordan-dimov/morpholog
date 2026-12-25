@@ -11,8 +11,8 @@ use crate::disciplines::append_only_predicates;
 use crate::fold;
 use crate::impact::ImpactPlan;
 use crate::ir::{
-    DeclaredKind, DefinitionName, Discipline, Intent, Invariant, InvariantOrigin, PredicateName,
-    Program, Prop, Stmt, Term, Value, ValueExpr, Var,
+    DeclaredKind, DefinitionName, Discipline, Intent, Invariant, InvariantOrigin, PredicateArgKind,
+    PredicateName, Program, Prop, Stmt, Term, Value, ValueExpr, Var,
 };
 use crate::prepared::PreparedProgram;
 use crate::state::EvalValue;
@@ -51,6 +51,17 @@ pub enum Joined {
     And,
     Implies,
     Or,
+}
+
+/// What to write in place of a [`Lint::NameNotShared`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Remedy {
+    /// A spelling that ties the name, and changes what no other name means.
+    Write(String),
+    /// Bind the name before any part uses it.
+    BindFirst,
+    /// Two names: no one kind fits every use. The kinds the uses have.
+    Rename(Vec<PredicateArgKind>),
 }
 
 /// One lint finding. See the module doc for the error-vs-lint line.
@@ -98,10 +109,9 @@ pub enum Lint {
     /// that both keep the name: `not A(x) and not B(x)` means what it seems
     /// to. Silent for a `xor`, whose two sides are also asked together.
     ///
-    /// `effect` is what the rule asks instead. `instead` is a spelling that
-    /// ties the name, given only where it changes what no other name means.
-    /// `free_in_a_call` marks a definition's parameter, read this way only
-    /// where a call leaves it unbound. `owner` as in
+    /// `effect` is what the rule asks instead. `free_in_a_call` marks a
+    /// definition's parameter, read this way only where a call leaves it
+    /// unbound. `owner` as in
     /// [`Lint::WildcardedCallUnderSum`].
     NameNotShared {
         owner: String,
@@ -109,7 +119,7 @@ pub enum Lint {
         joined: Joined,
         free_in_a_call: bool,
         effect: String,
-        instead: Option<String>,
+        remedy: Remedy,
     },
 
     /// An invariant whose antecedent positively references an
@@ -383,7 +393,7 @@ impl std::fmt::Display for Lint {
                 joined,
                 free_in_a_call,
                 effect,
-                instead,
+                remedy,
             } => {
                 let place = match joined {
                     Joined::And => "in every part of this `and`",
@@ -398,17 +408,29 @@ impl std::fmt::Display for Lint {
                     write!(f, " when a call leaves `{name}` unbound")?;
                 }
                 write!(f, ". {effect}. ")?;
-                match instead {
-                    Some(instead) => write!(
+                match remedy {
+                    Remedy::Write(instead) => write!(
                         f,
                         "To ask it of each `{name}`, write `{instead}`; to keep the two apart, \
                          rename one"
                     ),
-                    None => write!(
+                    Remedy::BindFirst => write!(
                         f,
                         "If one `{name}` is meant, bind it before any part uses it, with a claim \
                          pattern that binds no other name they use; if not, rename one"
                     ),
+                    Remedy::Rename(kinds) => {
+                        write!(f, "Its uses are of different kinds")?;
+                        // An equality alone can rule a kind out unnamed.
+                        if kinds.len() > 1 {
+                            let kinds: Vec<_> = kinds.iter().map(|k| format!("`{k}`")).collect();
+                            write!(f, " ({})", kinds.join(", "))?;
+                        }
+                        write!(
+                            f,
+                            ", so no one `{name}` can be meant: give each its own name"
+                        )
+                    }
                 }
             }
             Lint::LargeGrid {

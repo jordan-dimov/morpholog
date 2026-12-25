@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::check::{OneName, one_name};
 use crate::definitions::DefinitionTable;
 use crate::fold::{Node, term_of, walk_prop, walk_value};
 use crate::format::format_prop_source;
@@ -15,7 +16,7 @@ use crate::ir::{
     DefinitionBody, DefinitionName, DefinitionOrigin, InvariantOrigin, Program, Prop, Stmt, Term,
     ValueExpr, Var,
 };
-use crate::lint::{Joined, Lint};
+use crate::lint::{Joined, Lint, Remedy};
 
 /// The names one part of a rule uses that nothing before it bound.
 #[derive(Default)]
@@ -261,8 +262,8 @@ impl<'a> Walk<'a> {
                 part
             }
             Prop::Pre(inner) => self.prop(inner, bound),
-            Prop::And(conjuncts) => self.conjunction(conjuncts, bound),
-            Prop::Or(branches) => self.disjunction(branches, bound),
+            Prop::And(conjuncts) => self.conjunction(prop, conjuncts, bound),
+            Prop::Or(branches) => self.disjunction(prop, branches, bound),
             // Asked as `(a or b) and not (a and b)`, so a name one side
             // binds does reach the other, and no hint here would be exact.
             Prop::Xor(left, right) => {
@@ -360,7 +361,12 @@ impl<'a> Walk<'a> {
 
     /// `not Paid(o) and Shipped(o)`: a part reads the name, and a later
     /// one binds it.
-    fn conjunction(&mut self, conjuncts: &'a [Prop], bound: &Bound<'a>) -> Part<'a> {
+    fn conjunction(
+        &mut self,
+        prop: &'a Prop,
+        conjuncts: &'a [Prop],
+        bound: &Bound<'a>,
+    ) -> Part<'a> {
         let mut whole = Part::default();
         let mut known = bound.clone();
         for conjunct in conjuncts {
@@ -390,8 +396,7 @@ impl<'a> Walk<'a> {
                     [reads, binds] => self.swapped(name, reads, binds, bound),
                     _ => None,
                 };
-                let own = conjuncts.iter().any(|c| has_own(c, name));
-                self.report(name, Joined::And, own, effect, instead);
+                self.report(prop, name, Joined::And, effect, instead);
             }
             known.extend(part.binds.keys());
             whole.binds.extend(part.binds);
@@ -433,8 +438,7 @@ impl<'a> Walk<'a> {
                     (Prop::Not(unless), Prop::Not(of)) => self.tied(name, of, unless, bound),
                     _ => None,
                 };
-                let own = has_own(whole, name);
-                self.report(name, Joined::Implies, own, effect, instead);
+                self.report(whole, name, Joined::Implies, effect, instead);
             }
         }
         let mut part = source.closed(|_| Asks::Every(whole));
@@ -446,7 +450,7 @@ impl<'a> Walk<'a> {
 
     /// `not Shipped(o) or Paid(o)`: one branch keeps the name to itself,
     /// and another uses it again.
-    fn disjunction(&mut self, branches: &'a [Prop], bound: &Bound<'a>) -> Part<'a> {
+    fn disjunction(&mut self, prop: &'a Prop, branches: &'a [Prop], bound: &Bound<'a>) -> Part<'a> {
         let parts: Vec<Part<'a>> = branches.iter().map(|b| self.prop(b, bound)).collect();
         for (i, part) in parts.iter().enumerate() {
             for (name, asks) in &part.keeps {
@@ -484,8 +488,7 @@ impl<'a> Walk<'a> {
                                 )
                             },
                         );
-                    let own = branches.iter().any(|b| has_own(b, name));
-                    self.report(name, Joined::Or, own, effect, instead);
+                    self.report(prop, name, Joined::Or, effect, instead);
                 }
             }
         }
@@ -550,34 +553,50 @@ impl<'a> Walk<'a> {
         (binds && again.out.is_empty()).then(|| format_prop_source(self.program, &instead))
     }
 
-    /// `own`: a sum or a quantifier among the parts holds the name too.
+    /// `at` is the proposition the parts make up.
     fn report(
         &mut self,
+        at: &'a Prop,
         name: &'a Var,
         joined: Joined,
-        own: bool,
         mut effect: String,
         instead: Option<String>,
     ) {
-        if own {
+        // One of its own hides which kinds the name itself has. Without a
+        // spelling to find, only that there is a report matters.
+        let one = if !self.suggest || has_own(at, name) {
+            OneName::InUse
+        } else {
+            one_name(self.program, at, name)
+        };
+        let remedy = match (&one, instead) {
+            (OneName::Kinds(kinds), _) => Remedy::Rename(kinds.clone()),
+            (OneName::Fits, Some(instead)) => Remedy::Write(instead),
+            (OneName::Fits | OneName::InUse, _) => Remedy::BindFirst,
+        };
+        if matches!(one, OneName::InUse) {
             effect += &format!(
                 ". A sum or a quantifier inside has its own `{name}`: rename that one first"
             );
         }
         if !self.reported.insert((self.owner.clone(), name)) {
             // Split again further out, so the spelling offered is not
-            // enough to tie it.
+            // enough to tie it, and one name may not do for both.
             for lint in &mut self.out {
                 if let Lint::NameNotShared {
                     owner,
                     name: split,
-                    instead,
+                    remedy: first,
                     ..
                 } = lint
                     && *owner == self.owner
                     && *split == name.as_str()
+                    && !matches!(first, Remedy::Rename(_))
                 {
-                    *instead = None;
+                    *first = match &remedy {
+                        Remedy::Rename(_) => remedy.clone(),
+                        Remedy::Write(_) | Remedy::BindFirst => Remedy::BindFirst,
+                    };
                 }
             }
         } else {
@@ -587,7 +606,7 @@ impl<'a> Walk<'a> {
                 joined,
                 free_in_a_call: self.free.contains(name),
                 effect,
-                instead,
+                remedy,
             });
         }
     }

@@ -1088,6 +1088,27 @@ impl core::marker::Unpin for morpholog_core::InvariantOrigin
 impl core::marker::UnsafeUnpin for morpholog_core::InvariantOrigin
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::InvariantOrigin
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::InvariantOrigin
+pub enum morpholog_core::Joined
+pub morpholog_core::Joined::And
+pub morpholog_core::Joined::Implies
+pub morpholog_core::Joined::Or
+impl core::clone::Clone for morpholog_core::Joined
+pub fn morpholog_core::Joined::clone(&self) -> morpholog_core::Joined
+impl core::clone::TrivialClone for morpholog_core::Joined
+impl core::cmp::Eq for morpholog_core::Joined
+impl core::cmp::PartialEq for morpholog_core::Joined
+pub fn morpholog_core::Joined::eq(&self, &morpholog_core::Joined) -> bool
+impl core::fmt::Debug for morpholog_core::Joined
+pub fn morpholog_core::Joined::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for morpholog_core::Joined
+impl core::marker::StructuralPartialEq for morpholog_core::Joined
+impl core::marker::Freeze for morpholog_core::Joined
+impl core::marker::Send for morpholog_core::Joined
+impl core::marker::Sync for morpholog_core::Joined
+impl core::marker::Unpin for morpholog_core::Joined
+impl core::marker::UnsafeUnpin for morpholog_core::Joined
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::Joined
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::Joined
 pub enum morpholog_core::Key
 pub morpholog_core::Key::Field
 pub morpholog_core::Key::Field::of: alloc::vec::Vec<(usize, morpholog_core::Key)>
@@ -1183,10 +1204,10 @@ pub morpholog_core::Lint::LargeGrid::step: alloc::string::String
 pub morpholog_core::Lint::NameNotShared
 pub morpholog_core::Lint::NameNotShared::effect: alloc::string::String
 pub morpholog_core::Lint::NameNotShared::free_in_a_call: bool
-pub morpholog_core::Lint::NameNotShared::instead: core::option::Option<alloc::string::String>
-pub morpholog_core::Lint::NameNotShared::joined: morpholog_core::lint::Joined
+pub morpholog_core::Lint::NameNotShared::joined: morpholog_core::Joined
 pub morpholog_core::Lint::NameNotShared::name: alloc::string::String
 pub morpholog_core::Lint::NameNotShared::owner: alloc::string::String
+pub morpholog_core::Lint::NameNotShared::remedy: morpholog_core::Remedy
 pub morpholog_core::Lint::NameUsedOnce
 pub morpholog_core::Lint::NameUsedOnce::statement: usize
 pub morpholog_core::Lint::NameUsedOnce::transformation: alloc::string::String
@@ -1574,6 +1595,26 @@ impl core::marker::Unpin for morpholog_core::RejectionReason
 impl core::marker::UnsafeUnpin for morpholog_core::RejectionReason
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::RejectionReason
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::RejectionReason
+pub enum morpholog_core::Remedy
+pub morpholog_core::Remedy::BindFirst
+pub morpholog_core::Remedy::Rename(alloc::vec::Vec<morpholog_core::PredicateArgKind>)
+pub morpholog_core::Remedy::Write(alloc::string::String)
+impl core::clone::Clone for morpholog_core::Remedy
+pub fn morpholog_core::Remedy::clone(&self) -> morpholog_core::Remedy
+impl core::cmp::Eq for morpholog_core::Remedy
+pub fn morpholog_core::Remedy::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_core::Remedy
+pub fn morpholog_core::Remedy::eq(&self, &morpholog_core::Remedy) -> bool
+impl core::fmt::Debug for morpholog_core::Remedy
+pub fn morpholog_core::Remedy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for morpholog_core::Remedy
+impl core::marker::Freeze for morpholog_core::Remedy
+impl core::marker::Send for morpholog_core::Remedy
+impl core::marker::Sync for morpholog_core::Remedy
+impl core::marker::Unpin for morpholog_core::Remedy
+impl core::marker::UnsafeUnpin for morpholog_core::Remedy
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::Remedy
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::Remedy
 pub enum morpholog_core::RequireOutcome
 pub morpholog_core::RequireOutcome::Held
 pub morpholog_core::RequireOutcome::Held::match_count: usize

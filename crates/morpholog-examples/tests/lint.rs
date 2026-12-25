@@ -11,7 +11,7 @@
     reason = "helper functions here fail fast on a broken fixture, and clippy exempts only `#[test]` functions"
 )]
 
-use morpholog_core::{ClaimInstance, EvalValue, Lint, Outcome, State, Transition, lints};
+use morpholog_core::{ClaimInstance, EvalValue, Lint, Outcome, Remedy, State, Transition, lints};
 use morpholog_surface::parse_program;
 
 fn lints_of(source: &str) -> Vec<Lint> {
@@ -2487,9 +2487,16 @@ fn split_names(rest: &str) -> Vec<(String, String, Option<String>)> {
             Lint::NameNotShared {
                 owner,
                 name,
-                instead,
+                remedy,
                 ..
-            } => Some((owner, name, instead)),
+            } => Some((
+                owner,
+                name,
+                match remedy {
+                    Remedy::Write(instead) => Some(instead),
+                    Remedy::BindFirst | Remedy::Rename(_) => None,
+                },
+            )),
             _ => None,
         })
         .collect()
@@ -2639,6 +2646,58 @@ fn a_split_name_hint_offers_no_spelling_that_ties_something_else() {
             assert_eq!(shown.contains("rename that one first"), own, "{shown}");
         }
     }
+}
+
+/// Where the uses are of different kinds or units, no one name can be
+/// meant: the spelling would not validate, nor would binding it first.
+#[test]
+fn a_split_name_of_two_kinds_is_told_to_be_two_names() {
+    let source = |kind: &str, body: &str| {
+        format!(
+            "program p\npredicate Paid(order: Subject)\npredicate Fee(fee: Subject, amount: \
+             Decimal[EUR])\npredicate All(it: Subject)\npredicate Line(order: Subject, amount: \
+             {kind})\ndefine either(it):\n    Paid(it) or Fee(_, it)\ninvariant r:\n    {body}\n"
+        )
+    };
+    for kind in ["Decimal", "Decimal[EUR]", "Decimal[MW]", "Date"] {
+        for body in [
+            "not Paid(x) implies not Line(_, x)",
+            "not Line(_, x) or Paid(x)",
+            "not (not Paid(x) and Line(_, x))",
+            "not Paid(x) implies Line(_, x)",
+            "not Paid(x) implies not (Line(_, x) or Paid(x))",
+            "(not Paid(x) implies not Paid(x)) or Line(_, x)",
+        ] {
+            let shown: Vec<String> = lints_of(&source(kind, body))
+                .iter()
+                .filter(|l| matches!(l, Lint::NameNotShared { .. }))
+                .map(ToString::to_string)
+                .collect();
+            let [shown] = shown.as_slice() else {
+                panic!("one hint for `{body}`: {shown:?}");
+            };
+            assert!(
+                !shown.contains("write `") && !shown.contains("bind it"),
+                "{shown}"
+            );
+            assert!(shown.contains("give each its own name"), "{shown}");
+            assert!(
+                shown.contains("`Subject`") && shown.contains(&format!("`{kind}`")),
+                "{shown}"
+            );
+        }
+    }
+    let units = "not Fee(_, x) implies not Line(_, x)";
+    let shown = lints_of(&source("Decimal[MW]", units))[0].to_string();
+    assert!(shown.contains("(`Decimal[EUR]`, `Decimal[MW]`)"), "{shown}");
+    // A condition that takes either kind takes the one the other part has.
+    let either = lints_of(&source("Decimal", "not either(x) implies not Paid(x)"));
+    assert!(
+        either
+            .iter()
+            .any(|l| l.to_string().contains("write `Paid(x) implies either(x)`")),
+        "{either:?}"
+    );
 }
 
 /// Why the first of those gets no spelling. Lines of 4 and 6, billed at 4:
