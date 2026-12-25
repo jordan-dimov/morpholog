@@ -288,6 +288,19 @@ pub enum Prop {
     In(Term, ValueExpr),
 }
 
+impl Prop {
+    /// The proposition inside any leading `exists`. It matches exactly
+    /// when the whole does, so where only that is asked, as under a rule's
+    /// `not`, the names an `exists` keeps to itself can be read.
+    pub fn inside_exists(&self) -> &Prop {
+        let mut inside = self;
+        while let Prop::Exists { body, .. } = inside {
+            inside = body;
+        }
+        inside
+    }
+}
+
 /// A value expression. It *computes exactly one value* from a binding
 /// context, or an error. Evaluated by `eval_value`.
 ///

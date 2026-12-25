@@ -2665,7 +2665,7 @@ fn compile_invariant(
         // bindings bound the cases, but the kernel reports no witness here,
         // so neither does the check.
         Prop::Not(inner) => {
-            let r = render_prop(inner, Env::new(), &mut ctx)?;
+            let r = render_prop(inner.inside_exists(), Env::new(), &mut ctx)?;
             if r.from.is_empty() {
                 generic_denial(&inv.body, &mut ctx)?
             } else {

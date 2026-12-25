@@ -37,6 +37,8 @@
 {"case":"fixture/figure/rule_refuses","decision":"sha256:4518edc7c4f67cfbc13c0a3988fcbe6ceb54ab98dd2dfe98ec4ea12658094f6c","input":"sha256:569833877a5783a5c5399ab51432257d0ae3e0162ffd40fd4d5602fe21ce9715"}
 {"case":"fixture/for_each/no_match","decision":"sha256:87beab70abea401eb6f9f793566aa9b54c97a3693ad39a8a8322769527ee0efc","input":"sha256:89321da38c2c51493d582e3a0a24d45ad722c884cda51ca7743c2b34fbb17770"}
 {"case":"fixture/for_each/one_draw_per_claim","decision":"sha256:d68ed9208f48d9274c8bf1f9fd6d91d1554d3ee1e39b9f96b68f8a6b9dcbb942","input":"sha256:a4c34f5b322d097262b41ce060a1c9659aba9b41b7e57af8a6801ed2756f5725"}
+{"case":"fixture/forbidden_exists/touched_case_is_judged","decision":"sha256:a4a77c92a80ba07e6d81f046cd1bce3dd2c65d5c6e6c55350e416bae3e018ecc","input":"sha256:d9bc2d15690965b131c805dfe0f4d901ab974dee6837c8602086f7aa6cff1b3c"}
+{"case":"fixture/forbidden_exists/untouched_case_admits","decision":"sha256:adb7c29bfbb80144ecd306b28923a4e406e193cc0b96f8724f4c73b40efc7b30","input":"sha256:8e34e4cdb0042e7896539f72577d8cfaa63c85e717dcee7d972af74d3b243504"}
 {"case":"fixture/grid_rule/beyond_the_bound","decision":"sha256:363c61cf6c9891aba9de3c814c2dc3cf9a4e12deb89e034da653d0c28aa7ffc6","input":"sha256:f19e98c37f7326ef03075eade5c86b694d3f235fd9ad9e849fad7ece173953ae"}
 {"case":"fixture/grid_rule/empty_window","decision":"sha256:a304c1a667b92006557df33ef1116088fc77737bab8cc47760f522954dc14cef","input":"sha256:f807a8ad9805f18c50efc57c9c74bbc39a8edf6133dc033e458715e9aa67b377"}
 {"case":"fixture/grid_rule/full_day","decision":"sha256:a304c1a667b92006557df33ef1116088fc77737bab8cc47760f522954dc14cef","input":"sha256:d48be393c0df64e6ea9ec3578e79b62f92ce3cc83c79c2759cb02317263d6150"}
@@ -59,8 +61,8 @@
 {"case":"fixture/kinds/quantity_in_the_unit","decision":"sha256:4318bc5f19d3909459a954c41604aff491ec504b232060dbb47a1ada8601379b","input":"sha256:408491acac1ff9be8f519bce2392b4c4bfc1e5fd4cbb71310f4b6b1b6ff20926"}
 {"case":"fixture/kinds/retract_of_a_stored_misfit","decision":"sha256:f0ec57803f31c834b34715d370411de4efc58a5db5a23aaf938fb01fab3ec683","input":"sha256:93d8f06deb34f1ba8f8fd2757ca7c6312f9f540d222aa78d5d3f9ef91404bc2f"}
 {"case":"fixture/kinds/subject_into_date","decision":"sha256:1bbc5219e38633e0237681d6eb4ef14097c1dddaa2539d9737fdf941b3b0ff79","input":"sha256:dae075ea165242d7ac43b8e4028c30cb71494a5ea351e1facdf3b01f84f3041e"}
-{"case":"fixture/named_left_side/touched_case_is_judged","decision":"sha256:dc853172a9a4e7230cde733ef2c7cac104b9aafd65dd551988be24b82cf61ac4","input":"sha256:8488423c9279cb8c1d3b82e087027b047ad419611585bf199c471ceb64685757"}
-{"case":"fixture/named_left_side/untouched_case_admits","decision":"sha256:adb7c29bfbb80144ecd306b28923a4e406e193cc0b96f8724f4c73b40efc7b30","input":"sha256:94467279029ebcc9ede3e74cb248a16a3fc15256f92c2f700e8d6b6f09dd3fc1"}
+{"case":"fixture/named_left_side/touched_case_is_judged","decision":"sha256:dc853172a9a4e7230cde733ef2c7cac104b9aafd65dd551988be24b82cf61ac4","input":"sha256:27e1baaeb0113f95abc2e1c8e18f54d69e15e871bd9bc45f0b53e2703581e3a1"}
+{"case":"fixture/named_left_side/untouched_case_admits","decision":"sha256:adb7c29bfbb80144ecd306b28923a4e406e193cc0b96f8724f4c73b40efc7b30","input":"sha256:33bd62005a68605c20e6da735f2578b566f4586c152cc749ae51afc6eb490c27"}
 {"case":"fixture/negated_or/by_acts/enrol_while_flagged","decision":"sha256:91b0b40213c6de3f3f99b7e3b5f2a746d0252b7c04b347f417189e28bc9bfd12","input":"sha256:5f4a857095575318258c93d82c639eba7dd1554a1520f3545dcdb183f389b6b5"}
 {"case":"fixture/negated_or/by_acts/flag_another","decision":"sha256:0e57cd3e3debc1f0e5b3420e79ab877b6fdd93b1db98f26f93fe0872f064f507","input":"sha256:52483df09e1420f019b9ccf1996f0618ae0ea515cf7c72958ecdcba22c82871d"}
 {"case":"fixture/negated_or/by_acts/unflag_the_last","decision":"sha256:04c8b624663494f02453e1a7f77dffe13c999fbe66a23ba375a2079b47cedcd2","input":"sha256:ac030fdb9088ceaa49537012a6f68b0c1c80b8f27ac242fbdcc67a5f4331d6e8"}

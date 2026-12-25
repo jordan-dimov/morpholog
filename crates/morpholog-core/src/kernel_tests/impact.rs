@@ -544,6 +544,33 @@ fn a_named_left_side_gives_the_rule_its_cases() {
     );
 }
 
+/// Naming what a rule forbids in `exists` leaves it as narrow as the plain
+/// `not`, and a scope that reads the case first still widens it.
+#[test]
+fn a_forbidden_exists_gives_the_rule_its_cases() {
+    use crate::ir_builder::{exists, not};
+    let universe = [
+        claim_instance("A", &[subj("a")]),
+        claim_instance("A", &[subj("b")]),
+        claim_instance("Tag", &[subj("a"), subj("b")]),
+        claim_instance("Tag", &[subj("b"), subj("a")]),
+        claim_instance("C", &[subj("a")]),
+        claim_instance("C", &[subj("b")]),
+    ];
+    let bounding = |body: Prop| {
+        let inv = invariant("forbidden", not(exists("x", exists("y", body))));
+        assert_never_narrower_over(&inv, &[], &universe, &[Var::from("x"), Var::from("y")]);
+        ImpactPlan::with_definitions(&inv, &[]).bounding()
+    };
+    let tagged = || claim("Tag", vec![var("x"), var("y")]);
+    let unmarked = || not(claim("C", vec![var("x")]));
+    assert_eq!(bounding(and(vec![tagged(), unmarked()])), Bounding::Bound);
+    assert_eq!(
+        bounding(and(vec![unmarked(), tagged()])),
+        Bounding::Whole(Widening::ScopeReadsBeforeBinding("x".into()))
+    );
+}
+
 #[test]
 fn arithmetic_over_case_bound_terms_keeps_the_case_bounded() {
     use crate::ir_builder::{dec as dec_term, le, mul, sub};

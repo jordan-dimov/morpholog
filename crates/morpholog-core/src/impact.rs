@@ -649,7 +649,7 @@ fn antecedent_scope_read(
     let antecedent = match body {
         Prop::Implies { left, .. } => left,
         Prop::Forall { source, .. } => source,
-        Prop::Not(inner) => inner,
+        Prop::Not(inner) => inner.inside_exists(),
         Prop::Claim { .. }
         | Prop::Defined { .. }
         | Prop::Exists { .. }
@@ -851,8 +851,8 @@ fn case_read(n: &Node<'_>, frame: &Frame, bound: &BTreeSet<Var>) -> Option<Var> 
 /// The case variables: those the top-level antecedent's claim patterns
 /// bind, reached through conjunction and, where `table` follows it, through
 /// a call whose body's own conjunction binds the parameter. A negated
-/// top-level body binds through its inner conjunction; any other shape has
-/// none.
+/// top-level body binds through the conjunction it forbids; any other shape
+/// has none.
 fn candidate_case_variables(body: &Prop, table: Option<DefinitionTable<'_>>) -> BTreeSet<Var> {
     fn through_and(
         p: &Prop,
@@ -905,9 +905,10 @@ fn candidate_case_variables(body: &Prop, table: Option<DefinitionTable<'_>>) -> 
     let mut vars = BTreeSet::new();
     let mut seen = BTreeSet::new();
     match body {
-        Prop::Implies { left: from, .. } | Prop::Forall { source: from, .. } | Prop::Not(from) => {
+        Prop::Implies { left: from, .. } | Prop::Forall { source: from, .. } => {
             through_and(from, table, &mut seen, &mut vars)
         }
+        Prop::Not(inner) => through_and(inner.inside_exists(), table, &mut seen, &mut vars),
         Prop::Claim { .. }
         | Prop::Defined { .. }
         | Prop::Exists { .. }

@@ -1435,6 +1435,8 @@ pub morpholog_core::Prop::Not(alloc::boxed::Box<morpholog_core::Prop>)
 pub morpholog_core::Prop::Or(alloc::vec::Vec<morpholog_core::Prop>)
 pub morpholog_core::Prop::Pre(alloc::boxed::Box<morpholog_core::Prop>)
 pub morpholog_core::Prop::Xor(alloc::boxed::Box<morpholog_core::Prop>, alloc::boxed::Box<morpholog_core::Prop>)
+impl morpholog_core::Prop
+pub fn morpholog_core::Prop::inside_exists(&self) -> &morpholog_core::Prop
 impl core::clone::Clone for morpholog_core::Prop
 pub fn morpholog_core::Prop::clone(&self) -> morpholog_core::Prop
 impl core::cmp::Eq for morpholog_core::Prop
