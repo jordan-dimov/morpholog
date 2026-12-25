@@ -20,6 +20,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use morpholog_core::Stmt;
 use morpholog_core::format::format_program;
 use morpholog_surface::parse_program;
 
@@ -88,5 +89,39 @@ fn every_worked_example_round_trips() {
             failures.len(),
             failures.join("\n\n=====\n\n"),
         );
+    }
+}
+
+/// A statement that ends in a number, and an `if` on the next line. The
+/// `if` was read as the number's unit (#1094).
+#[test]
+fn an_if_after_a_number_is_a_statement_and_round_trips() {
+    for before in [
+        "let rate = 1",
+        "let rate = (1)",
+        "let rate = 1 + 2",
+        "let rate = 5 EUR",
+        "let rate = value Rate(o, _) default 1",
+        "require few: sum(1 | Priority(o)) < 5",
+        "require Rate(o, r) and r != 1",
+        "if Order(o):\n        let rate = 1",
+    ] {
+        let source = format!(
+            "program orders\n\npredicate Order(order: Subject)\npredicate Priority(order: \
+             Subject)\npredicate Rate(order: Subject, rate: Decimal)\n\ntransformation \
+             place(o):\n    {before}\n    if Priority(o):\n        admit Order(o)\n    else:\n        \
+             admit Priority(o)\n"
+        );
+        let program = parse_program(&source).unwrap_or_else(|e| panic!("{before}: {e:?}"));
+        assert!(
+            matches!(
+                program.transformations[0].body.as_slice(),
+                [_, Stmt::If { .. }]
+            ),
+            "{before}: {:?}",
+            program.transformations[0].body
+        );
+        let printed = format_program(&program);
+        assert_eq!(parse_program(&printed).as_ref(), Ok(&program), "{printed}");
     }
 }

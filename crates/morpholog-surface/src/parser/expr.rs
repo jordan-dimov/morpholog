@@ -198,14 +198,15 @@ where
 
 /// A number with an optional unit: `25000 USD` is a quantity, `25000` a decimal. A contextual
 /// comparator after a bare number reads as a unit, but that expression was ill-typed anyway.
+/// An `if` is never one: it opens the next statement.
 fn decimal_or_quantity_term<'a, I>() -> impl Parser<'a, I, Term, extra::Err<Rich<'a, Token>>> + Clone
 where
     I: ValueInput<'a, Token = Token, Span = SimpleSpan>,
 {
-    let ident = select! { Token::Ident(s) => s };
+    let unit = select! { Token::Ident(s) if s != "if" => s };
     let decimal_lit = select! { Token::DecimalLit(s) => s };
     decimal_lit
-        .then(ident.or_not())
+        .then(unit.or_not())
         .validate(|(s, unit): (String, Option<String>), e, emitter| {
             let parsed = match unit {
                 Some(u) => Value::quantity(&s, Unit::from(u)),
