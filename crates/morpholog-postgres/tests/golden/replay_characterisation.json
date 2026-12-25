@@ -711,7 +711,7 @@
         "kind": "invariant",
         "model_hash": "sha256:ad4909eab4a80f64f70c15795c7c04804e34975a0a0bd179aace225a6ea58f1a",
         "rule": "small_notes",
-        "semantics_version": 12,
+        "semantics_version": 13,
         "transformation": "note",
         "transition_id": "t3",
         "witness": [
@@ -747,7 +747,7 @@
         "kind": "invariant",
         "model_hash": "sha256:ad4909eab4a80f64f70c15795c7c04804e34975a0a0bd179aace225a6ea58f1a",
         "rule": "small_notes",
-        "semantics_version": 12,
+        "semantics_version": 13,
         "transformation": "note",
         "transition_id": "t9",
         "witness": [
@@ -817,7 +817,7 @@
       }
     ],
     "rehearsal_format_version": 3,
-    "semantics_version": 12,
+    "semantics_version": 13,
     "totals": {
       "different_delta": 0,
       "same": 11,
@@ -877,7 +877,7 @@
         "kind": "invariant",
         "model_hash": "sha256:ad4909eab4a80f64f70c15795c7c04804e34975a0a0bd179aace225a6ea58f1a",
         "rule": "small_notes",
-        "semantics_version": 12,
+        "semantics_version": 13,
         "transformation": "note",
         "transition_id": "t3",
         "witness": [
@@ -913,7 +913,7 @@
         "kind": "invariant",
         "model_hash": "sha256:ad4909eab4a80f64f70c15795c7c04804e34975a0a0bd179aace225a6ea58f1a",
         "rule": "small_notes",
-        "semantics_version": 12,
+        "semantics_version": 13,
         "transformation": "note",
         "transition_id": "t9",
         "witness": [
@@ -983,7 +983,7 @@
       }
     ],
     "rehearsal_format_version": 3,
-    "semantics_version": 12,
+    "semantics_version": 13,
     "totals": {
       "different_delta": 0,
       "same": 11,
