@@ -9,7 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::definitions::DefinitionTable;
-use crate::format::format_prop_inline;
+use crate::fold::{Node, term_of, walk_prop, walk_value};
+use crate::format::format_prop_source;
 use crate::ir::{
     DefinitionBody, DefinitionName, DefinitionOrigin, InvariantOrigin, Program, Prop, Stmt, Term,
     ValueExpr, Var,
@@ -45,8 +46,8 @@ enum Asks<'a> {
 
 impl Asks<'_> {
     /// What the scope answers, whatever it stands in.
-    fn text(self, name: &Var) -> String {
-        let quote = format_prop_inline;
+    fn text(self, name: &Var, program: &Program) -> String {
+        let quote = |prop| format_prop_source(program, prop);
         match self {
             Asks::None { scope, inside } => format!(
                 "`{}` holds only when no `{name}` at all satisfies `{}`",
@@ -70,22 +71,23 @@ impl Asks<'_> {
 }
 
 impl Asks<'_> {
-    fn scope(self) -> String {
+    fn scope(self, program: &Program) -> String {
         match self {
             Asks::None { scope, .. }
             | Asks::Every(scope)
             | Asks::Any(scope)
-            | Asks::Figure(scope) => format_prop_inline(scope),
+            | Asks::Figure(scope) => format_prop_source(program, scope),
             Asks::Unquoted => String::new(),
         }
     }
 }
 
-/// Whether `scope` failing makes `part` fail: it is the part, or one of
-/// the conjuncts it joins.
+/// Whether `scope` failing makes `part` fail: it is the part, or the first
+/// conjunct of it. A later conjunct may read a name an earlier one binds,
+/// and then fails for that match alone.
 fn decides(scope: &Prop, part: &Prop) -> bool {
     std::ptr::eq(scope, part)
-        || matches!(part, Prop::And(ps) if ps.iter().any(|p| decides(scope, p)))
+        || matches!(part, Prop::And(ps) if ps.first().is_some_and(|p| decides(scope, p)))
 }
 
 impl<'a> Part<'a> {
@@ -112,6 +114,7 @@ impl<'a> Part<'a> {
 }
 
 struct Walk<'a> {
+    program: &'a Program,
     owner: String,
     definitions: DefinitionTable<'a>,
     /// The parameters of the definition being walked that its call leaves
@@ -127,8 +130,13 @@ struct Walk<'a> {
 
 /// Every name in the programme's authored rules that two parts seem to
 /// share and do not, once for each rule.
-pub(crate) fn findings(program: &Program, definitions: DefinitionTable<'_>, out: &mut Vec<Lint>) {
+pub(crate) fn findings<'a>(
+    program: &'a Program,
+    definitions: DefinitionTable<'a>,
+    out: &mut Vec<Lint>,
+) {
     let mut walk = Walk {
+        program,
         owner: String::new(),
         definitions,
         free: Bound::new(),
@@ -254,8 +262,12 @@ impl<'a> Walk<'a> {
             }
             Prop::Pre(inner) => self.prop(inner, bound),
             Prop::And(conjuncts) => self.conjunction(conjuncts, bound),
-            Prop::Or(branches) => self.branches(&branches.iter().collect::<Vec<_>>(), bound),
-            Prop::Xor(left, right) => self.branches(&[left, right], bound),
+            Prop::Or(branches) => self.disjunction(branches, bound),
+            // Asked as `(a or b) and not (a and b)`, so a name one side
+            // binds does reach the other, and no hint here would be exact.
+            Prop::Xor(left, right) => {
+                either([left, right].map(|side| self.prop(side, bound)).into())
+            }
             Prop::Not(inner) => self.prop(inner, bound).closed(|_| Asks::None {
                 scope: prop,
                 inside: inner,
@@ -305,8 +317,8 @@ impl<'a> Walk<'a> {
                 inner.extend(part.binds.keys());
                 part.keeps.extend(self.value(value, &inner).keeps);
                 let mut target = Vec::new();
-                crate::fold::walk_value(value, &mut |node| {
-                    if let crate::fold::Node::Value(ValueExpr::Term(Term::Var(v))) = node {
+                walk_value(value, &mut |node| {
+                    if let Node::Value(ValueExpr::Term(Term::Var(v))) = node {
                         target.push(v);
                     }
                 });
@@ -358,25 +370,28 @@ impl<'a> Walk<'a> {
                     continue;
                 };
                 let effect = match asks {
-                    Asks::None { scope, inside } if conjuncts.iter().any(|c| decides(scope, c)) => {
+                    Asks::None { scope, inside }
+                        if conjuncts.first().is_some_and(|c| decides(scope, c)) =>
+                    {
                         format!(
                             "As soon as one `{name}` satisfies `{}`, the whole `and` is false, \
                              whatever `{name}` satisfies `{}`",
-                            format_prop_inline(inside),
-                            binder.scope()
+                            format_prop_source(self.program, inside),
+                            binder.scope(self.program)
                         )
                     }
                     Asks::None { .. }
                     | Asks::Every(_)
                     | Asks::Any(_)
                     | Asks::Figure(_)
-                    | Asks::Unquoted => asks.text(name),
+                    | Asks::Unquoted => asks.text(name, self.program),
                 };
                 let instead = match conjuncts {
                     [reads, binds] => self.swapped(name, reads, binds, bound),
                     _ => None,
                 };
-                self.report(name, Joined::And, effect, instead);
+                let own = conjuncts.iter().any(|c| has_own(c, name));
+                self.report(name, Joined::And, own, effect, instead);
             }
             known.extend(part.binds.keys());
             whole.binds.extend(part.binds);
@@ -406,19 +421,20 @@ impl<'a> Walk<'a> {
                     Asks::None { scope, inside } if decides(scope, left) => format!(
                         "As soon as one `{name}` satisfies `{}`, the implication asks nothing of \
                          any other",
-                        format_prop_inline(inside)
+                        format_prop_source(self.program, inside)
                     ),
                     Asks::None { .. }
                     | Asks::Every(_)
                     | Asks::Any(_)
                     | Asks::Figure(_)
-                    | Asks::Unquoted => asks.text(name),
+                    | Asks::Unquoted => asks.text(name, self.program),
                 };
                 let instead = match (left, right) {
                     (Prop::Not(unless), Prop::Not(of)) => self.tied(name, of, unless, bound),
                     _ => None,
                 };
-                self.report(name, Joined::Implies, effect, instead);
+                let own = has_own(whole, name);
+                self.report(name, Joined::Implies, own, effect, instead);
             }
         }
         let mut part = source.closed(|_| Asks::Every(whole));
@@ -430,7 +446,7 @@ impl<'a> Walk<'a> {
 
     /// `not Shipped(o) or Paid(o)`: one branch keeps the name to itself,
     /// and another uses it again.
-    fn branches(&mut self, branches: &[&'a Prop], bound: &Bound<'a>) -> Part<'a> {
+    fn disjunction(&mut self, branches: &'a [Prop], bound: &Bound<'a>) -> Part<'a> {
         let parts: Vec<Part<'a>> = branches.iter().map(|b| self.prop(b, bound)).collect();
         for (i, part) in parts.iter().enumerate() {
             for (name, asks) in &part.keeps {
@@ -450,7 +466,7 @@ impl<'a> Walk<'a> {
                     };
                     // A branch any one `name` satisfies settles the `or`.
                     let settles = |asks: Asks<'a>| match asks {
-                        Asks::Any(scope) => branches.iter().any(|b| std::ptr::eq(*b, scope)),
+                        Asks::Any(scope) => branches.iter().any(|b| std::ptr::eq(b, scope)),
                         Asks::None { .. } | Asks::Every(_) | Asks::Figure(_) | Asks::Unquoted => {
                             false
                         }
@@ -459,44 +475,24 @@ impl<'a> Walk<'a> {
                         .into_iter()
                         .find(|a| settles(*a))
                         .map_or_else(
-                            || asks.text(name),
+                            || asks.text(name, self.program),
                             |any| {
                                 format!(
                                     "As soon as one `{name}` satisfies `{}`, the whole holds for \
                                  every other",
-                                    any.scope()
+                                    any.scope(self.program)
                                 )
                             },
                         );
-                    self.report(name, Joined::Or, effect, instead);
+                    let own = branches.iter().any(|b| has_own(b, name));
+                    self.report(name, Joined::Or, own, effect, instead);
                 }
             }
         }
-        let mut whole = Part::default();
-        let shared: Vec<&'a Var> = parts.first().map_or_else(Vec::new, |first| {
-            first
-                .binds
-                .keys()
-                .copied()
-                .filter(|name| parts.iter().all(|p| p.binds.contains_key(name)))
-                .collect()
-        });
-        for part in parts {
-            for (name, asks) in part.binds {
-                if shared.contains(&name) {
-                    whole.binds.entry(name).or_insert(asks);
-                } else {
-                    whole.keeps.entry(name).or_insert(asks);
-                }
-            }
-            for (name, asks) in part.keeps {
-                whole.keeps.entry(name).or_insert(asks);
-            }
-        }
-        whole
+        either(parts)
     }
 
-    /// `binds and reads`, where that order ties every name.
+    /// `binds and reads`.
     fn swapped(
         &self,
         name: &Var,
@@ -504,31 +500,43 @@ impl<'a> Walk<'a> {
         binds: &'a Prop,
         bound: &Bound<'a>,
     ) -> Option<String> {
-        self.ties(
-            name,
-            binds,
-            Prop::And(vec![binds.clone(), reads.clone()]),
-            bound,
-        )
+        let instead = Prop::And(vec![binds.clone(), reads.clone()]);
+        self.ties(name, binds, reads, instead, bound)
     }
 
-    /// `of implies then`, where `of` binds the name for `then` and the
-    /// result ties every other name too.
+    /// `of implies then`.
     fn tied(&self, name: &Var, of: &'a Prop, then: &'a Prop, bound: &Bound<'a>) -> Option<String> {
         let instead = Prop::Implies {
             left: Box::new(of.clone()),
             right: Box::new(then.clone()),
         };
-        self.ties(name, of, instead, bound)
+        self.ties(name, of, then, instead, bound)
     }
 
-    /// `instead` as written, if `first` binds the name and no two parts
-    /// of the result seem to share a name they do not.
-    fn ties(&self, name: &Var, first: &Prop, instead: Prop, bound: &Bound<'_>) -> Option<String> {
-        if !self.suggest {
+    /// `instead` as source, if `first` binds the name for `second` and
+    /// changes what nothing else means. Any other name both parts use
+    /// would be tied too, and so would a sum's target or a quantifier's
+    /// name of its own: a sum would take one row, or the rule would not
+    /// validate.
+    fn ties(
+        &self,
+        name: &Var,
+        first: &Prop,
+        second: &Prop,
+        instead: Prop,
+        bound: &Bound<'_>,
+    ) -> Option<String> {
+        let (left, right) = (mentions(first), mentions(second));
+        if !self.suggest
+            || left
+                .intersection(&right)
+                .any(|v| *v != name && !bound.contains(v))
+            || has_own(&instead, name)
+        {
             return None;
         }
         let mut again = Walk {
+            program: self.program,
             owner: String::new(),
             definitions: self.definitions,
             free: Bound::new(),
@@ -539,11 +547,40 @@ impl<'a> Walk<'a> {
         };
         let binds = again.prop(first, bound).binds.contains_key(name);
         again.prop(&instead, bound);
-        (binds && again.out.is_empty()).then(|| format_prop_inline(&instead))
+        (binds && again.out.is_empty()).then(|| format_prop_source(self.program, &instead))
     }
 
-    fn report(&mut self, name: &'a Var, joined: Joined, effect: String, instead: Option<String>) {
-        if self.reported.insert((self.owner.clone(), name)) {
+    /// `own`: a sum or a quantifier among the parts holds the name too.
+    fn report(
+        &mut self,
+        name: &'a Var,
+        joined: Joined,
+        own: bool,
+        mut effect: String,
+        instead: Option<String>,
+    ) {
+        if own {
+            effect += &format!(
+                ". A sum or a quantifier inside has its own `{name}`: rename that one first"
+            );
+        }
+        if !self.reported.insert((self.owner.clone(), name)) {
+            // Split again further out, so the spelling offered is not
+            // enough to tie it.
+            for lint in &mut self.out {
+                if let Lint::NameNotShared {
+                    owner,
+                    name: split,
+                    instead,
+                    ..
+                } = lint
+                    && *owner == self.owner
+                    && *split == name.as_str()
+                {
+                    *instead = None;
+                }
+            }
+        } else {
             self.out.push(Lint::NameNotShared {
                 owner: self.owner.clone(),
                 name: name.to_string(),
@@ -554,6 +591,66 @@ impl<'a> Walk<'a> {
             });
         }
     }
+}
+
+/// Whether a quantifier, a sum or an extremum inside holds the name as
+/// its own.
+fn has_own(prop: &Prop, name: &Var) -> bool {
+    let is_name = |t: &Term| matches!(t, Term::Var(v) if v == name);
+    let mut found = false;
+    walk_prop(prop, &mut |node| {
+        found |= match node {
+            Node::Binder(v) => v == name,
+            Node::Value(ValueExpr::Sum { value, .. }) => {
+                let mut target = false;
+                walk_value(value, &mut |n| target |= term_of(n).is_some_and(is_name));
+                target
+            }
+            Node::Value(ValueExpr::Extremum { value, .. }) => is_name(value),
+            Node::Value(_) | Node::Slot(_) | Node::Prop(_) | Node::Stmt(_) => false,
+        };
+    });
+    found
+}
+
+/// Every name the proposition uses, its own binders included.
+fn mentions(prop: &Prop) -> Bound<'_> {
+    let mut names = Bound::new();
+    walk_prop(prop, &mut |node| {
+        if let Node::Binder(v) = node {
+            names.insert(v);
+        }
+        if let Some(Term::Var(v)) = term_of(node) {
+            names.insert(v);
+        }
+    });
+    names
+}
+
+/// What two or more branches pass on together: a name every one binds.
+fn either(parts: Vec<Part<'_>>) -> Part<'_> {
+    let mut whole = Part::default();
+    let shared: Vec<&Var> = parts.first().map_or_else(Vec::new, |first| {
+        first
+            .binds
+            .keys()
+            .copied()
+            .filter(|name| parts.iter().all(|p| p.binds.contains_key(name)))
+            .collect()
+    });
+    for part in parts {
+        for (name, asks) in part.binds {
+            if shared.contains(&name) {
+                whole.binds.entry(name).or_insert(asks);
+            } else {
+                whole.keeps.entry(name).or_insert(asks);
+            }
+        }
+        for (name, asks) in part.keeps {
+            whole.keeps.entry(name).or_insert(asks);
+        }
+    }
+    whole
 }
 
 fn variables(args: &[Term]) -> impl Iterator<Item = &Var> {

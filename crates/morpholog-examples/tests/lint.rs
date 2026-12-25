@@ -2464,10 +2464,12 @@ predicate Order(order: Subject)
 predicate Paid(order: Subject)
 predicate Shipped(order: Subject)
 predicate Line(line: Subject, order: Subject, amount: Decimal)
+predicate Billed(order: Subject, amount: Decimal)
 
 transformation place(o, line, amount: Decimal):
     admit Order(o)
     admit Line(line, o, amount)
+    admit Billed(o, amount)
 
 transformation settle(o):
     admit Paid(o)
@@ -2602,14 +2604,112 @@ fn a_split_name_is_hinted_whatever_part_keeps_it() {
     );
 }
 
+/// No spelling is offered where it would tie something else: another name
+/// both parts use, or a sum's or a quantifier's own `o`. Nor where the name
+/// is split again further out. The hint then says to bind the name first.
+#[test]
+fn a_split_name_hint_offers_no_spelling_that_ties_something_else() {
+    for (body, own) in [
+        ("not (sum(q | Line(_, o, q)) > 5 and Billed(o, q))", false),
+        (
+            "not (exists q: Line(_, o, q)) implies not Billed(o, q)",
+            false,
+        ),
+        ("not Line(l, o, _) implies not Line(l, o, _)", false),
+        ("(not Paid(o) implies not Shipped(o)) or Order(o)", false),
+        (
+            "not (Paid(o) or (exists o: Order(o))) implies not Shipped(o)",
+            true,
+        ),
+        (
+            "not (max(q | Line(_, _, q)) > 5 and Billed(_, q)) implies not Billed(_, q)",
+            true,
+        ),
+    ] {
+        let source = format!("{ORDERS}\n{}\n", rule(body));
+        let found: Vec<Lint> = lints_of(&source)
+            .into_iter()
+            .filter(|l| matches!(l, Lint::NameNotShared { .. }))
+            .collect();
+        assert!(!found.is_empty(), "{body}");
+        for lint in found {
+            let shown = lint.to_string();
+            assert!(!shown.contains(", write `"), "{shown}");
+            assert!(shown.contains("bind it before any part uses it"), "{shown}");
+            assert_eq!(shown.contains("rename that one first"), own, "{shown}");
+        }
+    }
+}
+
+/// Why the first of those gets no spelling. Lines of 4 and 6, billed at 4:
+/// with `Billed` first the sum adds one line, and the order passes.
+#[test]
+fn binding_only_the_split_name_keeps_the_figure_whole() {
+    use morpholog_test_support::{claim_instance, dec, eval_invariant, subj};
+    let state = State::from_claims(vec![
+        claim_instance("Order", &[subj("o1")]),
+        claim_instance("Line", &[subj("l1"), subj("o1"), dec(4)]),
+        claim_instance("Line", &[subj("l2"), subj("o1"), dec(6)]),
+        claim_instance("Billed", &[subj("o1"), dec(4)]),
+    ]);
+    for (body, holds) in [
+        ("not (Billed(o, q) and sum(q | Line(_, o, q)) > 5)", true),
+        (
+            "not (Order(o) and sum(q | Line(_, o, q)) > 5 and Billed(o, q))",
+            false,
+        ),
+    ] {
+        let program = parse_program(&format!("{ORDERS}\n{}\n", rule(body))).unwrap();
+        let rule = program.invariant("rule").unwrap();
+        assert_eq!(
+            eval_invariant(&program, rule, &state, None),
+            Ok(holds),
+            "{body}"
+        );
+        assert_eq!(
+            split_names(&format!("invariant rule:\n    {body}")),
+            [],
+            "{body}"
+        );
+    }
+}
+
+/// A spelling is source: a lookup still reads the field it read.
+#[test]
+fn a_split_name_hint_prints_its_spelling_as_source() {
+    let lookup = "value Line(order: p, amount: _, ..) default 0";
+    let written = format!("not (Paid(o) and {lookup} > 5) implies not Shipped(o)");
+    let found = split_names(&rule(&format!("Order(p) implies ({written})")));
+    let [(_, _, Some(instead))] = found.as_slice() else {
+        panic!("one spelling: {found:?}");
+    };
+    let body = |text: &str| {
+        let source = format!(
+            "{ORDERS}\n{}\n",
+            rule(&format!("Order(p) implies ({text})"))
+        );
+        parse_program(&source)
+            .unwrap()
+            .invariant("rule")
+            .unwrap()
+            .body
+            .clone()
+    };
+    assert_eq!(
+        body(instead),
+        body(&format!("Shipped(o) implies (Paid(o) and {lookup} > 5)"))
+    );
+}
+
 /// The hint says one match settles the whole only where it does: here
-/// `Order(p)` still has a say.
+/// `Order(p)` still has a say, or it settles it for one line alone.
 #[test]
 fn a_split_name_hint_does_not_overstate_what_one_match_settles() {
     for body in [
         "not Shipped(o) or (Paid(o) and Order(p))",
         "(not Paid(o) or Order(p)) implies not Shipped(o)",
         "not ((not Paid(o) or Order(p)) and Shipped(o))",
+        "(Line(l, p, _) and not Line(l, o, _)) implies not Shipped(o)",
     ] {
         let shown: Vec<String> = lints_of(&format!("{ORDERS}\n{}\n", rule(body)))
             .iter()
@@ -2638,6 +2738,7 @@ fn a_name_that_is_shared_or_meant_to_be_separate_is_no_hint() {
         "sum(q | Line(_, _, q)) > 5 implies sum(q | Line(_, _, q)) < 9",
         "sum(q | Line(_, o, q)) = sum(1 | Line(_, o, _))",
         "not Paid(o) implies not Shipped(p)",
+        "not Shipped(o) xor Paid(o)",
     ] {
         assert_eq!(split_names(&rule(body)), [], "{body}");
     }

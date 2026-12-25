@@ -94,10 +94,12 @@ pub enum Lint {
     ///
     /// Raised where a later conjunct binds the name, where both sides of
     /// an implication use it and the left does not bind it, and where
-    /// another branch of an `or` uses it. Silent for two parts of an
-    /// `and` that both keep the name: `not A(x) and not B(x)` means what
-    /// it seems to. `effect` is what the rule asks instead; `instead` is a
-    /// spelling that ties the name, where the rule's shape gives one.
+    /// another branch of an `or` uses it. Silent for two parts of an `and`
+    /// that both keep the name: `not A(x) and not B(x)` means what it seems
+    /// to. Silent for a `xor`, whose two sides are also asked together.
+    ///
+    /// `effect` is what the rule asks instead. `instead` is a spelling that
+    /// ties the name, given only where it changes what no other name means.
     /// `free_in_a_call` marks a definition's parameter, read this way only
     /// where a call leaves it unbound. `owner` as in
     /// [`Lint::WildcardedCallUnderSum`].
@@ -395,16 +397,19 @@ impl std::fmt::Display for Lint {
                 if *free_in_a_call {
                     write!(f, " when a call leaves `{name}` unbound")?;
                 }
-                write!(f, ". {effect}. To ask it of each `{name}`, ")?;
-                match (instead, joined) {
-                    (Some(instead), _) => write!(f, "write `{instead}`"),
-                    (None, Joined::And) => write!(f, "put the part that binds `{name}` first"),
-                    (None, Joined::Implies | Joined::Or) => write!(
+                write!(f, ". {effect}. ")?;
+                match instead {
+                    Some(instead) => write!(
                         f,
-                        "bind `{name}` first, with a claim pattern on the left of an `implies`"
+                        "To ask it of each `{name}`, write `{instead}`; to keep the two apart, \
+                         rename one"
                     ),
-                }?;
-                write!(f, "; to keep the two apart, rename one")
+                    None => write!(
+                        f,
+                        "If one `{name}` is meant, bind it before any part uses it, with a claim \
+                         pattern that binds no other name they use; if not, rename one"
+                    ),
+                }
             }
             Lint::LargeGrid {
                 owner,
