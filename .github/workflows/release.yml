@@ -35,6 +35,7 @@ on:
       - "crates/morpholog-cli/**"
       - "scripts/verify_shipped.sh"
       - "scripts/fixtures/**"
+      - "examples/16_release_governance/release-register.pub"
   workflow_dispatch:
   push:
     branches: [main]

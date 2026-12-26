@@ -38,15 +38,15 @@ expect() {
 }
 
 expect "the published record" 0 \
-    '.passes and .verdict.status == "intact" and .verdict.tree_size == 127
+    '.passes == true and .verdict.status == "intact" and .verdict.tree_size == 127
         and .verdict.anchor.checkpoint_hash == $checkpoint' \
     "$record.anchor.json" "$key"
 
 # The same record held to an anchor for another history.
 jq '.root_hash |= sub("[0-9a-f]{8}$"; "00000000")' "$record.anchor.json" > "$tmp/other.json"
 expect "an anchor for another history" 1 \
-    '(.passes | not) and .verdict.status == "anchor_mismatch"' "$tmp/other.json" "$key"
+    '.passes == false and .verdict.status == "anchor_mismatch"' "$tmp/other.json" "$key"
 
 echo "$stranger" > "$tmp/stranger.pub"
 expect "a key we do not trust" 1 \
-    '(.passes | not) and .verdict.status == "signing_key_required"' "$record.anchor.json" "$tmp/stranger.pub"
+    '.passes == false and .verdict.status == "signing_key_required"' "$record.anchor.json" "$tmp/stranger.pub"
