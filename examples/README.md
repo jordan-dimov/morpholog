@@ -2,8 +2,66 @@
 
 Every example is tested: its rules run against PostgreSQL in the
 gallery-wide suites, and most examples also run a scenario of their own.
-Find one by the business problem you have, by domain, or by what you
-want to write in a `.morph` file.
+New to Morpholog? Take the three steps below. Otherwise find an example
+by the business problem you have, by domain, or by what you want to write
+in a `.morph` file.
+
+## Learn, build, explore
+
+### 1. Learn: watch a rule refuse something
+
+Pick one of these pages and follow it in a terminal. You need the
+[installed binary](../docs/install.md), a checkout of this repository and
+PostgreSQL. You don't need Rust.
+
+| Page | What gets refused | The rule that refuses it |
+|---|---|---|
+| [Double-entry ledger](03_double_entry_ledger/) | an entry of 3,000 against 2,900 | `balanced_posted_entry` |
+| [Verified revenue](02_verified_revenue/) | a bank relying on a figure nobody approved for its use | `live_standing_for_debt_service` |
+| [Chess](07_chess_transition_invariants/) | a bishop moving to the wrong colour of square | `bishops_on_opposite_square_colors` |
+
+Each page also shows changes being accepted, and says what its rules do not
+guarantee. [A test](../crates/morpholog-cli/tests/tutorials_e2e.rs) runs
+every `morpholog` command on them.
+
+Three things are easy to mix up:
+
+- **A rule for the whole record** (`invariant`) must hold after every
+  change. In every ledger entry, debits equal credits.
+- **A check on one action** (`require`) must hold when that action happens.
+  The month is open when an entry is posted, and may be closed later.
+- **What a decision relied on** stays as it was. The bank's June test still
+  names the figure it used, after that figure is corrected.
+
+### 2. Build: call it from Python
+
+[The introduction for developers](../docs/developer-intro.md) takes about
+half an hour. You write a small programme, see it refuse a change, and call
+it from Python. Then run
+[a trading system's side of a trade](etrm_embedder/): a Python script that
+captures, confirms and settles through a client Morpholog generated from the
+rules. Its second settlement is refused, and the script handles that as an
+ordinary answer, not a crash.
+
+| Your application | Morpholog |
+|---|---|
+| Decides which action to propose, and with what values | Decides whether the change may be saved |
+| Knows who the user is, and names them | Records who was named, and which database login asked |
+| Turns a refusal into a message or a 422 | Names the rule that refused, and the values that broke it |
+| Delivers messages to other systems, with the outbox worker or its own | Saves each message together with the change it reports |
+| Keeps screens, market data and analytics | Keeps the record, and what it said at any past moment |
+
+Neither can tell whether a value is true. A laptop entered at 100 balances
+whether or not it cost 100.
+
+### 3. Explore: find the shape of your own problem
+
+Use the tables below. Most of these pages explain the rules and show a few
+commands. The full scenario is usually a test, which needs Rust to run.
+
+[Margin call run](14_margin_call_run/) is a good next one: a whole day's
+batch is refused because one account is *missing* from it. It judges one run
+against one set of figures. Its page says what a second day would need.
 
 ## Find an example by business problem
 
@@ -26,7 +84,7 @@ want to write in a `.morph` file.
 
 ## Find an example by domain
 
-**Start here**
+**Whole processes**
 
 - [Trade lifecycle](10_trade_lifecycle/) - a commodity trade from capture to settlement. Only a desk with authority for the commodity can confirm it. Each settlement must name the official price in force. A price correction changes the price the next settlement must name, and leaves the earlier settlements standing.
 - [Adding Morpholog to an existing trading system](etrm_embedder/) - a Python program standing in for a trading system drives the trade lifecycle through the client Morpholog generates from its rules. The trading system keeps doing its job; Morpholog decides the steps that must be defensible.

@@ -124,6 +124,15 @@ book admits an empty run.
   `AccountEquity` are read as given. In a real deployment they are kept
   current by their own governed processes (positions marked to market,
   collateral posted); modelling that daily refresh is a separate concern.
+- **More than one day.** `call_amount_is_the_top_up` holds after every
+  change, and it compares each call with the account's *present* figures.
+  So once an account has been called, a change to its equity is refused:
+  yesterday's call would no longer be the gap. A process that runs every
+  day needs figures dated by day, and a rule that compares each call with
+  the figures of its own day. `check` can warn about this, but only if the
+  declarations say which claims are history (`append only` on `MarginCall`)
+  and which can be replaced (`current pointer by` on `AccountEquity`).
+  Nothing here stops a second run for the same date either.
 - **Book completeness is a separate control.** The completeness gate sees
   only accounts that *have* their margin claims: an account missing, say, its
   `MaintenanceMargin` is invisible to it. So this example governs
