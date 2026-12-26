@@ -162,7 +162,7 @@ pub use validate::{ValidatedProgram, ValidationContext, ValidationError, Vocabul
 /// Version 1 is the first semantics recorded, not the semantics of
 /// everything before it. `runtime-semantics.md` lists what each version
 /// changed.
-pub const SEMANTICS_VERSION: u32 = 12;
+pub const SEMANTICS_VERSION: u32 = 13;
 
 #[cfg(test)]
 #[expect(
