@@ -6,6 +6,7 @@
 //! - **No `Newline` tokens.** Every statement and declaration starts with a keyword, which marks
 //!   the boundary. The one exception is an `if` on the line after a number: `if` is not reserved,
 //!   and a number takes the next word as its unit, so a [`Token::NumberEnd`] goes between them.
+//!   A unit named `if` must therefore stand on its number's line.
 //! - **Spaces only.** A tab in indentation is an error, rather than a guess at its width.
 //! - **Parentheses switch layout off.** Inside open parens, line breaks never open or close a
 //!   block, so a long expression can span lines:

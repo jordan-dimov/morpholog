@@ -127,7 +127,8 @@ fn an_if_after_a_number_is_a_statement_and_round_trips() {
     }
 }
 
-/// `if` is not reserved, so it can be a unit. Only an `if` that opens a line is a statement.
+/// `if` is not reserved, so it can be a unit. Only an `if` that opens a line is a statement, so a
+/// unit left alone on the line after its number, which v0.0.24 read, is refused.
 #[test]
 fn a_unit_named_if_is_still_a_unit() {
     let source = "program price\n\npredicate Price(order: Subject, rate: \
@@ -144,4 +145,8 @@ fn a_unit_named_if_is_still_a_unit() {
     assert_eq!(claim.args[1], Term::Literal(one_if));
     let printed = format_program(&program);
     assert_eq!(parse_program(&printed).as_ref(), Ok(&program), "{printed}");
+
+    let split = source.replace("1 if\n    admit", "1\n    if\n    admit");
+    assert_ne!(split, source);
+    assert!(parse_program(&split).is_err());
 }
