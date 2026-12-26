@@ -541,6 +541,39 @@ pub async fn apply_migrations_with(
     apply_migrations_paused(pool, policy, async {}).await
 }
 
+/// What a migration makes belongs to the login that ran it. When that is
+/// not the owner of the record, a superuser most often, the owner could not
+/// use the new objects, and neither could a function of the owner's. So
+/// they go to the owner, on every run, which also mends a database an
+/// earlier release left divided. An index and a table's own sequence follow
+/// the table.
+const HAND_TO_THE_OWNER: &str = "DO $$
+DECLARE
+    keeper regrole := (SELECT relowner FROM pg_class WHERE oid = 'morpholog.audit'::regclass);
+    runner oid := (SELECT oid FROM pg_roles WHERE rolname = current_user);
+    statement text;
+BEGIN
+    FOR statement IN
+        SELECT format('ALTER %s %s OWNER TO %s',
+                      CASE relkind WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'v' THEN 'VIEW'
+                                   WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END,
+                      c.oid::regclass, keeper)
+          FROM pg_class c
+         WHERE relnamespace = 'morpholog'::regnamespace AND relkind IN ('r', 'm', 'v', 'S')
+           AND relowner = runner AND relowner <> keeper
+           AND NOT EXISTS (SELECT FROM pg_depend
+                            WHERE classid = 'pg_class'::regclass AND objid = c.oid
+                              AND relkind = 'S' AND deptype IN ('a', 'i'))
+        UNION ALL
+        SELECT format('ALTER ROUTINE %s OWNER TO %s', oid::regprocedure, keeper)
+          FROM pg_proc
+         WHERE pronamespace = 'morpholog'::regnamespace
+           AND proowner = runner AND proowner <> keeper
+    LOOP
+        EXECUTE statement;
+    END LOOP;
+END $$";
+
 /// [`apply_migrations_with`] pausing between its first look at the
 /// database and the lock: the seam a test uses to let another runner
 /// finish in between.
@@ -597,6 +630,10 @@ pub async fn apply_migrations_paused(
     if let Some(conn) = lock {
         conn.close().await.map_err(classify)?;
     }
+    sqlx::raw_sql(HAND_TO_THE_OWNER)
+        .execute(pool)
+        .await
+        .map_err(classify)?;
     // Grants are per table and do not cover tables created later, so the
     // floor is re-applied on every run (it is idempotent), not only after
     // a migration: a restore or a hand change can have narrowed it too.

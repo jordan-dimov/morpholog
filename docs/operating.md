@@ -104,6 +104,11 @@ on the live database.
    of each as the role that reads it live. Drop the trial database before
    you go on
    ([why it warns about roles](install.md#upgrading-an-existing-database)).
+   Restore as a superuser if the database has an extension the schema's
+   owner does not own, such as TimescaleDB: the owner's restore stops at
+   `must be owner of extension`.
+   In the trial, `migrate` warns that your roles also hold privileges in
+   the live database. That is expected.
    Skip step 6 in the trial, and any `roles move`: a role belongs to the
    whole server, so one made there outlives the trial database, and the live
    step 6 then refuses it. To rehearse role creation as well, use a
@@ -124,8 +129,15 @@ on the live database.
    listed statements, if any. A refusal here leaves earlier migrations in
    place. To return to the original release, restore its backup.
    Step 12 brings the generated views back. Then
-   `morpholog migrate --database-url "$DATABASE_URL"`. It re-applies the
-   privilege floor, so a narrowed grant takes effect here. It always ends
+   `morpholog migrate --database-url "$DATABASE_URL"`, as the schema's
+   owner. A superuser can run it too: what it makes goes to the owner. If
+   the owner is refused with `permission denied`, someone else ran an
+   earlier upgrade. Run `migrate` once with that login, and the owner gets
+   what it made. It re-applies the
+   privilege floor, so a narrowed grant takes effect here. It may note that
+   the deployment is open: that is not new, and closing it is
+   [a separate decision](embedder-integration.md#closing-a-deployment), not
+   part of the upgrade. It always ends
    with a hint to run `provision indexes --check`: it cannot see the
    programmes, and a new binary can change what indexes they need with no
    migration at all. Step 10's exit code is the verdict.

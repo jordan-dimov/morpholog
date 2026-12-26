@@ -319,10 +319,10 @@ fn a_backup_of_the_previous_release_is_restored_upgraded_and_carries_on() {
     let Some(old) = common::v0_0_24() else { return };
     let new = Path::new(NEW);
     let origin = Server::start(&bin);
-    origin.sql("CREATE ROLE keeper SUPERUSER");
+    origin.sql("CREATE ROLE \"Key-Keeper\" SUPERUSER");
     ok(origin
         .morpholog(&old)
-        .env("PGOPTIONS", "-c role=keeper")
+        .env("PGOPTIONS", "-c role=Key-Keeper")
         .arg("init"));
     origin.count_up_to(6000);
     origin.acts_commit(&old, "origin", 100);
@@ -331,11 +331,11 @@ fn a_backup_of_the_previous_release_is_restored_upgraded_and_carries_on() {
     origin.dump("c", &dump);
 
     let server = Server::start(&bin);
-    server.sql("CREATE ROLE keeper");
+    server.sql("CREATE ROLE \"Key-Keeper\"; CREATE ROLE \"On-Call\" SUPERUSER");
     server.restore("c", "1", &dump);
     assert_eq!(
         server.sql("SELECT nspowner::regrole FROM pg_namespace WHERE nspname = 'morpholog'"),
-        "keeper"
+        "\"Key-Keeper\""
     );
     server.verifies_against(&old, &anchor);
     let (rows, least, _) = server.leftovers();
@@ -351,7 +351,38 @@ fn a_backup_of_the_previous_release_is_restored_upgraded_and_carries_on() {
         "{refused}"
     );
 
-    ok(server.morpholog(new).arg("migrate"));
+    ok(server
+        .morpholog(new)
+        .env("PGOPTIONS", "-c role=On-Call")
+        .arg("migrate"));
+    assert_eq!(
+        server.sql(
+            "SELECT string_agg(name, ', ') FROM (
+                 SELECT relname::text AS name, relowner AS owner FROM pg_class
+                  WHERE relnamespace = 'morpholog'::regnamespace
+                 UNION ALL
+                 SELECT proname::text, proowner FROM pg_proc
+                  WHERE pronamespace = 'morpholog'::regnamespace) AS made
+              WHERE owner <> '\"Key-Keeper\"'::regrole"
+        ),
+        "",
+        "what the upgrade made belongs to the schema's owner"
+    );
+    let owner = |arguments: &[&str]| {
+        let mut command = server.morpholog(new);
+        command
+            .env("PGOPTIONS", "-c role=Key-Keeper")
+            .args(arguments);
+        ok(&mut command)
+    };
+    owner(&["migrate"]);
+    // A database that an earlier release left divided, already current.
+    server.sql("ALTER TABLE morpholog.deployment_identity OWNER TO \"On-Call\"");
+    ok(server
+        .morpholog(new)
+        .env("PGOPTIONS", "-c role=On-Call")
+        .arg("migrate"));
+    owner(&["migrate"]);
     server.verifies_against(new, &anchor);
     server.acts_commit(new, "new", 150);
     server.verifies_against(new, &anchor);
