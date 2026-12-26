@@ -57,6 +57,7 @@ pub morpholog_surface::lexer::Token::Le
 pub morpholog_surface::lexer::Token::Lt
 pub morpholog_surface::lexer::Token::Minus
 pub morpholog_surface::lexer::Token::Neq
+pub morpholog_surface::lexer::Token::NumberEnd
 pub morpholog_surface::lexer::Token::Percent
 pub morpholog_surface::lexer::Token::Pipe
 pub morpholog_surface::lexer::Token::Plus
