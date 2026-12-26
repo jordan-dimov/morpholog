@@ -172,11 +172,13 @@ predicate NgBuyAction(action: Subject, gas_day: Date, price_p_per_kwh: Decimal)
 predicate NgSellAction(action: Subject, gas_day: Date, price_p_per_kwh: Decimal)
     unique by (action)
 predicate ActionsComplete(gas_day: Date)
--- The default margin, published once a year for the gas year ahead. A
--- day before any published margin gets no statement: the gaps are
--- intended, so the declaration says `partial`.
-predicate DefaultSmp(market: Subject, effective_from: Date, p_per_kwh: Decimal)
-    effective by (market) on (effective_from) partial
+-- The default margin, published by 1 August for the gas year that
+-- follows, and for that year only (F1.1.2(e), (f)). It is held under the
+-- year's first day, not as a figure in force from a date: such a figure
+-- stays in force until someone replaces it, so a margin nobody recorded
+-- would look the same as one that still applies.
+predicate DefaultSmp(market: Subject, gas_year: Date, p_per_kwh: Decimal)
+    unique by (market, gas_year)
 
 -- Each SAP is a determination with an identity, and it names exactly
 -- the evidence it was computed from: the trades it used, or the seven
@@ -257,6 +259,15 @@ define depends_on(v, prior):
 define stale(v):
     directly_stale(v) or (depends_on(v, w) and directly_stale(w))
 
+-- The first day of a day's gas year, which runs from 1 October to 30
+-- September.
+define gas_year_of(day) = (period_start_of(@2020-10-01, span(P1Y), period_index(@2020-10-01, span(P1Y), day)))
+
+-- The margin of a gas day's own gas year. A year whose margin is not on
+-- the record has none, whatever the years beside it have.
+define default_margin(gas_day, margin):
+    DefaultSmp(#nbp, gas_year, margin) and gas_year = gas_year_of(gas_day)
+
 -- A day's two marginal prices (F1.2.1(a), (b)): the SAP moved by the
 -- default margin, or National Gas's highest buy or lowest sell price if
 -- that is worse for the shipper. The act that issues a statement and the
@@ -264,18 +275,18 @@ define stale(v):
 define marginal_buy_price(gas_day, sap_plus_margin) = (if(NgBuyAction(_, gas_day, _), max(sap_plus_margin, max(b | NgBuyAction(_, gas_day, b))), sap_plus_margin))
 define marginal_sell_price(gas_day, sap_less_margin) = (if(NgSellAction(_, gas_day, _), min(sap_less_margin, min(s | NgSellAction(_, gas_day, s))), sap_less_margin))
 
--- A statement is out of date when its SAP is stale, or when the evidence
--- now gives its day another marginal price: an action reported late, or a
--- margin recorded late. It names its SAP but no action or margin, so the
--- check works its prices out again. Evidence that moves neither price
--- leaves the statement alone. A statement shows both prices, so it is out
--- of date when either has moved, even the one its shipper does not pay:
--- the correction then shows the new price and the same charge. The code
--- does not say what late evidence does to a charge already made: this is
--- the example's own reading (`example_late_evidence_v1`).
+-- A statement is out of date when its SAP is stale, or when the
+-- evidence now gives its day another marginal price: an action reported
+-- late. It names its SAP but no action, so the check works its prices
+-- out again. Evidence that moves neither price leaves the statement
+-- alone. A statement shows both prices, so it is out of date when
+-- either has moved, even the one its shipper does not pay: the
+-- correction then shows the new price and the same charge. The code
+-- does not say what late evidence does to a charge already made: this
+-- is the example's own reading (`example_late_evidence_v1`).
 define out_of_date(statement):
     (Statement(statement: statement, sap_version: used, ..) and stale(used))
-    or (Statement(statement: statement, gas_day: gas_day, sap_version: used, smp_buy: buy, smp_sell: sell, ..) and SapDetermination(used, gas_day, sap, _) and default_smp_in_force_on(#nbp, gas_day, margin) and not (buy = marginal_buy_price(gas_day, sap + margin) and sell = marginal_sell_price(gas_day, sap - margin)))
+    or (Statement(statement: statement, gas_day: gas_day, sap_version: used, smp_buy: buy, smp_sell: sell, ..) and SapDetermination(used, gas_day, sap, _) and default_margin(gas_day, margin) and not (buy = marginal_buy_price(gas_day, sap + margin) and sell = marginal_sell_price(gas_day, sap - margin)))
 
 -- A trade nomination still waiting: not part of an effective pair, not
 -- rejected, not withdrawn.
@@ -660,9 +671,10 @@ transformation report_actions_complete(gas_day: Date):
     require source: MarketDataSource(actor)
     admit ActionsComplete(gas_day)
 
-transformation publish_default_smp(market, effective_from: Date, p_per_kwh: Decimal):
+transformation publish_default_smp(market, gas_year: Date, p_per_kwh: Decimal):
     require source: MarketDataSource(actor)
-    admit DefaultSmp(market, effective_from, p_per_kwh)
+    require starts_a_gas_year: gas_year = gas_year_of(gas_year)
+    admit DefaultSmp(market, gas_year, p_per_kwh)
 
 transformation record_imbalance(imbalance, shipper, gas_day: Date, imbalance_kwh: Decimal):
     require agent: SettlementAgent(actor)
@@ -723,7 +735,9 @@ transformation determine_fallback_sap(gas_day: Date, precision):
 -- only once the day's actions are known to be complete. A long shipper
 -- is paid its surplus at the Sell price, a short one pays its shortfall
 -- at the Buy price, each at the charging policy's price. A statement may
--- not use a SAP the record already knows is stale.
+-- not use a SAP the record already knows is stale, and waits for the
+-- margin of its own gas year: both prices need one, and the code gives no
+-- other to use in its place (`example_missing_margin_v1`).
 transformation issue_statement(shipper, gas_day: Date, policy):
     require agent: SettlementAgent(actor)
     require actions_complete: ActionsComplete(gas_day)
@@ -731,7 +745,7 @@ transformation issue_statement(shipper, gas_day: Date, policy):
     bind CurrentSap(gas_day, version)
     require sap_not_stale: not stale(version)
     bind SapDetermination(version, gas_day, sap, _)
-    bind default_smp_in_force_on(#nbp, gas_day, margin)
+    bind margin_for_the_gas_year: default_margin(gas_day, margin)
     bind Imbalance(imbalance_id, shipper, gas_day, imbalance)
     bind ChargingPolicy(policy, quantum)
     let smp_buy = marginal_buy_price(gas_day, sap + margin)

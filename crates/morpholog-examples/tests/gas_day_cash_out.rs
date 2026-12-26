@@ -1752,14 +1752,77 @@ fn a_sell_action_reported_late_flags_the_statement_it_reprices() {
     );
 }
 
-#[test]
-fn a_margin_recorded_late_flags_the_statement_it_reprices() {
-    both_charged_the_same_after(
-        -1_000_000,
+fn margin(state: State, gas_year: &str, price: &str) -> State {
+    accept(
+        state,
         "publish_default_smp",
-        vec![subj("nbp"), date("2026-10-10"), dec_str("0.5")],
-        ["3.5", "2.5", "3.5", "-3500000"],
-    );
+        "market_data",
+        vec![subj("nbp"), date(gas_year), dec_str(price)],
+    )
+}
+
+/// A margin is published for one gas year, 1 October to 30 September, and
+/// prices no other. Here a whole year between two published ones has none:
+/// its days get no statement until its own margin is on the record, and
+/// that changes no statement of the years beside it.
+#[test]
+fn a_margin_prices_its_own_gas_year_and_no_other() {
+    let issue = |day: &str| vec![subj("shipper_a"), date(day), subj(CHARGING)];
+    let mut s = margin(set_up(), "2024-10-01", "0.06");
+    for day in ["2025-09-30", "2025-10-01", "2026-09-30", "2026-10-01"] {
+        s = trade(s, &format!("t_{day}"), day, 1_000, "3.00");
+        s = determine(s, "determine_sap", day);
+        s = accept(s, "report_actions_complete", "market_data", vec![date(day)]);
+        s = imbalance(s, "shipper_a", day, -1_000);
+    }
+    for day in ["2025-09-30", "2026-10-01"] {
+        s = accept(s, "issue_statement", "settlement", issue(day));
+    }
+    let before = statements(&s);
+    for day in ["2025-10-01", "2026-09-30"] {
+        let reason = refuse(&s, "issue_statement", "settlement", issue(day));
+        let RejectionReason::BindNone {
+            name: Some(name), ..
+        } = &reason
+        else {
+            panic!("{day}: {reason}");
+        };
+        assert_eq!(name.as_str(), "margin_for_the_gas_year", "{day}");
+    }
+
+    s = margin(s, "2025-10-01", "0.0642");
+    assert!(needs_review(&s).is_empty());
+    for day in ["2025-10-01", "2026-09-30"] {
+        s = accept(s, "issue_statement", "settlement", issue(day));
+    }
+    let rows = statements(&s);
+    assert!(before.iter().all(|row| rows.contains(row)));
+    for (day, buy) in [
+        ("2025-09-30", "3.06"),
+        ("2025-10-01", "3.0642"),
+        ("2026-09-30", "3.0642"),
+        ("2026-10-01", "3.0771"),
+    ] {
+        let row = rows.iter().find(|r| r.args[2] == date(day)).unwrap();
+        assert_eq!(row.args[5], dec_str(buy), "{day}");
+    }
+}
+
+/// A gas year has one margin, recorded under its first day: a margin
+/// cannot start partway through a year, nor a year have a second one.
+#[test]
+fn a_gas_year_has_one_margin_recorded_under_its_first_day() {
+    let publish = |gas_year: &str| vec![subj("nbp"), date(gas_year), dec_str("0.5")];
+    let s = set_up();
+    for (gas_year, rule) in [
+        ("2026-10-10", "starts_a_gas_year"),
+        ("2026-10-01", "default_smp_unique_by_market_gas_year"),
+    ] {
+        refused_by(
+            &refuse(&s, "publish_default_smp", "market_data", publish(gas_year)),
+            rule,
+        );
+    }
 }
 
 /// A statement shows both of the day's prices. A late buy action moves
@@ -1792,8 +1855,8 @@ fn a_late_action_on_the_price_a_shipper_does_not_pay_still_flags_its_statement()
 }
 
 /// A late report that moves neither price of the day leaves its statements
-/// alone: an action inside the margin, one of another day, and a margin
-/// from the next day on.
+/// alone: an action inside the margin, one of another day, and the margin
+/// of the next gas year.
 #[test]
 fn late_evidence_that_moves_no_price_flags_nothing() {
     let mut s = one_of_two_charged(-1_000_000);
@@ -1812,7 +1875,7 @@ fn late_evidence_that_moves_no_price_flags_nothing() {
         ),
         (
             "publish_default_smp",
-            vec![subj("nbp"), date("2026-10-12"), dec_str("0.5")],
+            vec![subj("nbp"), date("2027-10-01"), dec_str("0.5")],
         ),
     ] {
         s = accept(s, name, "market_data", args);
