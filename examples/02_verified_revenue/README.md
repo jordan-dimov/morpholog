@@ -15,10 +15,10 @@ A large battery earns money by storing power when it is cheap and selling it whe
 The figure is the same for everyone. What differs is what each party may do with it. The usual record is a set of emails and spreadsheets, and someone has to piece together who approved what, and when. Here each step is a claim on one record: a statement Morpholog agreed to accept because it broke no rule.
 
 - A **figure** is never edited. A correction is a new figure, linked to the old one.
-- An **approval** lets a figure be used for one purpose. It can be withdrawn.
+- An **approval** lets a figure be used for one purpose. It can be withdrawn. The programme calls it *standing*, and `AdmissibleFor` is the claim that one is in force.
 - A **decision** names the figure it relied on. It stays on the record for good.
 
-[`verified_revenue.morph`](verified_revenue.morph) explains every rule in plain comments. It calls an approval *standing*.
+[`verified_revenue.morph`](verified_revenue.morph) explains every rule in plain comments.
 
 ## Try it
 
@@ -41,6 +41,8 @@ morpholog init
 M=examples/02_verified_revenue/verified_revenue.morph
 ```
 
+`init` notes that the database is open: anyone who can log in may act under any name. That is fine for practice.
+
 ### 2. Record the verified figure
 
 The verifier signs off 92,000 for the first quarter. The figure gets an id of its own, `v1`:
@@ -49,7 +51,7 @@ The verifier signs off 92,000 for the first quarter. The figure gets an id of it
 morpholog propose "$M" admit_independent_verification --actor verifier --args-named '{"asset": "battery_1", "period": "2026_q1", "amount": "92000", "verification_id": "v1"}'
 ```
 
-The answer says `"status": "committed"`.
+The answer says `"status": "committed"`. It also queues a message, so that other systems can hear about the figure.
 
 ### 3. Rely on it too early
 
@@ -65,7 +67,7 @@ The figure is verified, and it has an approval. Can the bank use it for its June
 morpholog propose "$M" admit_debt_service_revenue --actor bank --args-named '{"asset": "battery_1", "period": "2026_q1", "amount": "92000", "decision_id": "june_test", "verification_id": "v1"}'
 ```
 
-No. The answer says `"status": "rejected"` and names `live_standing_for_debt_service`. The approval was for another purpose. Nothing was saved, and no message was sent:
+No. The answer says `"status": "rejected"` and names `live_standing_for_debt_service`. The approval was for another purpose. No decision was recorded, and no message was queued:
 
 ```sh
 morpholog inspect claims --named "$M" --predicate DebtServiceRevenue
@@ -125,12 +127,14 @@ Copy the programme, so the original stays as it is:
 cp "$M" /tmp/revenue_strict.morph
 ```
 
-Add this rule at the end of the copy:
+An `invariant` is a rule that must hold for the whole record, after every change. Add this one at the end of the copy:
 
 ```
 invariant every_test_has_live_standing:
     DebtServiceRevenue(verification_id: v, ..) implies AdmissibleFor(v, #bank_debt_service)
 ```
+
+It reads: if there is a covenant test on figure `v`, then `v` has an approval for the bank's use. The `..` stands for the fields the rule doesn't care about, and `#bank_debt_service` is a fixed name.
 
 Before you go on, make a guess. The record has five committed actions: the figure, two approvals, the June test and the correction. `rehearse` decides each one again under the new rules, and changes nothing. Which would the stricter rule refuse?
 
@@ -149,24 +153,26 @@ Its answer includes:
   "would_reject": 1,
 ```
 
-The June test is not the one refused. It had its approval. The refused action, under `"differences"`, is `correct_independent_verification`. Under this rule, once a bank has relied on a figure, the verifier *can never correct it*. The rule meant to protect the decision would protect the mistake.
+The June test is not the one refused. It had its approval. The refused action, under `"differences"`, is `correct_independent_verification`. Under this rule, once a bank has relied on a figure, the verifier *can never correct it*. The rule meant to protect the decision would protect the mistake. (`final_record` says the same of the record as it stands: it already breaks this rule.)
 
-That is why the approval is checked by a `require`, a gate on one action at the moment it happens, and not by an `invariant`, a rule that must hold for the whole record from then on. Whether the bank was allowed to rely on the figure was settled in June.
+That is why the programme checks the approval with a `require` instead: a gate on one action, at the moment it happens. Whether the bank was allowed to rely on the figure was settled in June.
 
 ## What this guarantees, and what it doesn't
 
-**It guarantees** that each decision saved through Morpholog named a figure on the record, with its right amount, and that an approval for that purpose was in force at that moment. A correction withdraws every approval of the figure it replaces, and leaves the figure and the decisions as they were. An approval that was withdrawn by name cannot be given again for that figure.
+**It guarantees** that each decision saved through Morpholog named a figure on the record, with its right amount, and that an approval for that purpose was in force at that moment. A correction withdraws every approval of the figure it replaces, leaves the figure and the decisions as they were, and always brings a new figure, never an old one back. An approval withdrawn with `revoke_standing` cannot be given again for that figure.
 
-**It assumes** that people are who they say they are, and this example checks *none* of it. In step 3 you typed `credit_committee` yourself, and it was accepted. The record says which authority was *named*, not that the authority agreed. Anyone may also verify a figure or correct one. A real system has to decide who may do each of these. [Approval controls](../04_approval_controls/) shows how.
+**It assumes** that people are who they say they are, and this example checks *none* of it. `--actor` is who sends the action, and `authority` is who the record names as approving. In step 3 you typed `credit_committee` for both, and it was accepted. The record says which authority was *named*, not that the authority agreed. Anyone may also verify a figure or correct one. A real system has to decide who may do each of these. [Approval controls](../04_approval_controls/) shows how. It also assumes that every change is proposed under this file. Someone who can log in to the database can use a file with weaker rules, unless [`morpholog serve`](../../docs/embedder-integration.md#serving-callers-you-do-not-trust-morpholog-serve) stands between them.
 
-**It does not guarantee** that the figure is true. It records what the verifier said. It doesn't rerun the June test on the corrected figure or tell you that the result would change. It keeps one line of figures for each asset and period, and records when a statement was made, not the date it applies from ([trade lifecycle](../10_trade_lifecycle/) shows that).
+**It does not guarantee** that the figure is true. It records what the verifier said. It doesn't rerun the June test on the corrected figure or tell you that the result would change. It keeps one figure in force for each asset and period, and records when a statement was made, not the date it applies from ([trade lifecycle](../10_trade_lifecycle/) shows that).
 
 ## The rules
 
+These are the main ones. `morpholog inspect guarantees "$M"` prints what all of them make impossible.
+
 | Rule | What it says |
 | --- | --- |
-| `admissibility_has_provenance` | Every approval in force has a record of who was named as giving it. |
-| `admissibility_excludes_revocation` | An approval cannot be both in force and withdrawn by name. |
+| `admissibility_has_provenance` | Every approval in force has a record of the grant behind it. |
+| `admissibility_excludes_revocation` | An approval withdrawn with `revoke_standing` is not in force. |
 | `current_verification_unique_by_asset_period` | An asset and period have one current figure. |
 | `supersedes_unique_by_prior_verification_id` | A figure is replaced at most once, so a chain of corrections never splits. |
 
@@ -179,11 +185,11 @@ That is why the approval is checked by a `require`, a gate on one action at the 
 | `admit_debt_service_revenue` | Records a covenant test that relied on a figure. |
 | `admit_investor_reported_revenue` | Records an investor report that relied on a figure. |
 
-Each action also sends a message, such as `VerificationCorrected`, for the systems that need to know.
+Each action also queues a message, such as `VerificationCorrected`, for the systems that need to know.
 
 ## How this page is checked
 
-A test runs every `morpholog` command on this page, in order, and checks what each one answers.
+A test runs every `morpholog` command on this page, in order, and checks what each one answers. Running it needs Rust.
 
 ```sh
 cargo test -p morpholog-cli --test tutorials_e2e

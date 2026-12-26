@@ -44,6 +44,8 @@ morpholog init
 M=examples/07_chess_transition_invariants/chess.morph
 ```
 
+`init` notes that the database is open: anyone who can log in may act under any name. That is fine for practice.
+
 ### 2. Start a game
 
 ```sh
@@ -166,7 +168,7 @@ One limit: `rehearse` judges each move on the board the record shows. It can't p
 
 **It guarantees** that the referee committed a move only if the move broke none of the rules the referee had. A refused move changes nothing. The record of committed actions stays as it is. `rehearse` can decide those actions again under a new programme. It reports which decisions would change. It also reports any action the new programme can't replay at all, for example one it no longer has.
 
-**It assumes** that `--actor you` is honest. It is a name you typed, and nobody checked it. It also assumes the moves are the ones the players meant. The referee checks the rules, not anyone's intent.
+**It assumes** that every move is proposed under this file. Someone who can log in to the database can also use a file with weaker rules. [`morpholog serve`](../../docs/embedder-integration.md#serving-callers-you-do-not-trust-morpholog-serve) prevents that. It assumes that `--actor you` is honest. It is a name you typed, and nobody checked it. It also assumes the moves are the ones the players meant. The referee checks the rules, not anyone's intent.
 
 **It does not guarantee** legal chess. Pieces can move anywhere. There is no check or checkmate, no castling, no en passant, no promotion, and only one game at a time. Above all, it can't tell you that your rules are right. Step 4 showed a rule enforced perfectly that still let through a move we didn't want.
 
@@ -187,7 +189,7 @@ There are two actions. `start_game()` sets up the board, once. `move_piece(src_f
 
 ## How this page is checked
 
-A test runs every `morpholog` command on this page, in order, and checks what each one answers.
+A test runs every `morpholog` command on this page, in order, and checks what each one answers. Running it needs Rust.
 
 ```sh
 cargo test -p morpholog-cli --test tutorials_e2e
