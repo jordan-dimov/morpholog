@@ -308,6 +308,19 @@ fn data_loaded_alone_carries_on_once_the_generation_is_refreshed() {
     server.verifies_against(new, &anchor);
 }
 
+/// The objects of the schema that do not belong to its owner.
+fn divided(server: &Server) -> String {
+    server.sql(
+        "SELECT string_agg(name, ', ') FROM (
+             SELECT relname::text AS name, relowner AS owner FROM pg_class
+              WHERE relnamespace = 'morpholog'::regnamespace
+             UNION ALL
+             SELECT proname::text, proowner FROM pg_proc
+              WHERE pronamespace = 'morpholog'::regnamespace) AS made
+          WHERE owner <> '\"Key-Keeper\"'::regrole",
+    )
+}
+
 /// A database the previous release wrote: backed up, restored elsewhere,
 /// verified by the release that wrote it, upgraded, and carried on. The
 /// previous release cannot carry on by itself, which shows the acts here do
@@ -351,23 +364,42 @@ fn a_backup_of_the_previous_release_is_restored_upgraded_and_carries_on() {
         "{refused}"
     );
 
-    ok(server
-        .morpholog(new)
-        .env("PGOPTIONS", "-c role=On-Call")
-        .arg("migrate"));
-    assert_eq!(
-        server.sql(
-            "SELECT string_agg(name, ', ') FROM (
-                 SELECT relname::text AS name, relowner AS owner FROM pg_class
-                  WHERE relnamespace = 'morpholog'::regnamespace
-                 UNION ALL
-                 SELECT proname::text, proowner FROM pg_proc
-                  WHERE pronamespace = 'morpholog'::regnamespace) AS made
-              WHERE owner <> '\"Key-Keeper\"'::regrole"
-        ),
-        "",
-        "what the upgrade made belongs to the schema's owner"
+    let upgrade = || {
+        let mut command = server.morpholog(new);
+        command
+            .env("PGOPTIONS", "-c role=On-Call")
+            .arg("migrate")
+            .output()
+            .unwrap()
+    };
+    // Only the change of owner alters a materialised view, so this stops
+    // the last migration there. It must then not be recorded.
+    server.sql(
+        "CREATE FUNCTION public.stop() RETURNS event_trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'stopped here'; END $$;
+         CREATE EVENT TRIGGER stop ON ddl_command_start
+             WHEN TAG IN ('ALTER MATERIALIZED VIEW') EXECUTE FUNCTION public.stop()",
     );
+    let stopped = upgrade();
+    assert!(
+        !stopped.status.success()
+            && String::from_utf8_lossy(&stopped.stderr).contains("stopped here"),
+        "{stopped:?}"
+    );
+    assert_eq!(
+        server.number("SELECT max(version) FROM morpholog.schema_migrations"),
+        44
+    );
+    assert_eq!(
+        server.sql("SELECT to_regclass('morpholog.audit_order_generation')"),
+        ""
+    );
+    assert_eq!(divided(&server), "", "what is recorded has its owner");
+    server.sql("DROP EVENT TRIGGER stop");
+
+    let upgraded = upgrade();
+    assert!(upgraded.status.success(), "{upgraded:?}");
+    assert_eq!(divided(&server), "", "what the upgrade made has its owner");
     let owner = |arguments: &[&str]| {
         let mut command = server.morpholog(new);
         command

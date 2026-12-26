@@ -13,7 +13,9 @@
 
 use crate::error::{PgError, classify, classify_checked_query};
 use crate::history::RespeltClaim;
-use crate::migration_lock::{LockPolicy, take_migration_lock, try_and_roll_back};
+use crate::migration_lock::{
+    LockPolicy, MIGRATION_LOCK_KEY, take_migration_lock, try_and_roll_back,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{Connection as _, PgPool};
 
@@ -542,11 +544,13 @@ pub async fn apply_migrations_with(
 }
 
 /// What a migration makes belongs to the login that ran it. When that is
-/// not the owner of the record, a superuser most often, the owner could not
-/// use the new objects, and neither could a function of the owner's. So
-/// they go to the owner, on every run, which also mends a database an
-/// earlier release left divided. An index and a table's own sequence follow
-/// the table.
+/// not the owner, a superuser most often, the owner could not use the new
+/// objects, and neither could a function of the owner's. So everything in
+/// the schema that belongs to this login goes to the owner.
+///
+/// It assumes two things: the `morpholog` schema holds Morpholog's objects
+/// alone, and its owner is the role that owns `morpholog.audit`, the one
+/// that ran `init`. An index and a table's own sequence follow the table.
 const HAND_TO_THE_OWNER: &str = "DO $$
 DECLARE
     keeper regrole := (SELECT relowner FROM pg_class WHERE oid = 'morpholog.audit'::regclass);
@@ -612,6 +616,12 @@ pub async fn apply_migrations_paused(
             .execute(&mut *tx)
             .await
             .map_err(classify)?;
+        // Before the version is recorded, so an upgrade cut short never
+        // counts as done while the owner is locked out.
+        sqlx::raw_sql(HAND_TO_THE_OWNER)
+            .execute(&mut *tx)
+            .await
+            .map_err(classify)?;
         sqlx::query!(
             "INSERT INTO morpholog.schema_migrations (version, name)
              VALUES ($1, $2) ON CONFLICT (version) DO NOTHING",
@@ -627,13 +637,23 @@ pub async fn apply_migrations_paused(
             name: name.to_string(),
         });
     }
-    if let Some(conn) = lock {
-        conn.close().await.map_err(classify)?;
-    }
-    sqlx::raw_sql(HAND_TO_THE_OWNER)
+    // Again with nothing to apply, which mends a database an earlier
+    // release left divided. The statements of one message are one
+    // transaction, so a lock taken here lasts until the end of it; a run
+    // about to finish elsewhere is waited for, not an error.
+    let alone = if lock.is_none() {
+        format!("SELECT pg_advisory_xact_lock({MIGRATION_LOCK_KEY}); ")
+    } else {
+        String::new()
+    };
+    // Audited for AssertSqlSafe: constants alone.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{alone}{HAND_TO_THE_OWNER}")))
         .execute(pool)
         .await
         .map_err(classify)?;
+    if let Some(conn) = lock {
+        conn.close().await.map_err(classify)?;
+    }
     // Grants are per table and do not cover tables created later, so the
     // floor is re-applied on every run (it is idempotent), not only after
     // a migration: a restore or a hand change can have narrowed it too.
