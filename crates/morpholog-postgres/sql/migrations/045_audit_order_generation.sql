@@ -20,6 +20,13 @@ CREATE MATERIALIZED VIEW morpholog.audit_order_generation AS
     SELECT coalesce(max(generation), 0) + 1 AS generation
       FROM morpholog.audit_order_txn;
 REVOKE ALL ON morpholog.audit_order_generation FROM PUBLIC;
+-- The trigger below keeps its owner, so the view it reads takes that owner
+-- too: a superuser who is not the schema's owner may be running this.
+DO $$ BEGIN
+    EXECUTE format('ALTER MATERIALIZED VIEW morpholog.audit_order_generation OWNER TO %s',
+                   (SELECT proowner::regrole FROM pg_proc
+                     WHERE oid = 'morpholog.audit_order_assign()'::regprocedure));
+END $$;
 
 CREATE OR REPLACE FUNCTION morpholog.audit_order_assign() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = morpholog, pg_temp

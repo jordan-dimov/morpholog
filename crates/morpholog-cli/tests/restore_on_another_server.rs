@@ -311,14 +311,19 @@ fn data_loaded_alone_carries_on_once_the_generation_is_refreshed() {
 /// A database the previous release wrote: backed up, restored elsewhere,
 /// verified by the release that wrote it, upgraded, and carried on. The
 /// previous release cannot carry on by itself, which shows the acts here do
-/// meet the leftover rows.
+/// meet the leftover rows. The schema belongs to a role of its own, and the
+/// upgrade is run by a superuser who is not that role.
 #[test]
 fn a_backup_of_the_previous_release_is_restored_upgraded_and_carries_on() {
     let Some(bin) = pg_bindir() else { return };
     let Some(old) = common::v0_0_24() else { return };
     let new = Path::new(NEW);
     let origin = Server::start(&bin);
-    ok(origin.morpholog(&old).arg("init"));
+    origin.sql("CREATE ROLE keeper SUPERUSER");
+    ok(origin
+        .morpholog(&old)
+        .env("PGOPTIONS", "-c role=keeper")
+        .arg("init"));
     origin.count_up_to(6000);
     origin.acts_commit(&old, "origin", 100);
     let anchor = origin.checkpoint(&old);
@@ -326,7 +331,12 @@ fn a_backup_of_the_previous_release_is_restored_upgraded_and_carries_on() {
     origin.dump("c", &dump);
 
     let server = Server::start(&bin);
+    server.sql("CREATE ROLE keeper");
     server.restore("c", "1", &dump);
+    assert_eq!(
+        server.sql("SELECT nspowner::regrole FROM pg_namespace WHERE nspname = 'morpholog'"),
+        "keeper"
+    );
     server.verifies_against(&old, &anchor);
     let (rows, least, _) = server.leftovers();
     assert!(rows > 5, "the dump carries finished rows: {rows}");
