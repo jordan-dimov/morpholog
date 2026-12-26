@@ -90,7 +90,7 @@ fn a_day_that_is_not_whole_is_refused_whole() {
     }
     let twice = rows(&[(1, "60"), (2, "55"), (2, "56"), (3, "58"), (4, "90")]);
     let reason = refusal(&publish(), document("first", twice), &state);
-    refused_by(&reason, "slot_price_unique_by_day_slot_revision");
+    refused_by(&reason, "document_price_unique_by_document_slot");
 }
 
 /// One bad row refuses the document wherever it sits, and the refusal
@@ -145,28 +145,39 @@ fn a_correction_revises_only_what_changed() {
     ));
 }
 
-/// Rows about different slots: one act leaves what separate acts leave.
+/// Rows about different slots: one document leaves the prices in force
+/// that a document for each row would leave.
 #[test]
 fn independent_rows_end_where_separate_acts_end() {
     let changes = [(1, "61"), (3, "59"), (4, "91")];
     let together = ex().must_accept(&correct(), document("second", rows(&changes)), published());
     let apart = changes.iter().fold(published(), |state, change| {
-        ex().must_accept(&correct(), document("second", rows(&[*change])), state)
+        let name = format!("slot_{}", change.0);
+        ex().must_accept(&correct(), document(&name, rows(&[*change])), state)
     });
-    assert_eq!(claims(&together), claims(&apart));
+    let in_force = |state: &State| -> BTreeSet<String> {
+        state
+            .claims_for("PriceInForce")
+            .map(|c| format!("{c:?}"))
+            .collect()
+    };
+    assert_eq!(in_force(&together), in_force(&apart));
 }
 
 /// Rows about one slot are not separate acts: a row cannot see an earlier
 /// row of its own act, so each case has an answer of its own.
 #[test]
 fn rows_about_one_slot_are_judged_on_the_record_as_the_act_began() {
-    // Two prices for one slot: one document has said two things.
-    let reason = refusal(
-        &correct(),
-        document("second", rows(&[(1, "61"), (1, "62")])),
-        &published(),
-    );
-    refused_by(&reason, "slot_price_unique_by_day_slot_revision");
+    // Two prices for one slot: one document has said two things, and it
+    // makes no difference that one of them is the price in force.
+    for (one, other) in [("60", "61"), ("61", "60"), ("61", "62")] {
+        let reason = refusal(
+            &correct(),
+            document("second", rows(&[(1, one), (1, other)])),
+            &published(),
+        );
+        refused_by(&reason, "document_price_unique_by_document_slot");
+    }
 
     // The same change twice would tell the outside world twice.
     let reason = refusal(
@@ -187,6 +198,32 @@ fn rows_about_one_slot_are_judged_on_the_record_as_the_act_began() {
         published(),
     );
     assert_eq!(state.claims_for("SlotPrice").count(), 4);
+}
+
+/// A copy of an old document arrives after a newer one. Taking it again
+/// would put the old price back, and so would the day's first document sent
+/// as a correction. A new document may say the old price again.
+#[test]
+fn a_document_is_taken_once_and_cannot_undo_a_newer_one() {
+    let state = [("a", "61"), ("b", "62")]
+        .into_iter()
+        .fold(published(), |state, (name, price)| {
+            ex().must_accept(&correct(), document(name, rows(&[(1, price)])), state)
+        });
+    let sent_before = [
+        document("a", rows(&[(1, "61")])),
+        document("first", rows(&FIRST)),
+        document("a", rows(&[(2, "70")])),
+    ];
+    for again in sent_before {
+        refused_by(&refusal(&correct(), again, &state), "document_is_new");
+    }
+    let restored = ex().must_accept(&correct(), document("c", rows(&[(1, "61")])), state);
+    assert!(has_claim(
+        &restored,
+        "PriceInForce",
+        &[date(DAY), dec(1), dec(4), qty("61", "GBP")]
+    ));
 }
 
 /// Two rows that take from one item each work from what it held when the

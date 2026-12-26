@@ -47,6 +47,13 @@ predicate Document(document: Subject, day: Date, publisher: Subject)
     unique by (document)
     append only
 
+-- The price a document gave each slot, whether or not it was news. A
+-- document says one thing about a slot, so two prices for one slot in one
+-- document are refused.
+predicate DocumentPrice(document: Subject, slot: Decimal, price: Decimal[GBP])
+    unique by (document, slot)
+    append only
+
 -- The day has been published: its first full set of prices is in.
 predicate Published(day: Date)
     append only
@@ -110,25 +117,44 @@ transformation publish(document, day, prices: Collection(slot: Decimal, price: D
     admit Document(document, day, actor)
     for (slot, price) in prices:
         require slot_is_in_the_day: 1 <= slot and slot <= slots and slot % 1 = 0
+        admit DocumentPrice(document, slot, price)
         admit SlotPrice(day, slot, 1, price, document)
         admit PriceInForce(day, slot, 1, price)
     admit Published(day)
 
 -- A correction, as a few rows or as the whole day again. A row whose
--- price has not changed does nothing, so sending a day twice is
--- harmless. A row whose price has changed becomes the next revision.
+-- price has not changed revises nothing. A row whose price has changed
+-- becomes the next revision.
+--
+-- A document is taken once. A copy of an old one may arrive after a newer
+-- one, and to take it again would put the old prices back over the new,
+-- so it is refused. Its sender loses nothing by that: it is on the record
+-- already. A publisher who does want an old price back sends a new
+-- document that says so.
+--
+-- That does not cover an older document that arrives for the first time
+-- after a newer one: documents count in the order they arrive, so its
+-- prices take over. These carry no number from the publisher that would
+-- say which was written first.
 --
 -- Every row is judged against the record as it stood when the act
--- began: a row cannot see an earlier row of its own document. So a
--- document that gives one slot two new prices would make two different
--- claims to the same revision, and `unique by` refuses it. That is the
--- right answer. One document has said two things about one slot, and
--- which of them it meant is the sender's to say.
+-- began: a row cannot see an earlier row of its own document. So the
+-- document's own account of each slot is admitted for every row, changed
+-- or not, and two different prices for one slot are two different claims
+-- where `unique by` allows one. That is the right answer. One document
+-- has said two things about one slot, and which of them it meant is the
+-- sender's to say.
+--
+-- The same row twice says one thing twice. If its price is not news that
+-- does no harm. If it is, the act is refused, because it would announce
+-- one change twice.
 transformation correct(document, day, prices: Collection(slot: Decimal, price: Decimal[GBP])):
     require may_publish: Publisher(actor)
+    require document_is_new: not Document(document, _, _)
     admit Document(document, day, actor)
     for (slot, price) in prices:
         bind slot_has_a_price: PriceInForce(day, slot, revision, before)
+        admit DocumentPrice(document, slot, price)
         if price != before:
             let next = revision + 1
             admit SlotPrice(day, slot, next, price, document)

@@ -175,18 +175,15 @@ async fn the_reply_counts_the_claims_that_are_new() {
     for (route, pg) in routes() {
         declared(&pool, &pg).await;
         let outcome = propose(&pool, &pg, &publish(), document("first", &FIRST)).await;
-        // The document, the day, and for each slot its price twice over.
-        assert_eq!(counted(outcome.unwrap()), (10, 10), "{route}");
+        // The document, the day, and for each slot its price three times
+        // over: as the document gave it, as a revision and as in force.
+        assert_eq!(counted(outcome.unwrap()), (14, 14), "{route}");
 
         // The whole day again with one slot changed.
         let mut again = FIRST;
         again[2].1 = "61";
         let outcome = propose(&pool, &pg, &correct(), document("second", &again)).await;
-        assert_eq!(counted(outcome.unwrap()), (3, 3), "{route}");
-
-        // The same document again: its one claim is held already.
-        let outcome = propose(&pool, &pg, &correct(), document("second", &again)).await;
-        assert_eq!(counted(outcome.unwrap()), (1, 0), "{route}");
+        assert_eq!(counted(outcome.unwrap()), (7, 7), "{route}");
     }
 }
 
@@ -248,8 +245,8 @@ async fn two_spellings_of_one_figure_in_an_act_are_one_claim() {
         let outcome = propose(&pool, &pg, &publish(), whole).await.unwrap();
         let (_, new) = counted(outcome);
         let held = record(&pool).await.len();
-        // Two claims a slot, and the document and its day.
-        assert_eq!((new, held), (10, 12), "{route}");
+        // Three claims a slot, and the document and its day.
+        assert_eq!((new, held), (14, 16), "{route}");
         let replayed = verify_replay(&pool, &mut |_| {}).await.unwrap();
         assert!(
             matches!(replayed, VerifyOutcome::Consistent { .. }),
