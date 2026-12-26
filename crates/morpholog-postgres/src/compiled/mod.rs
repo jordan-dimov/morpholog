@@ -2722,6 +2722,9 @@ fn compile_invariant(
     } else {
         None
     };
+    // The kernel finishes a nested rule for one match of the outer left side
+    // before the next. Written out, each scope is asked over all of them.
+    let nested_scopes = !std::ptr::eq(body, &inv.body) && error.len() > 1;
     let (required_indexes, case_indexes) = match uniqueness_key(inv) {
         // Every case pins the key on the first row, and the second joins
         // it on the key, so one index over the key serves the whole
@@ -2759,7 +2762,7 @@ fn compile_invariant(
         probe_scopes: error,
         diagnosis,
         values: ctx.values,
-        kernel_names_errors: ctx.kernel_names_errors,
+        kernel_names_errors: ctx.kernel_names_errors || nested_scopes,
         required_indexes,
         case_indexes,
     })

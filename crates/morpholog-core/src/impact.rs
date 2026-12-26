@@ -140,35 +140,37 @@ pub struct ImpactPlan {
 /// second has every name a case can carry on its left. `None` when no rule
 /// is nested in this one.
 fn written_out(body: &Prop) -> Option<Prop> {
-    let sides = |p: &Prop| match p {
-        Prop::Implies { left, right }
-        | Prop::Forall {
-            source: left,
-            body: right,
-            ..
-        } => Some((left.as_ref().clone(), right.as_ref().clone())),
-        Prop::Claim { .. }
-        | Prop::Defined { .. }
-        | Prop::Exists { .. }
-        | Prop::And(_)
-        | Prop::Or(_)
-        | Prop::Not(_)
-        | Prop::Pre(_)
-        | Prop::Xor(..)
-        | Prop::Eq(..)
-        | Prop::Neq(..)
-        | Prop::Compare { .. }
-        | Prop::In(..) => None,
-    };
+    fn sides(p: &Prop) -> Option<(&Prop, &Prop)> {
+        match p {
+            Prop::Implies { left, right }
+            | Prop::Forall {
+                source: left,
+                body: right,
+                ..
+            } => Some((left, right)),
+            Prop::Claim { .. }
+            | Prop::Defined { .. }
+            | Prop::Exists { .. }
+            | Prop::And(_)
+            | Prop::Or(_)
+            | Prop::Not(_)
+            | Prop::Pre(_)
+            | Prop::Xor(..)
+            | Prop::Eq(..)
+            | Prop::Neq(..)
+            | Prop::Compare { .. }
+            | Prop::In(..) => None,
+        }
+    }
     let (outer, mut right) = sides(body)?;
     let mut left = vec![outer];
-    while let Some((inner, rest)) = sides(&right) {
+    while let Some((inner, rest)) = sides(right) {
         left.push(inner);
         right = rest;
     }
     (left.len() > 1).then(|| Prop::Implies {
-        left: Box::new(Prop::And(left)),
-        right: Box::new(right),
+        left: Box::new(Prop::And(left.into_iter().cloned().collect())),
+        right: Box::new(right.clone()),
     })
 }
 

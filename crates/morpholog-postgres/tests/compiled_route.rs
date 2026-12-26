@@ -630,6 +630,64 @@ transformation enable(flag):
     }
 }
 
+/// One flag's two loads each fail, one in the nested rule's left side and
+/// one in its right side. The kernel finishes the nested rule for one load
+/// before the next, and both routes name the error it meets first,
+/// whichever load comes first.
+#[tokio::test]
+async fn a_nested_rule_with_two_ways_to_fail_names_the_kernels_first() {
+    let pool = test_pool().await;
+    for nested in [
+        "((1 / p > 0) implies round(1, e) > 0)",
+        "(forall x in (Size(f, x) and 1 / p > 0): round(x, e) > 0)",
+        "(Size(f, x) implies ((1 / p > 0) implies round(x, e) > 0))",
+    ] {
+        let program = |order: [&str; 2]| {
+            PreparedProgram::new(
+                morpholog_surface::parse_program(&format!(
+                    "program two_errors
+predicate Enabled(flag: Subject)
+predicate Load(flag: Subject, p: Decimal, e: Decimal)
+predicate Size(flag: Subject, x: Decimal)
+invariant r:
+    Enabled(f) and Load(f, p, e) implies {nested}
+transformation enable(f):
+    admit Size(f, 1)
+    admit Enabled(f)
+    admit Load(f, {})
+    admit Load(f, {})
+",
+                    order[0], order[1]
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let mut seen = vec![];
+        for order in [["1, 0", "0, 1"], ["0, 1", "1, 0"]] {
+            let compiled = PgProgram::new(program(order));
+            assert!(
+                matches!(compiled.plan(), InvariantPlan::Compiled),
+                "{nested}"
+            );
+            let act = Transition {
+                transformation_name: "enable".into(),
+                args: vec![subj("f")],
+                actor: Subject::from("route_test"),
+                decided_at: None,
+            };
+            let spec = observe(&pool, &PgProgram::interpreted(program(order)), &[], &act).await;
+            assert_eq!(
+                observe(&pool, &compiled, &[], &act).await,
+                spec,
+                "{nested} {order:?}"
+            );
+            seen.push(format!("{spec:?}"));
+        }
+        assert_ne!(seen[0], seen[1], "{nested}: the order decides the error");
+    }
+}
+
 /// The kernel sums wider than a decimal and checks only the final
 /// total, so an overflow that cancels is no error. The compiled check
 /// must agree and admit.
