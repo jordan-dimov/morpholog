@@ -61,8 +61,9 @@ async fn seed(pool: &PgPool, pg: &PgProgram, orders: i64) {
          SELECT p, args, '00000000-0000-0000-0000-000000000000'
            FROM generate_series(1, $1) i,
                 jsonb_build_object('type', 'subject', 'value', 'old' || i) one,
-                (VALUES ('Shipped', 1), ('Paid', 1), ('Invoice', 2)) named(p, places),
-                LATERAL (SELECT jsonb_agg(one) FROM generate_series(1, places)) a(args)",
+                LATERAL (VALUES ('Shipped', jsonb_build_array(one)),
+                                ('Paid', jsonb_build_array(one)),
+                                ('Invoice', jsonb_build_array(one, one))) row(p, args)",
     )
     .bind(orders)
     .execute(pool)
