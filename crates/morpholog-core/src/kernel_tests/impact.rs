@@ -471,6 +471,155 @@ fn an_antecedent_call_carries_the_case_variable_in_either_order() {
     }
 }
 
+/// A condition that is the whole left side gives the rule its cases, when
+/// its own conjunction binds the parameter; the rule is as narrow as it
+/// would be with the condition written out. One that only tests its
+/// parameter, or binds it in one branch, gives none.
+#[test]
+fn a_named_left_side_gives_the_rule_its_cases() {
+    use crate::ir_builder::{not, or};
+    let universe = [
+        claim_instance("A", &[subj("a")]),
+        claim_instance("A", &[subj("b")]),
+        claim_instance("Tag", &[subj("a"), subj("b")]),
+        claim_instance("Tag", &[subj("b"), subj("a")]),
+        claim_instance("C", &[subj("a")]),
+        claim_instance("C", &[subj("b")]),
+    ];
+    let called = |name: &str, args| implies(defined(name, args), claim("C", vec![var("x")]));
+    let defs = [
+        def("active", &["p"], claim("A", vec![var("p")])),
+        // The caller's `x` is this body's own name, for another subject.
+        def(
+            "linked",
+            &["p"],
+            and(vec![
+                defined("active", vec![var("x")]),
+                claim("Tag", vec![var("x"), var("p")]),
+            ]),
+        ),
+        def(
+            "either",
+            &["p"],
+            or(vec![
+                claim("A", vec![var("p")]),
+                claim("Tag", vec![var("p"), wildcard()]),
+            ]),
+        ),
+        def(
+            "alone",
+            &["p"],
+            and(vec![
+                not(claim("Tag", vec![var("p"), var("p")])),
+                claim("A", vec![var("p")]),
+            ]),
+        ),
+    ];
+    let bounding = |body: Prop| {
+        let inv = invariant("named", body);
+        assert_never_narrower(&inv, &defs, &universe);
+        ImpactPlan::with_definitions(&inv, &defs).bounding()
+    };
+
+    assert_eq!(bounding(called("active", vec![var("x")])), Bounding::Bound);
+    assert_eq!(
+        bounding(not(and(vec![
+            defined("active", vec![var("x")]),
+            not(claim("C", vec![var("x")])),
+        ]))),
+        Bounding::Bound
+    );
+    // `linked` reads `A` under a name of its own, so an `A` changes any case.
+    assert_eq!(
+        bounding(called("linked", vec![var("x")])),
+        Bounding::Whole(Widening::NoCaseVariable("A".into()))
+    );
+    assert_eq!(
+        bounding(called("either", vec![var("x")])),
+        Bounding::Whole(Widening::Or)
+    );
+    assert_eq!(
+        bounding(called("alone", vec![var("x")])),
+        Bounding::Whole(Widening::ScopeReadsBeforeBinding("x".into()))
+    );
+}
+
+/// Naming what a rule forbids in `exists` leaves it as narrow as the plain
+/// `not`, and a scope that reads the case first still widens it.
+#[test]
+fn a_forbidden_exists_gives_the_rule_its_cases() {
+    use crate::ir_builder::{exists, not};
+    let universe = [
+        claim_instance("A", &[subj("a")]),
+        claim_instance("A", &[subj("b")]),
+        claim_instance("Tag", &[subj("a"), subj("b")]),
+        claim_instance("Tag", &[subj("b"), subj("a")]),
+        claim_instance("C", &[subj("a")]),
+        claim_instance("C", &[subj("b")]),
+    ];
+    let bounding = |body: Prop| {
+        let inv = invariant("forbidden", not(exists("x", exists("y", body))));
+        assert_never_narrower_over(&inv, &[], &universe, &[Var::from("x"), Var::from("y")]);
+        ImpactPlan::with_definitions(&inv, &[]).bounding()
+    };
+    let tagged = || claim("Tag", vec![var("x"), var("y")]);
+    let unmarked = || not(claim("C", vec![var("x")]));
+    assert_eq!(bounding(and(vec![tagged(), unmarked()])), Bounding::Bound);
+    assert_eq!(
+        bounding(and(vec![unmarked(), tagged()])),
+        Bounding::Whole(Widening::ScopeReadsBeforeBinding("x".into()))
+    );
+}
+
+/// A rule nested in a rule is as narrow as the two written as one, and a
+/// left side that would widen that form leaves the rule as it stood.
+#[test]
+fn a_nested_rule_gives_the_rule_its_cases() {
+    use crate::ir_builder::or;
+    let universe = [
+        claim_instance("A", &[subj("a")]),
+        claim_instance("A", &[subj("b")]),
+        claim_instance("Tag", &[subj("a"), subj("b")]),
+        claim_instance("Tag", &[subj("b"), subj("a")]),
+        claim_instance("C", &[subj("a")]),
+        claim_instance("C", &[subj("b")]),
+    ];
+    let plan = |right: Prop| {
+        let inv = invariant("nested", implies(claim("A", vec![var("x")]), right));
+        assert_never_narrower_over(&inv, &[], &universe, &[Var::from("x"), Var::from("y")]);
+        ImpactPlan::with_definitions(&inv, &[])
+    };
+    let tagged = || claim("Tag", vec![var("x"), var("y")]);
+    let marked = || claim("C", vec![var("y")]);
+    for nested in [
+        implies(tagged(), marked()),
+        Prop::Forall {
+            binding: "t".into(),
+            source: Box::new(tagged()),
+            body: Box::new(marked()),
+        },
+    ] {
+        let plan = plan(nested);
+        assert_eq!(plan.bounding(), Bounding::Bound);
+        assert_eq!(
+            admitted(&plan, universe[2].clone()),
+            Impact::Bounded(vec![case(&[("x", subj("a")), ("y", subj("b"))])])
+        );
+        assert_eq!(
+            admitted(&plan, universe[5].clone()),
+            Impact::Bounded(vec![case(&[("y", subj("b"))])])
+        );
+    }
+    let either = or(vec![
+        claim("C", vec![var("x")]),
+        claim("Tag", vec![var("x"), var("x")]),
+    ]);
+    assert_eq!(
+        plan(implies(either, claim("A", vec![var("x")]))).bounding(),
+        Bounding::Bound
+    );
+}
+
 #[test]
 fn arithmetic_over_case_bound_terms_keeps_the_case_bounded() {
     use crate::ir_builder::{dec as dec_term, le, mul, sub};

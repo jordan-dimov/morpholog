@@ -76,6 +76,7 @@ Some ideas were left out early and have not been forced since: lifting a revocat
 ## What an admission checks
 
 - **A change is judged over the cases it touches.** One old violation used to refuse every later act. The kernel works out the change's true effect, then checks each rule only where that effect could matter. An act that changes nothing is admitted whatever the history holds.
+- **Naming a condition does not widen a rule's check.** Moving a rule's left side into a `define` once made every change to it check the whole record, hundreds of times slower at 50,000 claims (#1087). A language that asks authors to name what they mean cannot charge for the name, so the case is taken through the call, where the condition is sure to bind it.
 - **When the cases cannot be shown, the whole rule is checked.** Bounding a rule wrongly admits what it forbids, and that has happened: with a scope that read a name before the rule bound it (#668, #954), and with a definition's parameter name (#986). A test now compares the bounded check with the whole rule, both ways, over generated rules and states (#936).
 - **Error comes before false.** A rule used to stop at its first failure, so whether an error appeared depended on the order of claims.
 - **A value must be of its field's declared kind to be stored** (#715). Older claims of another kind are still read.

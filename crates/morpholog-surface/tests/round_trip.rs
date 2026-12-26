@@ -21,6 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use morpholog_core::format::format_program;
+use morpholog_core::{Stmt, Term, Value, ValueExpr};
 use morpholog_surface::parse_program;
 
 /// Collect every `examples/*/*.morph` source, relative to this crate.
@@ -89,4 +90,63 @@ fn every_worked_example_round_trips() {
             failures.join("\n\n=====\n\n"),
         );
     }
+}
+
+/// A statement that ends in a number, and an `if` on the next line. The
+/// `if` was read as the number's unit (#1094).
+#[test]
+fn an_if_after_a_number_is_a_statement_and_round_trips() {
+    for before in [
+        "let rate = 1",
+        "let rate = (1)",
+        "let rate = 1 + 2",
+        "let rate = 5 EUR",
+        "let rate = 5 if",
+        "let rate = value Rate(o, _) default 1",
+        "require few: sum(1 | Priority(o)) < 5",
+        "require Rate(o, r) and r != 1",
+        "if Order(o):\n        let rate = 1",
+    ] {
+        let source = format!(
+            "program orders\n\npredicate Order(order: Subject)\npredicate Priority(order: \
+             Subject)\npredicate Rate(order: Subject, rate: Decimal)\n\ntransformation \
+             place(o):\n    {before}\n    if Priority(o):\n        admit Order(o)\n    else:\n        \
+             admit Priority(o)\n"
+        );
+        let program = parse_program(&source).unwrap_or_else(|e| panic!("{before}: {e:?}"));
+        assert!(
+            matches!(
+                program.transformations[0].body.as_slice(),
+                [_, Stmt::If { .. }]
+            ),
+            "{before}: {:?}",
+            program.transformations[0].body
+        );
+        let printed = format_program(&program);
+        assert_eq!(parse_program(&printed).as_ref(), Ok(&program), "{printed}");
+    }
+}
+
+/// `if` is not reserved, so it can be a unit. Only an `if` that opens a line is a statement, so a
+/// unit left alone on the line after its number, which v0.0.24 read, is refused.
+#[test]
+fn a_unit_named_if_is_still_a_unit() {
+    let source = "program price\n\npredicate Price(order: Subject, rate: \
+                  Decimal[if])\n\ntransformation put(o):\n    let base = 1 if\n    admit \
+                  Price(o, 1 if)\n    admit Price(o, base)\n";
+    let program = parse_program(source).unwrap_or_else(|e| panic!("{e:?}"));
+    let one_if = Value::quantity("1", "if".into()).unwrap();
+    let [Stmt::Let { value, .. }, Stmt::Assert(claim), _] =
+        program.transformations[0].body.as_slice()
+    else {
+        panic!("{:?}", program.transformations[0].body);
+    };
+    assert_eq!(*value, ValueExpr::Term(Term::Literal(one_if.clone())));
+    assert_eq!(claim.args[1], Term::Literal(one_if));
+    let printed = format_program(&program);
+    assert_eq!(parse_program(&printed).as_ref(), Ok(&program), "{printed}");
+
+    let split = source.replace("1 if\n    admit", "1\n    if\n    admit");
+    assert_ne!(split, source);
+    assert!(parse_program(&split).is_err());
 }

@@ -931,9 +931,8 @@ invariant asked_terms_are_good:
 /// The generated in-force selector called from an antecedent: the key
 /// and the as-of arrive bound, the payload binds from the body and
 /// reaches the witness and the consequent, the body's own variables do
-/// not. The body's joins inline after the caller's; its error plan, a
-/// second rendering, sits past those joins and asks the body whole for
-/// each caller row.
+/// not. The body's joins inline after the caller's, and each row of them
+/// says itself whether it raises.
 #[test]
 fn the_generated_selector_call_is_pinned() {
     let set = compiled(&selector_program());
@@ -947,16 +946,19 @@ FROM morpholog.claims t0, morpholog.claims t1
 WHERE t0.predicate_name = 'Ask'
   AND t1.predicate_name = 'Terms'
   AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t1.arguments -> 0)))
-  AND ((EXISTS (SELECT 1 FROM morpholog.claims t3 WHERE (t3.predicate_name = 'Terms' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t3.arguments -> 0))) AND NOT (COALESCE((t3.arguments -> 1 ->> 'type') = 'timestamp', false) AND COALESCE((t0.arguments -> 1 ->> 'type') = 'timestamp', false)))) OR EXISTS (SELECT 1 FROM morpholog.claims t3 WHERE (t3.predicate_name = 'Terms' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t3.arguments -> 0))) AND (morpholog.timestamp_nanos(t3.arguments -> 1)) <= (morpholog.timestamp_nanos(t0.arguments -> 1)) AND (EXISTS (SELECT 1 FROM morpholog.claims t4 WHERE (t4.predicate_name = 'Terms' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t4.arguments -> 0))) AND NOT (COALESCE((t4.arguments -> 1 ->> 'type') = 'timestamp', false) AND COALESCE((t0.arguments -> 1 ->> 'type') = 'timestamp', false)))) OR EXISTS (SELECT 1 FROM morpholog.claims t4 WHERE (t4.predicate_name = 'Terms' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t4.arguments -> 0))) AND (morpholog.timestamp_nanos(t4.arguments -> 1)) <= (morpholog.timestamp_nanos(t0.arguments -> 1)) AND NOT (COALESCE((t4.arguments -> 1 ->> 'type') = 'timestamp', false) AND COALESCE((t3.arguments -> 1 ->> 'type') = 'timestamp', false)))))))) OR ((morpholog.timestamp_nanos(t1.arguments -> 1)) <= (morpholog.timestamp_nanos(t0.arguments -> 1)) AND (NOT (EXISTS (SELECT 1 FROM morpholog.claims t2 WHERE t2.predicate_name = 'Terms' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t2.arguments -> 0))) AND (morpholog.timestamp_nanos(t2.arguments -> 1)) <= (morpholog.timestamp_nanos(t0.arguments -> 1)) AND (morpholog.timestamp_nanos(t2.arguments -> 1)) > (morpholog.timestamp_nanos(t1.arguments -> 1)))) AND NOT EXISTS (SELECT 1 FROM morpholog.claims t5 WHERE t5.predicate_name = 'Good' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t5.arguments -> 0))) AND (morpholog.claim_digest(morpholog.value_key_v1(t1.arguments -> 2))) = (morpholog.claim_digest(morpholog.value_key_v1(t5.arguments -> 1)))))))
+  AND (NOT (COALESCE((t1.arguments -> 1 ->> 'type') = 'timestamp', false) AND COALESCE((t0.arguments -> 1 ->> 'type') = 'timestamp', false)) OR ((morpholog.timestamp_nanos(t1.arguments -> 1)) <= (morpholog.timestamp_nanos(t0.arguments -> 1)) AND ((EXISTS (SELECT 1 FROM morpholog.claims t2 WHERE (t2.predicate_name = 'Terms' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t2.arguments -> 0))) AND NOT (COALESCE((t2.arguments -> 1 ->> 'type') = 'timestamp', false) AND COALESCE((t0.arguments -> 1 ->> 'type') = 'timestamp', false)))) OR EXISTS (SELECT 1 FROM morpholog.claims t2 WHERE (t2.predicate_name = 'Terms' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t2.arguments -> 0))) AND (morpholog.timestamp_nanos(t2.arguments -> 1)) <= (morpholog.timestamp_nanos(t0.arguments -> 1)) AND NOT (COALESCE((t2.arguments -> 1 ->> 'type') = 'timestamp', false) AND COALESCE((t1.arguments -> 1 ->> 'type') = 'timestamp', false))))) OR (NOT (EXISTS (SELECT 1 FROM morpholog.claims t2 WHERE t2.predicate_name = 'Terms' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t2.arguments -> 0))) AND (morpholog.timestamp_nanos(t2.arguments -> 1)) <= (morpholog.timestamp_nanos(t0.arguments -> 1)) AND (morpholog.timestamp_nanos(t2.arguments -> 1)) > (morpholog.timestamp_nanos(t1.arguments -> 1)))) AND NOT EXISTS (SELECT 1 FROM morpholog.claims t3 WHERE t3.predicate_name = 'Good' AND (morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 0))) = (morpholog.claim_digest(morpholog.value_key_v1(t3.arguments -> 0))) AND (morpholog.claim_digest(morpholog.value_key_v1(t1.arguments -> 2))) = (morpholog.claim_digest(morpholog.value_key_v1(t3.arguments -> 1))))))))
 ORDER BY (morpholog.value_key_v1(t0.arguments -> 1))::text, (morpholog.value_key_v1(t1.arguments -> 2))::text, (morpholog.value_key_v1(t0.arguments -> 0))::text
 LIMIT 1"#
     );
-    // One error scope, over the caller row and the body's join; its
-    // probes read the second rendering, never the inlined alias.
+    // Two error scopes over the caller row and the body's join, so the
+    // kernel names the error; the first reads that join's own row.
     let errors = inv.error_sqls(None, None, &[]).unwrap();
-    assert_eq!(errors.len(), 1);
+    assert_eq!(errors.len(), 2);
+    assert!(inv.kernel_names_errors);
     let error = &errors[0];
-    assert!(error.starts_with("SELECT CASE WHEN EXISTS (SELECT 1 FROM morpholog.claims t3 WHERE"));
+    assert!(error.starts_with(
+        "SELECT CASE WHEN NOT (COALESCE((t1.arguments -> 1 ->> 'type') = 'timestamp', false)"
+    ));
     assert!(error.contains("\nFROM morpholog.claims t0, morpholog.claims t1\nWHERE (t0.predicate_name = 'Ask' AND t1.predicate_name = 'Terms' AND "));
     assert!(error.ends_with("\nORDER BY t0.arguments_hash, t1.arguments_hash\nLIMIT 1"));
     let required: Vec<(String, Vec<usize>)> = inv
@@ -1005,7 +1007,8 @@ fn a_statistics_name_is_read_back_only_as_this_build_spells_it() {
 
 /// A consequent `or` compiles in each of its shapes, and the shapes
 /// outside it refuse by variant: a conjunct after it, a call that would
-/// bind a parameter through it, and an `or` anywhere but a consequent.
+/// bind a parameter through it, and an `or` anywhere but a consequent. The
+/// consequent of a rule nested in a rule is the rule's own.
 #[test]
 fn a_consequent_or_compiles_and_its_boundary_refuses_by_variant() {
     let source = "\
@@ -1066,6 +1069,7 @@ invariant or_under_exists:
         "vocabulary",
         "branch_with_a_comparison",
         "after_a_binding_conjunct",
+        "or_in_a_nested_consequent",
     ] {
         assert!(
             !by_name.contains_key(compiled),
@@ -1091,7 +1095,6 @@ invariant or_under_exists:
     for outside in [
         "or_in_an_antecedent",
         "or_in_a_nested_consequent_under_not",
-        "or_in_a_nested_consequent",
         "or_under_exists",
     ] {
         assert_eq!(
