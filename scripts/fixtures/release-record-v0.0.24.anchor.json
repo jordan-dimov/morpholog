@@ -1,0 +1,14 @@
+{
+  "tree_size": 127,
+  "root_hash": "sha256:c3453fc18eaa39b41b291c1e20fafc3a21ed87cd1cb2ec9b5b44757f36407e03",
+  "prev_checkpoint_hash": "sha256:3d99c9ba6e4b072c0aa4890f63d67bc5fb6f66290f6f7939707fcb985e61b9cb",
+  "checkpoint_hash": "sha256:470d4d680cecff76e275cb9a04551c7f8ab47cd9ada8d4eaf9fe9f782204c976",
+  "signatures": [
+    {
+      "key_id": "release-register-1",
+      "purpose": "audit_checkpoint_v1",
+      "public_key": "ed25519-pub:72c5bcf4edcea9a72e6e6850c8b497a5be4dfa0a057bbe078a07f0eca4143c65",
+      "signature": "ed25519-sig:71578c680aafe7f02496ef33238390e458635a81278435170a46b051676e1cfc9bdda697f6f2f74562334ebf8d78598a8e95fe13fae2c91a3ab1b0e7e17c540a"
+    }
+  ]
+}
