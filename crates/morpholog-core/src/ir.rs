@@ -253,8 +253,8 @@ pub enum Prop {
     Pre(Box<Prop>),
     Not(Box<Prop>),
     /// Exclusive or: exactly one operand holds. Evaluated as
-    /// `(left or right) and not (left and right)`, with the same bindings;
-    /// just a clearer spelling. Binary, because `a xor b xor c` would be
+    /// `(left or right) and not (left and right)`, which says so only
+    /// because neither operand may bind a name. Binary, because `a xor b xor c` would be
     /// ambiguous (exactly one, or odd parity), so chains nest.
     Xor(Box<Prop>, Box<Prop>),
     /// Value equality and inequality over two [`ValueExpr`] operands.

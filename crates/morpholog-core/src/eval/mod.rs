@@ -506,8 +506,8 @@ fn apply_cmp<T: PartialOrd>(op: CompareOp, a: T, b: T) -> bool {
     }
 }
 
-/// `a xor b` means exactly one: `(a or b) and not (a and b)`, with the
-/// same bindings as that hand-written form. `find_matches` evaluates this
+/// `a xor b` means exactly one: `(a or b) and not (a and b)`, where
+/// neither side binds a name for the other (`XorBindsName`). `find_matches` evaluates this
 /// expansion, and the validator measures its depth, so a deep xor cannot
 /// pass the depth guard and then overflow evaluation.
 pub(crate) fn lower_xor(left: &Prop, right: &Prop) -> Prop {

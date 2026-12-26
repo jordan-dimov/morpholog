@@ -2797,7 +2797,6 @@ fn a_name_that_is_shared_or_meant_to_be_separate_is_no_hint() {
         "sum(q | Line(_, _, q)) > 5 implies sum(q | Line(_, _, q)) < 9",
         "sum(q | Line(_, o, q)) = sum(1 | Line(_, o, _))",
         "not Paid(o) implies not Shipped(p)",
-        "not Shipped(o) xor Paid(o)",
     ] {
         assert_eq!(split_names(&rule(body)), [], "{body}");
     }
