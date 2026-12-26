@@ -3393,6 +3393,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::Link
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::Link
 pub struct morpholog_core::LiteralDecimal(_)
 impl morpholog_core::LiteralDecimal
+pub const morpholog_core::LiteralDecimal::ONE: Self
 pub const morpholog_core::LiteralDecimal::ZERO: Self
 pub fn morpholog_core::LiteralDecimal::parse(&str) -> core::result::Result<Self, alloc::string::String>
 pub fn morpholog_core::LiteralDecimal::value(self) -> rust_decimal::decimal::Decimal

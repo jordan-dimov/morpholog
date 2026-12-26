@@ -1,10 +1,11 @@
-//! Smoke test that pins each example's pretty-printer output starts
-//! sensibly. Not byte-for-byte; we assert key tokens are present.
+//! Each example's pretty-printer output starts sensibly, and parses back
+//! to the very same programme.
 
 mod common;
 
 use common::all_programs;
-use morpholog_core::format::format_program;
+use morpholog_core::format::{canonical_hash, format_program};
+use morpholog_surface::parse_program;
 
 #[test]
 fn every_program_pretty_prints_with_header_and_recognisable_content() {
@@ -45,5 +46,14 @@ fn every_program_pretty_prints_with_header_and_recognisable_content() {
                 p.name
             );
         }
+    }
+}
+
+#[test]
+fn every_program_survives_format_and_reparse_with_its_hash() {
+    for p in all_programs() {
+        let text = format_program(&p);
+        let again = parse_program(&text).unwrap_or_else(|e| panic!("{}: {e:?}\n{text}", p.name));
+        assert_eq!(canonical_hash(&again), canonical_hash(&p), "{}", p.name);
     }
 }

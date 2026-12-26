@@ -107,7 +107,7 @@ invariant residue_is_an_integer_in_range:
     Residue(m, r) implies 0 <= r and r < m and r % 1 = 0
 
 invariant sealed_domain_is_complete:
-    DomainSealed(m) implies 0 < m and sum(1 | Residue(m, _)) = m
+    DomainSealed(m) implies 0 < m and count(Residue(m, _)) = m
 
 -- The table. Every square is the record's own recompute.
 invariant square_is_the_recompute:
@@ -222,4 +222,4 @@ derived Standing(conclusion, statement, checker):
     over (Conclusion(conclusion, statement)
           and Checked(conclusion, checker, _, _)
           and not Withdrawn(conclusion, checker, _))
-    value checks = sum(1 | Checked(conclusion, checker, _, _))
+    value checks = count(Checked(conclusion, checker, _, _))

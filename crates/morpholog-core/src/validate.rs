@@ -1284,8 +1284,11 @@ fn duplicated<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
 /// repeated parameter and argument names, `CalendarSpan` arguments, and
 /// definition-predicate name collisions.
 /// The builtins the surface spells as a bare word rather than a keyword,
-/// so a definition so named would be shadowed in value position.
-const BARE_WORD_BUILTINS: [&str; 6] = [
+/// so a definition so named would be shadowed in value position. `avg` and
+/// `count` are only spellings, and shadow it all the same.
+const BARE_WORD_BUILTINS: [&str; 8] = [
+    "avg",
+    "count",
     "if",
     "period_index",
     "period_start_of",

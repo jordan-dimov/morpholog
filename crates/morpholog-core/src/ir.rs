@@ -758,6 +758,9 @@ impl LiteralDecimal {
     /// The literal `0`.
     pub const ZERO: Self = Self(Decimal::ZERO);
 
+    /// The literal `1`.
+    pub const ONE: Self = Self(Decimal::ONE);
+
     /// Parse exactly. A text the type cannot hold exactly is refused,
     /// never rounded.
     pub fn parse(s: &str) -> Result<Self, String> {
