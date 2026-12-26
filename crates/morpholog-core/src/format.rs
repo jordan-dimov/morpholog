@@ -61,13 +61,15 @@ pub(crate) fn arith_token(op: ArithOp) -> &'static str {
     }
 }
 
-/// Which canonical encoding `sha256:` names. Encoding 2 renders every
-/// literal in its one spelling, so two spellings of one value are one
-/// programme; encoding 1 rendered the author's text. A move here gives
-/// every programme whose literals were not already in that spelling a
-/// new hash, and the gallery's identity golden records the encoding so
-/// it can tell that move from an accidental one.
-pub const CANONICAL_ENCODING: u32 = 2;
+/// Which canonical encoding `sha256:` names. A move here gives every
+/// programme it renders differently a new hash, and the gallery's identity
+/// golden records the encoding so it can tell that move from an accidental
+/// one. Encoding 1 rendered a literal as its author spelled it. Encoding 2
+/// renders every literal in its one spelling. Encoding 3 brackets the
+/// arithmetic in and around a lookup's `default`: `(value P(_) default 10) - 2`
+/// and `value P(_) default (10 - 2)` had one rendering, and so one hash.
+/// Neither has it now.
+pub const CANONICAL_ENCODING: u32 = 3;
 
 /// The content hash of a programme: `sha256:<hex>`, where the prefix
 /// names SHA-256 over the canonical encoding ([`CANONICAL_ENCODING`]), a
@@ -604,8 +606,8 @@ fn is_literal_zero(e: &ValueExpr) -> bool {
 }
 
 /// Render a value expression for an operand position. Infix arithmetic
-/// is the only ambiguous form, so it alone is parenthesised; everything
-/// else is self-delimiting.
+/// is parenthesised; everything else ends where it is seen to end, but
+/// for a lookup with a `default`, which arithmetic brackets on its left.
 fn value_primary(e: &ValueExpr, ctx: FormatContext) -> String {
     match e {
         ValueExpr::Term(t) => format_term(t),
@@ -703,7 +705,7 @@ pub(crate) fn fmt_value(e: &ValueExpr, ctx: FormatContext) -> String {
                 )
             };
             match default {
-                Some(d) => format!("{base} default {}", fmt_value(d, ctx)),
+                Some(d) => format!("{base} default {}", value_primary(d, ctx)),
                 None => base,
             }
         }
@@ -711,12 +713,20 @@ pub(crate) fn fmt_value(e: &ValueExpr, ctx: FormatContext) -> String {
             if ctx.named_canonical && *op == ArithOp::Sub && is_literal_zero(left) {
                 return format!("-{}", value_primary(right, ctx));
             }
-            format!(
-                "{} {} {}",
-                value_primary(left, ctx),
-                arith_token(*op),
-                value_primary(right, ctx)
-            )
+            // A `default` takes everything to its right.
+            let open = matches!(
+                **left,
+                ValueExpr::ValueOf {
+                    default: Some(_),
+                    ..
+                }
+            );
+            let left = if open {
+                format!("({})", fmt_value(left, ctx))
+            } else {
+                value_primary(left, ctx)
+            };
+            format!("{left} {} {}", arith_token(*op), value_primary(right, ctx))
         }
         // Every builtin renders as `name(args)`.
         ValueExpr::Call { builtin, args } => format!(

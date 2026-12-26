@@ -3,6 +3,7 @@
 //! by recomputing it.
 
 use anyhow::Context;
+use morpholog_core::SEMANTICS_VERSION;
 use morpholog_core::format::canonical_hash;
 use morpholog_postgres::{
     CheckpointMatch, Completeness, Evaluation, PackVerdict, ProgramMatch, ReceiptForm,
@@ -78,6 +79,15 @@ pub(crate) fn verify(args: &ReceiptVerifyArgs) -> anyhow::Result<()> {
             if supplied == r.receipt().program_hash {
                 ProgramMatch::Matches
             } else {
+                let made_under = r.receipt().semantics_version;
+                if made_under != SEMANTICS_VERSION {
+                    eprintln!(
+                        "note: the receipt was made under semantics version {made_under}, and \
+                         this binary is at {SEMANTICS_VERSION}. A release can also give the same \
+                         rules another hash, so this may still be the right programme: verify \
+                         the receipt with the release that made it."
+                    );
+                }
                 ProgramMatch::Differs {
                     receipt: r.receipt().program_hash.clone(),
                     supplied,
