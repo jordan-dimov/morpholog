@@ -248,7 +248,11 @@ stays](embedder-integration.md#when-the-programme-changes-and-the-ledger-stays).
    committed proposal re-decided under the whole new programme, gates
    included. A `require` added since the commit is the usual finding,
    and `evaluate` does not see it. The exit code says a report was
-   produced; `totals` is the verdict.
+   produced; `totals` is the verdict. All `same` does not show that the
+   change is safe: a limit raised by mistake from 50 to 500 reads `same`,
+   because the orders it would now let in were refused and are not
+   replayed. So also `explain` an act that must still be refused, just
+   past each limit you changed.
 5. `morpholog hash new.morph`. The hash moves with the rules, and a
    generated client pinned to the old hash refuses the new programme:
    `morpholog generate python-client new.morph --out <package> --check`,
