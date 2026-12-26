@@ -322,3 +322,25 @@ fn space_then_tab_indentation_on_comment_line_diagnosed() {
         "expected tab diagnostic; got: {errs:?}"
     );
 }
+
+// ---- The end of a number ----
+
+/// Only an `if` that opens a line at the same column, outside parentheses, ends the number.
+#[test]
+fn a_number_ends_only_before_an_if_that_opens_a_line() {
+    for (after, ends) in [
+        ("\n    if A():", true),
+        ("  -- a note\n\n    if A():", true),
+        (" if\n    if A():", false),
+        ("\n    EUR", false),
+        ("\nif", false),
+    ] {
+        let source = format!("transformation t():\n    let rate = 1{after}");
+        assert_eq!(
+            tokens(&source).contains(&Token::NumberEnd),
+            ends,
+            "{source}"
+        );
+    }
+    assert!(!tokens("let rate = (1\nif)").contains(&Token::NumberEnd));
+}
