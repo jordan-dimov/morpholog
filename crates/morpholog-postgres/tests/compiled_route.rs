@@ -29,7 +29,7 @@ use morpholog_postgres::{
 use morpholog_surface::parse_program;
 use morpholog_test_support::differential::{sample_args, sample_state};
 use morpholog_test_support::narrowing::{Act, SPELLINGS, act, programme};
-use morpholog_test_support::{date, dec, subj};
+use morpholog_test_support::{claim_instance, date, dec, subj};
 
 fn eligible_gallery() -> Vec<Program> {
     morpholog_examples::all_programs()
@@ -305,6 +305,390 @@ async fn a_rule_calling_a_definition_is_case_local_on_both_routes() {
         "touching the participant's own case refuses on it: {spec:?}"
     );
     assert_eq!(observe(&pool, &compiled, &seeded, &late).await, spec);
+}
+
+/// The same when a rule's cases stand one step inside: its whole left side
+/// is a call, one condition inside another, or its `not` forbids an
+/// `exists`. An order shipped
+/// unpaid is history the rule forbids. On both routes another order ships,
+/// and a refund that leaves a shipped order unpaid is refused.
+#[tokio::test]
+async fn a_rule_whose_cases_stand_one_step_inside_is_case_local_on_both_routes() {
+    let pool = test_pool().await;
+    for (rule, witness) in [
+        (
+            "gone_out(order) implies Paid(order)",
+            "witness vars [\"order\"]",
+        ),
+        (
+            "not (exists order: gone_out(order) and not Paid(order))",
+            "witness vars []",
+        ),
+    ] {
+        let program = || {
+            morpholog_surface::parse_program(&format!(
+                "
+program case_one_step_inside
+
+predicate Shipped(parcel: Subject, order: Subject)
+predicate Paid(order: Subject)
+
+define sent(o, p):
+    Shipped(p, o)
+
+define gone_out(placed):
+    sent(placed, _)
+
+invariant shipped_orders_are_paid:
+    {rule}
+
+transformation ship(parcel, order):
+    admit Shipped(parcel, order)
+
+transformation refund(order):
+    retract Paid(order)
+",
+            ))
+            .unwrap()
+        };
+        let claim = |predicate: &str, args: &[&str]| ClaimInstance {
+            predicate: predicate.into(),
+            args: args.iter().map(|a| subj(a)).collect(),
+        };
+        let seeded = vec![
+            claim("Shipped", &["p1", "unpaid"]),
+            claim("Paid", &["o2"]),
+            claim("Shipped", &["p3", "o3"]),
+            claim("Paid", &["o3"]),
+        ];
+        let act = |name: &str, args: &[&str]| Transition {
+            transformation_name: name.into(),
+            args: args.iter().map(|a| subj(a)).collect(),
+            actor: Subject::from("route_test"),
+            decided_at: None,
+        };
+        let compiled = PgProgram::new(PreparedProgram::new(program()).unwrap());
+        let interpreted = PgProgram::interpreted(PreparedProgram::new(program()).unwrap());
+        assert!(matches!(compiled.plan(), InvariantPlan::Compiled), "{rule}");
+
+        let elsewhere = act("ship", &["p2", "o2"]);
+        let spec = observe(&pool, &interpreted, &seeded, &elsewhere).await;
+        assert!(
+            matches!(&spec, RouteObservation::Decided(o) if o.outcome.starts_with("committed")),
+            "inherited dirt at another order does not block: {spec:?}"
+        );
+        assert_eq!(observe(&pool, &compiled, &seeded, &elsewhere).await, spec);
+
+        let refund = act("refund", &["o3"]);
+        let spec = observe(&pool, &interpreted, &seeded, &refund).await;
+        assert!(
+            matches!(&spec, RouteObservation::Decided(o)
+            if o.outcome.contains("shipped_orders_are_paid")
+                && o.outcome.contains(witness)),
+            "the refund is refused: {spec:?}"
+        );
+        assert_eq!(observe(&pool, &compiled, &seeded, &refund).await, spec);
+    }
+}
+
+/// A rule nested in a rule is case-local as the two written as one are. The
+/// history holds an order shipped with an unpriced line. On both routes
+/// that order takes a priced line, a line that is not on it loses its price,
+/// and a line of another shipped order may not lose its own.
+#[tokio::test]
+async fn a_nested_rule_is_case_local_on_both_routes() {
+    let pool = test_pool().await;
+    for rule in [
+        "Shipped(order) and Line(order, line) implies Priced(line)",
+        "Shipped(order) implies (Line(order, line) implies Priced(line))",
+        "Shipped(order) implies (forall line in Line(order, line): Priced(line))",
+    ] {
+        let program = || {
+            PreparedProgram::new(
+                morpholog_surface::parse_program(&format!(
+                    "
+program priced_lines
+
+predicate Shipped(order: Subject)
+predicate Line(order: Subject, line: Subject)
+predicate Priced(line: Subject)
+
+invariant shipped_lines_are_priced:
+    {rule}
+
+transformation add_line(order, line):
+    admit Line(order, line)
+
+transformation withdraw_price(line):
+    retract Priced(line)
+"
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let compiled = PgProgram::new(program());
+        let interpreted = PgProgram::interpreted(program());
+        assert!(matches!(compiled.plan(), InvariantPlan::Compiled), "{rule}");
+        let seeded = vec![
+            claim_instance("Shipped", &[subj("old")]),
+            claim_instance("Line", &[subj("old"), subj("unpriced")]),
+            claim_instance("Shipped", &[subj("new")]),
+            claim_instance("Line", &[subj("new"), subj("priced")]),
+            claim_instance("Priced", &[subj("priced")]),
+            claim_instance("Priced", &[subj("spare")]),
+        ];
+        for (name, args, outcome) in [
+            ("add_line", vec!["old", "priced"], "committed"),
+            ("withdraw_price", vec!["spare"], "committed"),
+            ("withdraw_price", vec!["priced"], "shipped_lines_are_priced"),
+            (
+                "add_line",
+                vec!["new", "spare_part"],
+                "shipped_lines_are_priced",
+            ),
+        ] {
+            let act = Transition {
+                transformation_name: name.into(),
+                args: args.iter().map(|a| subj(a)).collect(),
+                actor: Subject::from("route_test"),
+                decided_at: None,
+            };
+            let spec = observe(&pool, &interpreted, &seeded, &act).await;
+            assert!(
+                matches!(&spec, RouteObservation::Decided(o) if o.outcome.contains(outcome)),
+                "{rule}: {name}{args:?} {spec:?}"
+            );
+            assert_eq!(
+                observe(&pool, &compiled, &seeded, &act).await,
+                spec,
+                "{rule}: {name}{args:?}"
+            );
+        }
+    }
+}
+
+/// One act breaks a rule at two places: `b`, left and never entered, and
+/// `a`, now sealed. The refusal names `b`, whose claim the rule asks for
+/// first, whether the left side is written out or named, on both routes.
+#[tokio::test]
+async fn naming_a_left_side_does_not_change_the_case_a_refusal_names() {
+    let pool = test_pool().await;
+    for left in ["Moved(place, _)", "departed(place)"] {
+        let program = || {
+            PreparedProgram::new(
+                morpholog_surface::parse_program(&format!(
+                    "
+program which_case
+
+predicate Moved(from: Subject, to: Subject)
+predicate Sealed(place: Subject)
+
+define departed(p):
+    Moved(p, _)
+
+invariant departures_are_from_open_places:
+    {left} implies (Moved(_, place) and not Sealed(place))
+
+transformation move_and_seal(from, to):
+    admit Moved(from, to)
+    admit Sealed(to)
+"
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let transition = Transition {
+            transformation_name: "move_and_seal".into(),
+            args: vec![subj("b"), subj("a")],
+            actor: Subject::from("route_test"),
+            decided_at: None,
+        };
+        for pg in [PgProgram::new(program()), PgProgram::interpreted(program())] {
+            reset_db(&pool).await;
+            seed_claims(&pool, &[claim_instance("Moved", &[subj("a"), subj("a")])]).await;
+            let outcome = propose_against_pg(&pool, &pg, &Proposal::gateway(&transition))
+                .await
+                .unwrap();
+            let PgProposalOutcome::Rejected { witness, .. } = outcome else {
+                panic!("{left}: {outcome:?}");
+            };
+            let named: Vec<_> = witness.iter().map(|w| (w.var.as_str(), &w.value)).collect();
+            assert_eq!(named, [("place", &subj("b"))], "{left} on {:?}", pg.plan());
+        }
+    }
+}
+
+/// The record holds a zero rate at `other`, where the rule's condition
+/// divides by it. An act at `one` meets no error, and one at `other` does,
+/// on both routes, with the condition named or written out.
+#[tokio::test]
+async fn a_condition_that_fails_at_another_case_stops_no_act() {
+    let pool = test_pool().await;
+    for left in ["Rate(site, r) and 1 / r <= 1", "usable(site)"] {
+        let program = || {
+            PreparedProgram::new(
+                morpholog_surface::parse_program(&format!(
+                    "
+program rates
+
+predicate Rate(site: Subject, rate: Decimal)
+predicate Approved(site: Subject)
+
+define usable(s):
+    Rate(s, r) and 1 / r <= 1
+
+invariant usable_rates_are_approved:
+    {left} implies Approved(site)
+
+transformation approve(site):
+    admit Approved(site)
+    admit Rate(site, 1)
+"
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let compiled = PgProgram::new(program());
+        assert!(matches!(compiled.plan(), InvariantPlan::Compiled), "{left}");
+        for pg in [compiled, PgProgram::interpreted(program())] {
+            for (site, fails) in [("one", false), ("other", true)] {
+                reset_db(&pool).await;
+                seed_claims(&pool, &[claim_instance("Rate", &[subj("other"), dec(0)])]).await;
+                let act = Transition {
+                    transformation_name: "approve".into(),
+                    args: vec![subj(site)],
+                    actor: Subject::from("route_test"),
+                    decided_at: None,
+                };
+                let outcome = propose_against_pg(&pool, &pg, &Proposal::gateway(&act)).await;
+                let as_expected = match &outcome {
+                    Ok(PgProposalOutcome::Committed { .. }) => !fails,
+                    Err(PgError::Kernel(EvalError::DivisionByZero)) => fails,
+                    _ => false,
+                };
+                assert!(as_expected, "{left} at {site}: {outcome:?}");
+            }
+        }
+    }
+}
+
+/// One flag's two loads each hold a value in another unit, one in the
+/// condition's first test and one in its second. The kernel finishes the
+/// condition for one load before the next, and both routes name the value
+/// it meets first, whichever load comes first.
+#[tokio::test]
+async fn a_condition_with_two_ways_to_fail_names_the_kernels_first() {
+    let program = || {
+        PreparedProgram::new(
+            morpholog_surface::parse_program(
+                "program two_ways
+predicate Enabled(flag: Subject)
+predicate Load(flag: Subject, load: Subject)
+predicate Size(load: Subject, power: Decimal[MW], energy: Decimal[MWh])
+predicate Good(load: Subject)
+define sized(l):
+    Size(l, p, e) and p > 0 MW and e > 0 MWh
+invariant enabled_loads_are_good:
+    Enabled(f) and Load(f, l) and sized(l) implies Good(l)
+transformation enable(flag):
+    admit Enabled(flag)
+",
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let pool = test_pool().await;
+    let [compiled, interpreted] = [PgProgram::new(program()), PgProgram::interpreted(program())];
+    assert!(matches!(compiled.plan(), InvariantPlan::Compiled));
+    let size = |load: &str, power: (i64, &str), energy: (i64, &str)| {
+        let of = |(n, unit): (i64, &str)| EvalValue::Quantity {
+            amount: n.into(),
+            unit: unit.into(),
+        };
+        claim_instance("Size", &[subj(load), of(power), of(energy)])
+    };
+    for [first, second] in [["a", "b"], ["b", "a"]] {
+        let seeded = vec![
+            claim_instance("Load", &[subj("f"), subj("a")]),
+            claim_instance("Load", &[subj("f"), subj("b")]),
+            size(first, (7, "MWh"), (1, "MWh")),
+            size(second, (1, "MW"), (8, "MW")),
+        ];
+        let act = Transition {
+            transformation_name: "enable".into(),
+            args: vec![subj("f")],
+            actor: Subject::from("route_test"),
+            decided_at: None,
+        };
+        let spec = observe(&pool, &interpreted, &seeded, &act).await;
+        assert!(!matches!(spec, RouteObservation::Decided(_)), "{spec:?}");
+        assert_eq!(observe(&pool, &compiled, &seeded, &act).await, spec);
+    }
+}
+
+/// One flag's two loads each fail, one in the nested rule's left side and
+/// one in its right side. The kernel finishes the nested rule for one load
+/// before the next, and both routes name the error it meets first,
+/// whichever load comes first.
+#[tokio::test]
+async fn a_nested_rule_with_two_ways_to_fail_names_the_kernels_first() {
+    let pool = test_pool().await;
+    for nested in [
+        "((1 / p > 0) implies round(1, e) > 0)",
+        "(forall x in (Size(f, x) and 1 / p > 0): round(x, e) > 0)",
+        "(Size(f, x) implies ((1 / p > 0) implies round(x, e) > 0))",
+    ] {
+        let program = |order: [&str; 2]| {
+            PreparedProgram::new(
+                morpholog_surface::parse_program(&format!(
+                    "program two_errors
+predicate Enabled(flag: Subject)
+predicate Load(flag: Subject, p: Decimal, e: Decimal)
+predicate Size(flag: Subject, x: Decimal)
+invariant r:
+    Enabled(f) and Load(f, p, e) implies {nested}
+transformation enable(f):
+    admit Size(f, 1)
+    admit Enabled(f)
+    admit Load(f, {})
+    admit Load(f, {})
+",
+                    order[0], order[1]
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let mut seen = vec![];
+        for order in [["1, 0", "0, 1"], ["0, 1", "1, 0"]] {
+            let compiled = PgProgram::new(program(order));
+            assert!(
+                matches!(compiled.plan(), InvariantPlan::Compiled),
+                "{nested}"
+            );
+            let act = Transition {
+                transformation_name: "enable".into(),
+                args: vec![subj("f")],
+                actor: Subject::from("route_test"),
+                decided_at: None,
+            };
+            let spec = observe(&pool, &PgProgram::interpreted(program(order)), &[], &act).await;
+            assert_eq!(
+                observe(&pool, &compiled, &[], &act).await,
+                spec,
+                "{nested} {order:?}"
+            );
+            seen.push(format!("{spec:?}"));
+        }
+        // The first load to be read decides: one divides by zero, the other
+        // rounds to a multiple of zero.
+        assert!(seen[0].contains("RoundQuantumNotPositive"), "{seen:?}");
+        assert!(seen[1].contains("DivisionByZero"), "{seen:?}");
+    }
 }
 
 /// The kernel sums wider than a decimal and checks only the final
