@@ -928,7 +928,7 @@ mod tests {
             EvalValue::Decimal(d) => d.to_string(),
             other => panic!("{other:?}"),
         };
-        let mut rows = verdict.table.lacking(&Table::default());
+        let mut rows = verdict.table.rows();
         rows.sort_by_key(|r| r.asserted_in);
         (
             rows.iter()
@@ -1124,11 +1124,11 @@ mod tests {
     /// the log wrote, though the two are one claim.
     #[test]
     fn a_table_spelt_otherwise_than_the_log_is_divergent() {
-        use crate::verify::VerifyOutcome;
+        use crate::verify::{AgainstTheLog, VerifyOutcome};
         let outcome = |live: &str| {
-            let log = acts(&[(11, &[(Ins, "1.0")])]);
-            let live = Table::of([(price(live), Uuid::from_u128(10))]);
-            VerifyOutcome::of(log, Some(&live))
+            let mut against = AgainstTheLog::new(acts(&[(11, &[(Ins, "1.0")])]));
+            against.push(price(live), Uuid::from_u128(10));
+            against.finish()
         };
         assert!(matches!(outcome("1.0"), VerifyOutcome::Consistent { .. }));
         let VerifyOutcome::Divergent {
