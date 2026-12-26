@@ -29,7 +29,7 @@ use morpholog_postgres::{
 use morpholog_surface::parse_program;
 use morpholog_test_support::differential::{sample_args, sample_state};
 use morpholog_test_support::narrowing::{Act, SPELLINGS, act, programme};
-use morpholog_test_support::{date, dec, subj};
+use morpholog_test_support::{claim_instance, date, dec, subj};
 
 fn eligible_gallery() -> Vec<Program> {
     morpholog_examples::all_programs()
@@ -388,6 +388,58 @@ transformation refund(order):
             "the refund is refused: {spec:?}"
         );
         assert_eq!(observe(&pool, &compiled, &seeded, &refund).await, spec);
+    }
+}
+
+/// One act breaks a rule at two places: `b`, left and never entered, and
+/// `a`, now sealed. The refusal names `b`, whose claim the rule asks for
+/// first, whether the left side is written out or named, on both routes.
+#[tokio::test]
+async fn naming_a_left_side_does_not_change_the_case_a_refusal_names() {
+    let pool = test_pool().await;
+    for left in ["Moved(place, _)", "departed(place)"] {
+        let program = || {
+            PreparedProgram::new(
+                morpholog_surface::parse_program(&format!(
+                    "
+program which_case
+
+predicate Moved(from: Subject, to: Subject)
+predicate Sealed(place: Subject)
+
+define departed(p):
+    Moved(p, _)
+
+invariant departures_are_from_open_places:
+    {left} implies (Moved(_, place) and not Sealed(place))
+
+transformation move_and_seal(from, to):
+    admit Moved(from, to)
+    admit Sealed(to)
+"
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let transition = Transition {
+            transformation_name: "move_and_seal".into(),
+            args: vec![subj("b"), subj("a")],
+            actor: Subject::from("route_test"),
+            decided_at: None,
+        };
+        for pg in [PgProgram::new(program()), PgProgram::interpreted(program())] {
+            reset_db(&pool).await;
+            seed_claims(&pool, &[claim_instance("Moved", &[subj("a"), subj("a")])]).await;
+            let outcome = propose_against_pg(&pool, &pg, &Proposal::gateway(&transition))
+                .await
+                .unwrap();
+            let PgProposalOutcome::Rejected { witness, .. } = outcome else {
+                panic!("{left}: {outcome:?}");
+            };
+            let named: Vec<_> = witness.iter().map(|w| (w.var.as_str(), &w.value)).collect();
+            assert_eq!(named, [("place", &subj("b"))], "{left} on {:?}", pg.plan());
+        }
     }
 }
 

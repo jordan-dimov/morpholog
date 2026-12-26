@@ -368,6 +368,9 @@ enum Traced {
 /// parameter whose argument was a wildcard or a non-case variable.
 type Frame = BTreeMap<Var, Traced>;
 
+/// Lists what `body` reads, in body order: the order cases are found in,
+/// and so the order a refusal picks its case by. A call's claims stand
+/// where the call does.
 fn follow(
     body: Body<'_>,
     frame: &Frame,
@@ -376,7 +379,6 @@ fn follow(
     out: &mut ImpactPlan,
     antecedent: &HashSet<*const Prop>,
 ) {
-    let mut calls = Vec::new();
     body.walk(&mut |n| {
         let here = match &n {
             Node::Prop(q) => Some(std::ptr::from_ref(*q)),
@@ -405,10 +407,10 @@ fn follow(
             }
             NodeKind::Call(name, args) => {
                 let in_antecedent = here.is_some_and(|p| antecedent.contains(&p));
-                calls.push((name.clone(), args.to_vec(), in_antecedent));
+                follow_call(name, args, in_antecedent, frame, table, seen, out);
             }
             NodeKind::ValueCall(name, args) => match call_terms(args) {
-                Some(terms) => calls.push((name.clone(), terms, false)),
+                Some(terms) => follow_call(name, &terms, false, frame, table, seen, out),
                 None => {
                     out.widening
                         .get_or_insert_with(|| Widening::UnfollowedCall(name.clone()));
@@ -429,49 +431,59 @@ fn follow(
             NodeKind::Inert => {}
         }
     });
-    for (name, args, in_antecedent) in calls {
-        let followed = table.enter(&name, seen, |def, seen| {
-            let callee: Frame = def
-                .parameters
-                .iter()
-                .zip(&args)
-                .filter_map(|(param, arg)| {
-                    let traced = match arg {
-                        Term::Literal(v) => Traced::Literal(v.clone()),
-                        Term::Var(v) => frame.get(v)?.clone(),
-                        Term::Wildcard | Term::Actor | Term::DecidedAt => return None,
-                    };
-                    Some((param.clone(), traced))
-                })
-                .collect();
-            // A body called from the antecedent is antecedent whole; one
-            // called elsewhere has its own antecedent, if it is a rule. A
-            // figure's body has none.
-            let inner = match &def.body {
-                crate::ir::DefinitionBody::Prop(body) if in_antecedent => every_node(body),
-                crate::ir::DefinitionBody::Prop(body) => antecedent_nodes(body),
-                crate::ir::DefinitionBody::Value(_) => HashSet::new(),
-            };
-            follow(Body::of(&def.body), &callee, table, seen, out, &inner);
-            true
-        });
-        // A condition's call to itself reaches claims beyond the ones
-        // the first call traced, so no case bounds it. Its body was
-        // walked once already, so the footprint holds every predicate it
-        // reads and is kept.
-        let recursive = !followed
-            && seen.contains(&name)
-            && table.get(&name).is_some_and(crate::recursion::asks_itself);
-        if recursive {
-            out.widening
-                .get_or_insert_with(|| Widening::RecursiveCall(name.clone()));
-        } else if !followed {
-            // An undeclared or cyclic call contributes nothing to a
-            // walker that only reads; here nothing would be unsound.
-            out.widening
-                .get_or_insert_with(|| Widening::UnfollowedCall(name.clone()));
-            out.footprint = None;
-        }
+}
+
+/// Follows one call into the body it names.
+fn follow_call(
+    name: &DefinitionName,
+    args: &[Term],
+    in_antecedent: bool,
+    frame: &Frame,
+    table: DefinitionTable<'_>,
+    seen: &mut BTreeSet<DefinitionName>,
+    out: &mut ImpactPlan,
+) {
+    let followed = table.enter(name, seen, |def, seen| {
+        let callee: Frame = def
+            .parameters
+            .iter()
+            .zip(args)
+            .filter_map(|(param, arg)| {
+                let traced = match arg {
+                    Term::Literal(v) => Traced::Literal(v.clone()),
+                    Term::Var(v) => frame.get(v)?.clone(),
+                    Term::Wildcard | Term::Actor | Term::DecidedAt => return None,
+                };
+                Some((param.clone(), traced))
+            })
+            .collect();
+        // A body called from the antecedent is antecedent whole; one
+        // called elsewhere has its own antecedent, if it is a rule. A
+        // figure's body has none.
+        let inner = match &def.body {
+            crate::ir::DefinitionBody::Prop(body) if in_antecedent => every_node(body),
+            crate::ir::DefinitionBody::Prop(body) => antecedent_nodes(body),
+            crate::ir::DefinitionBody::Value(_) => HashSet::new(),
+        };
+        follow(Body::of(&def.body), &callee, table, seen, out, &inner);
+        true
+    });
+    // A condition's call to itself reaches claims beyond the ones
+    // the first call traced, so no case bounds it. Its body was
+    // walked once already, so the footprint holds every predicate it
+    // reads and is kept.
+    let recursive = !followed
+        && seen.contains(name)
+        && table.get(name).is_some_and(crate::recursion::asks_itself);
+    if recursive {
+        out.widening
+            .get_or_insert_with(|| Widening::RecursiveCall(name.clone()));
+    } else if !followed {
+        // An undeclared or cyclic call contributes nothing to a
+        // walker that only reads; here nothing would be unsound.
+        out.widening
+            .get_or_insert_with(|| Widening::UnfollowedCall(name.clone()));
+        out.footprint = None;
     }
 }
 
