@@ -12,7 +12,9 @@
 mod common;
 
 use common::{expect_committed, pg_program, reset_db, subj, test_pool, test_transition};
-use morpholog_postgres::{PgPool, PgProgram, Proposal, propose_against_pg, provision_indexes};
+use morpholog_postgres::{
+    InvariantPlan, PgPool, PgProgram, Proposal, propose_against_pg, provision_indexes,
+};
 
 const SMALL: i64 = 1_000;
 const LARGE: i64 = 10_000;
@@ -116,6 +118,7 @@ async fn a_case_bound_rule_reads_no_more_beside_a_larger_record() {
         .unwrap();
     for rule in SPELLINGS {
         let pg = programme(rule);
+        assert!(matches!(pg.plan(), InvariantPlan::Compiled), "{rule}");
         let small = cost(&pool, &pg, SMALL).await;
         let large = cost(&pool, &pg, LARGE).await;
         assert!(small > 0, "the reads were counted: {rule}");
