@@ -82,6 +82,27 @@ pub enum Lint {
         parameters: Vec<String>,
     },
 
+    /// A `sum` that takes its figure from a definition which leaves out a
+    /// name able to tell two claims apart: the `line` of `define
+    /// charge(invoice, amount): Line(line, invoice, amount)`. The call
+    /// yields each answer once, so two lines of one amount count as one.
+    /// `definition` is the one the sum calls, `pattern` the claim or
+    /// condition that can match twice with one answer, `fields` what it
+    /// leaves out. A hint, because counting them once can be what the
+    /// author means.
+    ///
+    /// Silent where the declared keys, an equality or "no later version"
+    /// leave one match for each answer, where the figure comes from
+    /// elsewhere, and for matches that differ only by the branch of an
+    /// `or`, which are meant to count once. `owner` as in
+    /// [`Lint::WildcardedCallUnderSum`].
+    HiddenNameUnderSum {
+        owner: String,
+        definition: String,
+        pattern: String,
+        fields: Vec<String>,
+    },
+
     /// A `sum` whose body holds an `or` whose branches can hold together.
     /// A disjunction keeps every branch's matches, so a row that
     /// satisfies two branches counts twice, and the total is not the one
@@ -376,6 +397,22 @@ impl std::fmt::Display for Lint {
                      distinct projection of its named arguments once, so claims that differ only \
                      there count as one and the sum can come out too low. Name the argument when \
                      each claim must count",
+                    named.join(" and ")
+                )
+            }
+            Lint::HiddenNameUnderSum {
+                owner,
+                definition,
+                pattern,
+                fields,
+            } => {
+                let named: Vec<String> = fields.iter().map(|p| format!("`{p}`")).collect();
+                write!(
+                    f,
+                    "{owner} sums over `{definition}`, which leaves out {} of `{pattern}`: a call \
+                     counts each different answer once, so two that differ only there count as \
+                     one and the sum can come out too low. Pass it on as a parameter when each \
+                     must count",
                     named.join(" and ")
                 )
             }
@@ -832,8 +869,9 @@ fn wildcarded_call_findings(
     definitions: &crate::definitions::DefinitionTable<'_>,
     out: &mut Vec<Lint>,
 ) {
+    let mut conditions = crate::hidden_names::Conditions::new(program, *definitions);
     for (owner, declared, nodes) in rules(program) {
-        wildcarded_calls_of(&owner, declared, &nodes, definitions, out);
+        calls_under_sums_of(&owner, declared, &nodes, definitions, &mut conditions, out);
     }
 }
 
@@ -1009,21 +1047,23 @@ fn exclusive_literal_branches(branches: &[Prop]) -> bool {
 /// wildcard-free call, `in`, `let` and `for` in the rule, wherever it
 /// stands, except inside another sum this one is not part of, whose
 /// names never reach it.
-fn wildcarded_calls_of<'a>(
+fn calls_under_sums_of<'a>(
     owner: &str,
     declared: &'a [Var],
     nodes: &[fold::Node<'a>],
     definitions: &crate::definitions::DefinitionTable<'_>,
+    conditions: &mut crate::hidden_names::Conditions<'_>,
     out: &mut Vec<Lint>,
 ) {
     struct Sum<'a> {
+        value: &'a ValueExpr,
         body: &'a Prop,
         binds: Vec<&'a Var>,
         holds: Vec<&'a Prop>,
     }
-    fn sum_body<'a>(node: fold::Node<'a>) -> Option<&'a Prop> {
+    fn sum_of<'a>(node: fold::Node<'a>) -> Option<(&'a ValueExpr, &'a Prop)> {
         match node {
-            fold::Node::Value(ValueExpr::Sum { body, .. }) => Some(body),
+            fold::Node::Value(ValueExpr::Sum { value, body, .. }) => Some((value, body)),
             fold::Node::Stmt(_)
             | fold::Node::Prop(_)
             | fold::Node::Value(_)
@@ -1033,15 +1073,20 @@ fn wildcarded_calls_of<'a>(
     }
     let sums: Vec<Sum<'a>> = nodes
         .iter()
-        .filter_map(|node| sum_body(*node))
-        .map(|body| {
+        .filter_map(|node| sum_of(*node))
+        .map(|(value, body)| {
             let mut binds = Vec::new();
             let mut holds = Vec::new();
             fold::walk_prop(body, &mut |node| {
                 binding_sites(node, &mut binds);
-                holds.extend(sum_body(node));
+                holds.extend(sum_of(node).map(|(_, body)| body));
             });
-            Sum { body, binds, holds }
+            Sum {
+                value,
+                body,
+                binds,
+                holds,
+            }
         })
         .collect();
     let mut rule_binds: Vec<&Var> = Vec::new();
@@ -1061,7 +1106,7 @@ fn wildcarded_calls_of<'a>(
             })
             .flat_map(|other| other.binds.iter().map(|v| std::ptr::from_ref(*v)))
             .collect();
-        let bound: BTreeSet<&Var> = declared
+        let bound: Vec<&Var> = declared
             .iter()
             .chain(
                 rule_binds
@@ -1070,6 +1115,8 @@ fn wildcarded_calls_of<'a>(
                     .filter(|v| !hidden.contains(&std::ptr::from_ref(*v))),
             )
             .collect();
+        let mut amounts = BTreeSet::new();
+        crate::hidden_names::amounts(sum.value, &mut amounts);
         let mut calls = Vec::new();
         witness_calls(sum.body, &mut calls);
         for (name, args) in calls {
@@ -1083,10 +1130,36 @@ fn wildcarded_calls_of<'a>(
                 .filter(|(_, arg)| matches!(arg, Term::Wildcard))
                 .map(|(param, _)| param.to_string())
                 .collect();
+            // What the call itself binds is not bound elsewhere.
+            let brings = |v: &Var| {
+                !bound.iter().any(|other| {
+                    *other == v
+                        && !args
+                            .iter()
+                            .any(|arg| matches!(arg, Term::Var(own) if std::ptr::eq(own, *other)))
+                })
+            };
+            if parameters.is_empty() {
+                let brings_the_amount = args
+                    .iter()
+                    .any(|arg| matches!(arg, Term::Var(v) if amounts.contains(v) && brings(v)));
+                if brings_the_amount
+                    && let Some(open) = conditions.hides(name)
+                    && seen.insert((name.as_str(), parameters))
+                {
+                    out.push(Lint::HiddenNameUnderSum {
+                        owner: owner.to_string(),
+                        definition: name.to_string(),
+                        pattern: open.pattern,
+                        fields: open.fields,
+                    });
+                }
+                continue;
+            }
             let brings_a_variable = args
                 .iter()
-                .any(|arg| matches!(arg, Term::Var(v) if !bound.contains(v)));
-            if parameters.is_empty() || !brings_a_variable {
+                .any(|arg| matches!(arg, Term::Var(v) if brings(v)));
+            if !brings_a_variable {
                 continue;
             }
             if seen.insert((name.as_str(), parameters.clone())) {

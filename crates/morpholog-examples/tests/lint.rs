@@ -41,6 +41,7 @@ fn unsupplied_missing(found: &[Lint]) -> Vec<&str> {
             | Lint::RowsChangeOneFigure { .. }
             | Lint::LargeGrid { .. }
             | Lint::WildcardedCallUnderSum { .. }
+            | Lint::HiddenNameUnderSum { .. }
             | Lint::OverlappingOrUnderSum { .. }
             | Lint::NameNotShared { .. }
             | Lint::BindOnlyToRetract { .. } => None,
@@ -71,6 +72,7 @@ fn governing_finding(found: &[Lint]) -> Option<(&str, Vec<&str>)> {
         | Lint::RowsChangeOneFigure { .. }
         | Lint::LargeGrid { .. }
         | Lint::WildcardedCallUnderSum { .. }
+        | Lint::HiddenNameUnderSum { .. }
         | Lint::OverlappingOrUnderSum { .. }
         | Lint::NameNotShared { .. }
         | Lint::BindOnlyToRetract { .. } => None,
@@ -1879,6 +1881,211 @@ transformation mark(item):
             .any(|l| matches!(l, Lint::WildcardedCallUnderSum { .. })),
         "a call outside a sum is a truth test"
     );
+}
+
+/// An invoice's total through the condition `charge`, with `key` declared
+/// on its lines.
+fn invoice_total(key: &str, declarations: &str, condition: &str, sum: &str) -> String {
+    format!(
+        "program invoice_total
+predicate Line(line: Subject, invoice: Subject, version: Decimal, amount: Decimal)
+    unique by ({key})
+predicate Total(invoice: Subject, amount: Decimal)
+{declarations}define charge({condition}
+transformation close(invoice):
+    let total = {sum}
+    admit Total(invoice, total)
+"
+    )
+}
+
+/// What the hint says the condition under a sum leaves out, as
+/// `Pattern.field`.
+fn left_out(programme: &str) -> Vec<String> {
+    lints_of(programme)
+        .into_iter()
+        .filter_map(|l| match l {
+            Lint::HiddenNameUnderSum {
+                pattern, fields, ..
+            } => Some(format!("{pattern}.{}", fields.join("+"))),
+            _ => None,
+        })
+        .collect()
+}
+
+const HIDES_THE_LINE: &str = "invoice, amount): Line(line, invoice, _, amount)";
+const SUM_OF_CHARGES: &str = "sum(a | charge(invoice, a))";
+
+/// A condition that leaves out the name telling two claims apart makes a
+/// sum through it too small, and the hint names what it leaves out.
+#[test]
+fn a_name_hidden_in_a_condition_under_a_sum_is_hinted() {
+    use morpholog_test_support::{Example, claim_instance, dec, subj};
+    let two_lines = State::from_claims(vec![
+        claim_instance("Line", &[subj("l1"), subj("i"), dec(1), dec(10)]),
+        claim_instance("Line", &[subj("l2"), subj("i"), dec(1), dec(10)]),
+    ]);
+    let total = |programme: &str| {
+        let program = parse_program(programme).unwrap();
+        let ex = Example::new(&program);
+        match ex
+            .propose(&program.transformations[0], vec![subj("i")], &two_lines)
+            .unwrap()
+        {
+            Outcome::Accepted {
+                asserted_claims, ..
+            } => asserted_claims[0].args[1].clone(),
+            Outcome::Rejected { reason } => panic!("{reason:?}"),
+        }
+    };
+
+    let hidden = invoice_total("line", "", HIDES_THE_LINE, SUM_OF_CHARGES);
+    assert_eq!(left_out(&hidden), ["Line.line"]);
+    assert_eq!(total(&hidden), dec(10), "two lines of 10, counted once");
+    let shown = lints_of(&hidden)[0].to_string();
+    assert!(
+        shown.contains("sums over `charge`, which leaves out `line` of `Line`"),
+        "{shown}"
+    );
+
+    let passed_on = invoice_total(
+        "line",
+        "",
+        "line, invoice, amount): Line(line, invoice, _, amount)",
+        "sum(a | charge(l, invoice, a))",
+    );
+    assert_eq!(left_out(&passed_on), [""; 0]);
+    assert_eq!(total(&passed_on), dec(20));
+}
+
+const THE_LAST_VERSION: &str = "invoice, amount): Line(_, invoice, v, amount) and not (exists later: Line(_, invoice, later, _) and later > v)";
+const ONE_LINE_EACH: &str =
+    "predicate Only(invoice: Subject, line: Subject)\n    unique by (invoice)\n";
+const THE_ONLY_LINE: &str =
+    "invoice, amount): Only(invoice, line) and Line(line, invoice, _, amount)";
+
+/// Where the rules leave one match for each answer, or the sum does not
+/// take its figure from the call, nothing is lost and nothing is said.
+#[test]
+fn the_hidden_name_hint_is_silent_where_nothing_collapses() {
+    for (why, key, declarations, condition, sum) in [
+        (
+            "the call names the key",
+            "invoice",
+            "",
+            HIDES_THE_LINE,
+            SUM_OF_CHARGES,
+        ),
+        (
+            "one line for each version, and only the last",
+            "invoice, version",
+            "",
+            THE_LAST_VERSION,
+            SUM_OF_CHARGES,
+        ),
+        (
+            "another claim gives the one line",
+            "line",
+            ONE_LINE_EACH,
+            THE_ONLY_LINE,
+            SUM_OF_CHARGES,
+        ),
+        (
+            "the call tests a line the sum already has",
+            "line",
+            "",
+            HIDES_THE_LINE,
+            "sum(a | Line(_, invoice, _, a) and charge(invoice, a))",
+        ),
+        (
+            "different amounts are what is counted",
+            "line",
+            "",
+            HIDES_THE_LINE,
+            "sum(1 | charge(invoice, a))",
+        ),
+        (
+            "each branch gives one line",
+            "line",
+            "predicate Only(invoice: Subject, line: Subject)\n    unique by (invoice)
+predicate Spare(invoice: Subject, line: Subject)\n    unique by (invoice)
+define either(invoice, line): Only(invoice, line) or Spare(invoice, line)\n",
+            "invoice, amount): either(invoice, line) and Line(line, invoice, _, amount)",
+            SUM_OF_CHARGES,
+        ),
+        (
+            "two branches say the same",
+            "invoice",
+            ONE_LINE_EACH,
+            "invoice, amount): Line(_, invoice, _, amount) or (Only(invoice, _) and Line(_, invoice, amount, _))",
+            SUM_OF_CHARGES,
+        ),
+    ] {
+        let programme = invoice_total(key, declarations, condition, sum);
+        assert_eq!(left_out(&programme), [""; 0], "{why}\n{programme}");
+    }
+}
+
+/// Each silent case above speaks once the thing that settled it is gone.
+#[test]
+fn the_hidden_name_hint_speaks_when_the_rules_leave_two_matches() {
+    let many_lines = ONE_LINE_EACH.replace("    unique by (invoice)\n", "");
+    let inner = "define of_invoice(invoice, amount): Line(line, invoice, _, amount)\n";
+    for (why, key, declarations, condition, expected) in [
+        (
+            "two lines can share the last version",
+            "line",
+            "",
+            THE_LAST_VERSION,
+            "Line.line",
+        ),
+        (
+            "the last version of some other invoice",
+            "invoice, version",
+            "",
+            "invoice, amount): Line(_, invoice, v, amount) and not (exists later: Line(_, #other, later, _) and later > v)",
+            "Line.version",
+        ),
+        (
+            "later versions past a point still stand",
+            "invoice, version",
+            "",
+            "invoice, amount): Line(_, invoice, v, amount) and not (exists later: Line(_, invoice, later, _) and later > v and later < 9)",
+            "Line.version",
+        ),
+        (
+            "the other claim can give several lines",
+            "line",
+            &many_lines,
+            THE_ONLY_LINE,
+            "Only.line",
+        ),
+        (
+            "one branch leaves the line out",
+            "line",
+            "",
+            "invoice, amount): Line(line, invoice, _, amount) or Total(invoice, amount)",
+            "Line.line",
+        ),
+        (
+            "hidden one condition further in",
+            "line",
+            inner,
+            "invoice, amount): of_invoice(invoice, amount)",
+            "Line.line",
+        ),
+    ] {
+        let programme = invoice_total(key, declarations, condition, SUM_OF_CHARGES);
+        assert_eq!(left_out(&programme), [expected], "{why}\n{programme}");
+    }
+}
+
+/// `current_quantity` leaves out the version and the date it reads, and
+/// is right to: it keeps the last, and there is one for each date.
+#[test]
+fn the_trade_lifecycles_position_limit_is_not_hinted() {
+    let source = include_str!("../../../examples/10_trade_lifecycle/trade_lifecycle.morph");
+    assert_eq!(left_out(source), [""; 0]);
 }
 
 const CALLS_IN_SUMS: &str = "program calls_in_sums

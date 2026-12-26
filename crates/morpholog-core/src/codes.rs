@@ -94,6 +94,7 @@ codes!(ValidationError {
 
 codes!(Lint {
     WildcardedCallUnderSum => "wildcarded_call_under_sum",
+    HiddenNameUnderSum => "hidden_name_under_sum",
     OverlappingOrUnderSum => "overlapping_or_under_sum",
     NameNotShared => "name_not_shared",
     GateVsInvariant => "gate_vs_invariant",
