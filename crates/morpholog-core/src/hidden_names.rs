@@ -316,11 +316,16 @@ fn ways(prop: &Prop) -> Option<Vec<Vec<&Prop>>> {
             }
             all
         }
-        Prop::Or(branches) => branches
-            .iter()
-            .map(ways)
-            .collect::<Option<Vec<_>>>()?
-            .concat(),
+        Prop::Or(branches) => {
+            let mut all = Vec::new();
+            for branch in branches {
+                all.extend(ways(branch)?);
+                if all.len() > MOST_WAYS {
+                    return None;
+                }
+            }
+            all
+        }
         // What holds before the change need not hold after it, and a key
         // settles one state at a time.
         Prop::Pre(_) | Prop::Xor(..) => return None,

@@ -2080,6 +2080,26 @@ fn the_hidden_name_hint_speaks_when_the_rules_leave_two_matches() {
     }
 }
 
+/// Past sixty-four ways to hold, a condition is not judged, whether they
+/// come from one `or` or from several joined by `and`.
+#[test]
+fn a_condition_with_too_many_ways_to_hold_is_not_judged() {
+    let or = |ways: usize| {
+        let branch = |way| format!("Line(line, invoice, {way}, amount)");
+        (0..ways).map(branch).collect::<Vec<_>>().join(" or ")
+    };
+    for (body, expected) in [
+        (or(64), &["Line.line"][..]),
+        (or(65), &[]),
+        (format!("({}) and ({})", or(8), or(8)), &["Line.line"]),
+        (format!("({}) and ({})", or(8), or(9)), &[]),
+    ] {
+        let condition = format!("invoice, amount): {body}");
+        let programme = invoice_total("line", "", &condition, SUM_OF_CHARGES);
+        assert_eq!(left_out(&programme), *expected, "{body}");
+    }
+}
+
 /// `current_quantity` leaves out the version and the date it reads, and
 /// is right to: it keeps the last, and there is one for each date.
 #[test]
