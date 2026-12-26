@@ -151,11 +151,15 @@ on the live database.
    `migrate`: `morpholog provision baseline old.morph a.morph b.morph
    --database-url "$DATABASE_URL"`, with every programme file that
    admitted claims the database still holds, old versions included. A
-   database that only ever had one version of one programme can skip
-   this. Otherwise step 9's `check --database-url` fails and proposals
-   are refused until it is done. The refusal names the missing hashes, and
-   says when the record is older than the hashes and it takes
-   `--declare <reason>` as well
+   database that has only ever run one version of one programme can skip
+   this if the programme's hash is unchanged and all its remaining
+   claims were admitted under that hash. Otherwise step 9's
+   `check --database-url` fails and proposals are refused until it is
+   done. The refusal names the missing hashes, and says when the record
+   is older than the hashes and it takes `--declare <reason>` as well.
+   It takes `--declare` too for a programme whose hash the release
+   moved, since no file gives the old one: run `morpholog hash a.morph`
+   with the old binary and the new, and compare
    ([a programme must fit to commit](embedder-integration.md#a-programme-must-fit-to-commit)).
 9. On every upgrade, `morpholog check` each programme you serve,
    unchanged, on the copy, and each one a receipt you keep was decided
