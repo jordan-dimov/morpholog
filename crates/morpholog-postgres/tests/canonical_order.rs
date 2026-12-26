@@ -784,6 +784,30 @@ async fn a_restored_row_never_meets_this_servers_transactions() {
     assert_eq!(left, 0);
 }
 
+/// Attacker capability: a writer whose transaction has the id of a
+/// restored row, and who names that row to add an act to its order.
+#[tokio::test]
+async fn a_restored_row_lends_its_order_to_nobody() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    run_sql(&pool, RESTORED_ROWS).await;
+    let mut forger = pool.begin().await.unwrap();
+    let named: Option<String> = sqlx::query_scalar(
+        "SELECT set_config('morpholog.audit_order_row', ctid::text, true)
+           FROM morpholog.audit_order_txn WHERE xid = pg_current_xact_id()",
+    )
+    .fetch_optional(&mut *forger)
+    .await
+    .unwrap();
+    assert!(named.is_some(), "the transaction has a restored row's id");
+    let err = sqlx::raw_sql(sqlx::AssertSqlSafe(ORDERED_ROW))
+        .execute(&mut *forger)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not its own"), "{err}");
+    forger.rollback().await.unwrap();
+}
+
 /// A restore cut short leaves the generation unknown. No act is ordered
 /// until it is known, and the refusal names what is missing.
 #[tokio::test]
