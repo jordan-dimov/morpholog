@@ -1,138 +1,190 @@
 # Verified revenue
 
-**A figure is approved for a particular use, relied on, then corrected - and
-every decision made along the way stays defensible.** A correction keeps
-the original figure, withdraws approval from it, and leaves the decisions
-made while it was approved standing as a true record of what was decided.
+A bank relied on a figure in June. In July the figure was corrected. Was the June decision wrong?
+
+This example keeps a revenue figure, the permissions to use it, and the decisions that relied on it. You will:
+
+1. see a decision refused because nobody approved the figure *for that use*;
+2. correct the figure, and see what the correction withdraws and what it leaves alone;
+3. try a stricter rule that sounds right, and find what it would have stopped.
 
 ## Why this matters
 
-A battery-storage asset earns monthly revenue. Several parties care about
-that number for different reasons: the asset owner, the bank that financed
-it, investor relations, sometimes a regulator. The figure is the same; what
-differs is *what each party may do with it*, and *what happens when the
-verifier later corrects it*.
+A large battery earns money by storing power when it is cheap and selling it when it is dear. Several parties care about what it earned in a quarter. The bank that lent the money tests it against the loan's conditions, which is called a *covenant test*. Investor relations puts it in a report. An independent verifier signs it off, and sometimes corrects it weeks later.
 
-Usually the answers come from detective work: the verifier's email, the
-bank's spreadsheet, the investor deck, and hope that they tie out. Here the
-verifier's figure, each party's approval to rely on it for their purpose,
-each decision made under that approval, and the link from a correction to
-what it corrected are all records. The question that would start an
-investigation - *what did we recognise for Q1, who verified it, who approved
-it for which use, what corrected it, and what did we decide while it held?*
-- is a query.
+The figure is the same for everyone. What differs is what each party may do with it. The usual record is a set of emails and spreadsheets, and someone has to piece together who approved what, and when. Here each step is a claim on one record: a statement Morpholog agreed to accept because it broke no rule.
 
-## What Morpholog enforces
+- A **figure** is never edited. A correction is a new figure, linked to the old one.
+- An **approval** lets a figure be used for one purpose. It can be withdrawn.
+- A **decision** names the figure it relied on. It stays on the record for good.
 
-- **Approval for a purpose.** The bank's covenant test may rely only on a
-  verification approved for debt-service use; investor reporting only on
-  one approved for investor reporting. Morpholog calls such an approval
-  *standing*. The two approvals on one figure are independent.
-- **Approval only on the figure in force.** A figure that a correction has
-  replaced cannot receive new approval, and a revoked approval cannot be
-  granted again.
-- **Correction withdraws approval.** Correcting the figure withdraws every
-  approval of the old one; whoever relies on the new figure must approve it
-  afresh.
-- **Decisions stay.** A decision made under a valid approval stays on the
-  record after the approval is withdrawn or the figure is corrected.
+[`verified_revenue.morph`](verified_revenue.morph) explains every rule in plain comments. It calls an approval *standing*.
 
-## What it refuses
+## Try it
 
-- A covenant test on a figure with no debt-service approval, including one
-  approved only for investor reporting.
-- An approval granted to a figure that has since been corrected.
-- An approval granted again after it was revoked.
-- A second "first" verification for an asset and period that already has
-  one in force.
+You need:
 
-## What you can show afterwards
+- a `morpholog` binary;
+- a checkout of this repository at the same version;
+- PostgreSQL 18 or later.
 
-A verifier signs off Q1 revenue at £92,000; the bank approves it for its
-covenant test and runs the test on 30 June. On 15 July the verifier
-corrects the figure to £91,000. The record still shows the original
-figure, the corrected one and the link between them; which figure each
-decision relied on; which authority was recorded as approving each figure
-for which use, and when the approval was withdrawn; and that the 30 June test was made under a valid approval.
+[`docs/install.md`](../../docs/install.md) shows how to get them. You don't need Rust. Run every command from the root of the checkout.
 
-## Where it fits
+### 1. Make a new database
 
-The verifier, the bank and investor relations keep their own systems. Each
-step - a verification, a correction, an approval, a decision that relies on
-the figure - is proposed through Morpholog, and each accepted step sends a
-notification (`VerificationCorrected`, `StandingGranted`,
-`DebtServiceRevenueAdmitted` and the rest) to the systems that need it.
+Use a new, empty database. Never use one you care about.
 
-## The program
-
-See [`verified_revenue.morph`](verified_revenue.morph) for the surface syntax.
-
-### Claims
-
-| Predicate | Role |
-| --- | --- |
-| `IndependentlyVerifiedRevenue(asset, period, amount, verification_id)` | The verifier's figure. Append-only; corrections add new claims, never mutate originals. |
-| `CurrentVerification(asset, period, verification_id)` | Singleton retractable pointer to the verification currently in force. Moves on correction. |
-| `Supersedes(new_verification_id, prior_verification_id)` | Restatement lineage. Append-only. |
-| `AdmissibleFor(verification_id, purpose)` | Active admissibility for a specific purpose. Retractable. Multiple per verification (parallel admissibilities coexist). |
-| `StandingGrantedBy(verification_id, purpose, authority, grant_id)` | Grant provenance. Append-only - survives revocation as the record of who granted what. |
-| `StandingRevoked(verification_id, purpose, revocation_id)` | Revocation provenance. Append-only and **terminal** - revocation cannot be undone. |
-| `DebtServiceRevenue(asset, period, amount, decision_id, verification_id)` | A bank-debt-service decision relying on a specific verification. Append-only. |
-| `InvestorReportedRevenue(asset, period, amount, report_id, verification_id)` | An investor-reporting decision relying on a specific verification. Append-only. |
-
-Content claims (figures, grants, revocations, decisions) are append-only. Pointer claims (`CurrentVerification`, `AdmissibleFor`) are retractable. Lineage (`Supersedes`) is append-only.
-
-### Invariants
-
-| Invariant | Says |
-| --- | --- |
-| `admissibility_has_provenance` | Every active `AdmissibleFor(v, p)` must be backed by some `StandingGrantedBy(v, p, _, _)`. |
-| `admissibility_excludes_revocation` | `AdmissibleFor(v, p)` cannot coexist with any `StandingRevoked(v, p, _)`. |
-| `current_verification_unique_by_asset_period` (from `current pointer by (asset, period)`) | The singleton pointer property. |
-| `supersedes_unique_by_prior_verification_id` (from `superseded via Supersedes`) | A verification is superseded by at most one direct successor; parallel chains are forbidden. |
-
-**No invariant ties a decision to live approval.** A decision is checked against its approval when it is made (a `require`), and stays a valid record afterwards. As an invariant, revoking approval later would have to be refused, or would have to erase the decisions made under it. [`verified_revenue.morph`](verified_revenue.morph) walks through why.
-
-### Transformations
-
-| Transformation | Effect |
-| --- | --- |
-| `admit_independent_verification(asset, period, amount, verification_id)` | First admission for an (asset, period). Asserts the IV claim and the `CurrentVerification` pointer. Rejected if a current verification already exists. |
-| `correct_independent_verification(asset, period, new_amount, new_verification_id, prior_verification_id)` | The combined-doctrine transformation. Asserts new IV + `Supersedes`; retracts the prior pointer AND every `AdmissibleFor` on the prior verification (pattern retraction); asserts the new pointer. |
-| `grant_standing(verification_id, purpose, authority, grant_id)` | Grants `purpose` standing. Rejected if (a) no IV references the supplied id, (b) the verification is not currently in force, (c) the (verification, purpose) pair has been revoked, or (d) it already has active admissibility. |
-| `revoke_standing(verification_id, purpose, revocation_id)` | Requires currently-active standing; retracts `AdmissibleFor`; asserts terminal `StandingRevoked`. |
-| `admit_debt_service_revenue(asset, period, amount, decision_id, verification_id)` | Requires a matching IV AND `AdmissibleFor(verification_id, bank_debt_service)`, and refuses a `decision_id` already recorded, so a replay sends no second notice. The purpose is embedded as a literal in the require. |
-| `admit_investor_reported_revenue(asset, period, amount, report_id, verification_id)` | Same shape with `investor_reporting`. |
-
-## How to run it
-
-The same scenario is proven at two layers.
-
-```bash
-# In-memory
-cargo test -p morpholog-examples --test verified_revenue
-
-# Durable (PostgreSQL adapter)
-DATABASE_URL=postgres:///morpholog_dev \
-  cargo test -p morpholog-postgres --test integration -- --test-threads=1 \
-    verified_revenue_full_chain_through_pg
+```sh
+createdb morpholog_revenue
+export DATABASE_URL=postgres:///morpholog_revenue
+morpholog init
+M=examples/02_verified_revenue/verified_revenue.morph
 ```
 
-In-memory tests cover restatement, standing, and the combined load-bearing test where a correction retracts standings on the prior verification while historical decisions survive. The PG integration test walks the whole story end to end through `propose_against_pg`.
+### 2. Record the verified figure
 
-## What this example deliberately does not cover
+The verifier signs off 92,000 for the first quarter. The figure gets an id of its own, `v1`:
 
-- **Who may verify or approve.** `admit_independent_verification` is not
-  gated, and the `authority` argument of `grant_standing` records an
-  asserted authority: the programme does not check that whoever proposes
-  the grant is that authority. A real system would gate both on the
-  actor's own authority, the pattern
-  [approval controls](../04_approval_controls/) shows.
-- **Approval again after revocation.** A revocation here is final.
-- **Effective dates.** A real verification is *for* a period, distinct from
-  when it was recorded. [Trade lifecycle](../10_trade_lifecycle/) shows
-  effective-dated records; this example does not use them.
-- **Several revenue figures per asset.** A real battery stack has parallel
-  figures (the optimiser's dispatch log, the bank's recognition, the
-  owner's expectation). This example keeps one verification per asset and
-  period and lets the approvals carry the several parties.
+```sh
+morpholog propose "$M" admit_independent_verification --actor verifier --args-named '{"asset": "battery_1", "period": "2026_q1", "amount": "92000", "verification_id": "v1"}'
+```
+
+The answer says `"status": "committed"`.
+
+### 3. Rely on it too early
+
+Investor relations approves the figure for its report:
+
+```sh
+morpholog propose "$M" grant_standing --actor investor_relations --args-named '{"verification_id": "v1", "purpose": "investor_reporting", "authority": "investor_relations", "grant_id": "g1"}'
+```
+
+The figure is verified, and it has an approval. Can the bank use it for its June test?
+
+```sh
+morpholog propose "$M" admit_debt_service_revenue --actor bank --args-named '{"asset": "battery_1", "period": "2026_q1", "amount": "92000", "decision_id": "june_test", "verification_id": "v1"}'
+```
+
+No. The answer says `"status": "rejected"` and names `live_standing_for_debt_service`. The approval was for another purpose. Nothing was saved, and no message was sent:
+
+```sh
+morpholog inspect claims --named "$M" --predicate DebtServiceRevenue
+```
+
+This prints an empty list. The bank's credit committee has to approve the figure for the bank's own use. Then the same test goes through:
+
+```sh
+morpholog propose "$M" grant_standing --actor credit_committee --args-named '{"verification_id": "v1", "purpose": "bank_debt_service", "authority": "credit_committee", "grant_id": "g2"}'
+morpholog propose "$M" admit_debt_service_revenue --actor bank --args-named '{"asset": "battery_1", "period": "2026_q1", "amount": "92000", "decision_id": "june_test", "verification_id": "v1"}'
+```
+
+Keep the `transition_id` from the second answer. You need it in step 5.
+
+### 4. Correct the figure
+
+In July the verifier finds a mistake. The figure should be 91,000:
+
+```sh
+morpholog propose "$M" correct_independent_verification --actor verifier --args-named '{"asset": "battery_1", "period": "2026_q1", "new_amount": "91000", "new_verification_id": "v2", "prior_verification_id": "v1"}'
+```
+
+Look at the approvals now in force, then at the bank's decisions:
+
+```sh
+morpholog inspect claims --named "$M" --predicate AdmissibleFor
+morpholog inspect claims --named "$M" --predicate DebtServiceRevenue
+```
+
+The first list is empty. The correction withdrew both approvals in the same step, because they were given to the old figure. The second list still has `june_test`, with 92,000 and `v1`. The bank did rely on that figure, and it was allowed to.
+
+Can the bank run a new test on the corrected figure?
+
+```sh
+morpholog propose "$M" admit_debt_service_revenue --actor bank --args-named '{"asset": "battery_1", "period": "2026_q1", "amount": "91000", "decision_id": "july_test", "verification_id": "v2"}'
+```
+
+Not yet. It is refused by the same gate as before. Someone has to approve the new figure first.
+
+### 5. Defend the June decision
+
+Someone asks: was the June test allowed? Today's record has no approval for `v1`. Ask what the record said when the test was made, with the `transition_id` you kept:
+
+```sh
+morpholog inspect claims --named "$M" --predicate AdmissibleFor --as-of <transition_id>
+```
+
+Both approvals are there. The test was made while its approval was in force.
+
+### 6. Try a stricter rule
+
+The June test now stands on the record with no approval in force behind it. That may look like a gap. A tempting fix is a rule for the whole record: *every covenant test must have an approval in force*.
+
+Copy the programme, so the original stays as it is:
+
+```sh
+cp "$M" /tmp/revenue_strict.morph
+```
+
+Add this rule at the end of the copy:
+
+```
+invariant every_test_has_live_standing:
+    DebtServiceRevenue(verification_id: v, ..) implies AdmissibleFor(v, #bank_debt_service)
+```
+
+Before you go on, make a guess. The record has five committed actions: the figure, two approvals, the June test and the correction. `rehearse` decides each one again under the new rules, and changes nothing. Which would the stricter rule refuse?
+
+```sh
+morpholog check /tmp/revenue_strict.morph
+morpholog rehearse /tmp/revenue_strict.morph
+```
+
+Its answer includes:
+
+```text
+"transitions_replayed": 5,
+"totals": {
+  "same": 4,
+  "different_delta": 0,
+  "would_reject": 1,
+```
+
+The June test is not the one refused. It had its approval. The refused action, under `"differences"`, is `correct_independent_verification`. Under this rule, once a bank has relied on a figure, the verifier *can never correct it*. The rule meant to protect the decision would protect the mistake.
+
+That is why the approval is checked by a `require`, a gate on one action at the moment it happens, and not by an `invariant`, a rule that must hold for the whole record from then on. Whether the bank was allowed to rely on the figure was settled in June.
+
+## What this guarantees, and what it doesn't
+
+**It guarantees** that each decision saved through Morpholog named a figure on the record, with its right amount, and that an approval for that purpose was in force at that moment. A correction withdraws every approval of the figure it replaces, and leaves the figure and the decisions as they were. An approval that was withdrawn by name cannot be given again for that figure.
+
+**It assumes** that people are who they say they are, and this example checks *none* of it. In step 3 you typed `credit_committee` yourself, and it was accepted. The record says which authority was *named*, not that the authority agreed. Anyone may also verify a figure or correct one. A real system has to decide who may do each of these. [Approval controls](../04_approval_controls/) shows how.
+
+**It does not guarantee** that the figure is true. It records what the verifier said. It doesn't rerun the June test on the corrected figure or tell you that the result would change. It keeps one line of figures for each asset and period, and records when a statement was made, not the date it applies from ([trade lifecycle](../10_trade_lifecycle/) shows that).
+
+## The rules
+
+| Rule | What it says |
+| --- | --- |
+| `admissibility_has_provenance` | Every approval in force has a record of who was named as giving it. |
+| `admissibility_excludes_revocation` | An approval cannot be both in force and withdrawn by name. |
+| `current_verification_unique_by_asset_period` | An asset and period have one current figure. |
+| `supersedes_unique_by_prior_verification_id` | A figure is replaced at most once, so a chain of corrections never splits. |
+
+| Action | What it does |
+| --- | --- |
+| `admit_independent_verification` | Records the first figure for an asset and period. |
+| `correct_independent_verification` | Records a new figure, links it to the old one, and withdraws every approval of the old one. |
+| `grant_standing` | Approves the current figure for one purpose. |
+| `revoke_standing` | Withdraws one approval, for good. |
+| `admit_debt_service_revenue` | Records a covenant test that relied on a figure. |
+| `admit_investor_reported_revenue` | Records an investor report that relied on a figure. |
+
+Each action also sends a message, such as `VerificationCorrected`, for the systems that need to know.
+
+## How this page is checked
+
+A test runs every `morpholog` command on this page, in order, and checks what each one answers.
+
+```sh
+cargo test -p morpholog-cli --test tutorials_e2e
+```

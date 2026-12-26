@@ -187,10 +187,8 @@ There are two actions. `start_game()` sets up the board, once. `move_piece(src_f
 
 ## How this page is checked
 
-A test checks every step on this page against the real `morpholog` binary. It plays the same moves, makes the same fix and runs the same reads. It also checks that each command appears on this page exactly as it runs. If the page and the referee ever disagree, the test fails. It skips the setup step, and it writes the fixed copy itself.
-
-The test empties Morpholog's tables in the database that `DATABASE_URL` points to. Use a throwaway database.
+A test runs every `morpholog` command on this page, in order, and checks what each one answers.
 
 ```sh
-cargo test -p morpholog-cli --test chess_tutorial_e2e
+cargo test -p morpholog-cli --test tutorials_e2e
 ```
