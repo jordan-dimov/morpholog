@@ -142,8 +142,10 @@ transformation admit_independent_verification(
 -- Correct a figure the honest way. The original figure stays on the
 -- record; the corrected figure is admitted alongside it; a lineage link
 -- records that the new one supersedes the old; the "current" pointer
--- moves to the new figure. The gate refuses to correct a figure that has
--- already been superseded, so the chain never forks. Crucially, every
+-- moves to the new figure. The gates refuse to correct a figure that has
+-- already been superseded, so the chain never forks, and ask for an id
+-- the record has never seen, so an old figure cannot come back as its own
+-- correction and close the chain into a loop. Crucially, every
 -- live permission on the old figure is withdrawn here - the `_` means
 -- "every purpose", so all standing on the prior figure goes at once.
 -- Authorities must re-grant on the corrected figure if they accept it.
@@ -153,6 +155,7 @@ transformation correct_independent_verification(
 ):
     require prior_figure_exists: IndependentlyVerifiedRevenue(asset, period, _, prior_verification_id)
     require prior_figure_not_yet_superseded: not Supersedes(_, prior_verification_id)
+    require new_figure_id_unused: not IndependentlyVerifiedRevenue(verification_id: new_verification_id, ..)
     admit IndependentlyVerifiedRevenue(asset, period, new_amount, new_verification_id)
     admit Supersedes(new_verification_id, prior_verification_id)
     retract CurrentVerification(asset, period, prior_verification_id)
