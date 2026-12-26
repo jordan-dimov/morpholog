@@ -2242,3 +2242,99 @@ fn a_trader_user_trades_but_nominates_no_flow_and_the_ocm_nominates_both_sides()
         "the Trader User's own trade nomination still waits"
     );
 }
+
+/// Late evidence moves the price this shipper does not pay. A correction
+/// under a coarser policy would change the charge for a reason no evidence
+/// gives, so it is refused; under the statement's own policy the charge
+/// stands.
+#[test]
+fn a_corrected_statement_keeps_the_charging_policy_it_was_made_under() {
+    let day = "2026-10-11";
+    let coarser = "example_charging_price_2dp_v1";
+    let s = accept(
+        one_of_two_charged(1_000_000),
+        "adopt_charging_policy",
+        "operator",
+        vec![subj(coarser), dec_str("0.01")],
+    );
+    let original = statements(&s).pop().unwrap();
+    let s = accept(
+        s,
+        "report_buy_action",
+        "market_data",
+        vec![subj("ng_buy_late"), date(day), dec_str("3.5")],
+    );
+    assert_eq!(needs_review(&s).len(), 1);
+    refused_by(
+        &refuse(
+            &s,
+            "issue_statement",
+            "settlement",
+            vec![subj("shipper_a"), date(day), subj(coarser)],
+        ),
+        "correction_keeps_its_policy",
+    );
+
+    let s = statement(s, "shipper_a", day, CHARGING);
+    let correction = statements(&s).into_iter().find(|r| *r != original).unwrap();
+    assert_eq!(
+        figures(&correction),
+        [
+            dec_str("3.5"),
+            dec_str("2.9229"),
+            dec_str("2.9229"),
+            dec_str("2922900.0000"),
+        ]
+    );
+    assert_eq!(figures(&correction)[2..], figures(&original)[2..]);
+    assert!(needs_review(&s).is_empty());
+
+    // A first statement may still choose, on the same day.
+    statement(s, "shipper_b", day, coarser);
+}
+
+/// A coarser precision could hide the late trade that made a SAP stale: at
+/// one decimal place this one still reads 3.0. The day keeps its precision
+/// whichever act determines it again.
+#[test]
+fn a_redetermined_sap_keeps_the_precision_it_was_kept_to() {
+    let coarser = "example_sap_precision_1dp_v1";
+    let mut s = accept(
+        set_up(),
+        "adopt_sap_precision",
+        "operator",
+        vec![subj(coarser), dec_str("0.1")],
+    );
+    let keeps_its_precision = |s: &State, name: &str, day: &str| {
+        refused_by(
+            &refuse(s, name, "settlement", vec![date(day), subj(coarser)]),
+            "correction_keeps_its_precision",
+        );
+    };
+    for day in 13..=19 {
+        let day = format!("2026-10-{day}");
+        s = trade(s, &format!("t_{day}"), &day, 1_000, "3.00");
+        s = determine(s, "determine_sap", &day);
+    }
+    s = determine(s, "determine_fallback_sap", "2026-10-20");
+    s = determine(s, "determine_fallback_sap", "2026-10-21");
+
+    s = trade(s, "t_late", "2026-10-13", 1_000, "3.08");
+    keeps_its_precision(&s, "determine_sap", "2026-10-13");
+    s = determine(s, "determine_sap", "2026-10-13");
+    keeps_its_precision(&s, "determine_fallback_sap", "2026-10-20");
+    s = determine(s, "determine_fallback_sap", "2026-10-20");
+    // A quiet day turns out to have had a trade, so the other act
+    // determines it again.
+    s = trade(s, "t_not_quiet", "2026-10-21", 1_000, "3.08");
+    keeps_its_precision(&s, "determine_sap", "2026-10-21");
+    s = determine(s, "determine_sap", "2026-10-21");
+    assert_saps(
+        &s,
+        &[
+            ("2026-10-13", "3.04"),
+            ("2026-10-20", "3.00571429"),
+            ("2026-10-21", "3.08"),
+        ],
+    );
+}
