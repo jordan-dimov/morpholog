@@ -684,7 +684,10 @@ transformation enable(f):
             );
             seen.push(format!("{spec:?}"));
         }
-        assert_ne!(seen[0], seen[1], "{nested}: the order decides the error");
+        // The first load to be read decides: one divides by zero, the other
+        // rounds to a multiple of zero.
+        assert!(seen[0].contains("RoundQuantumNotPositive"), "{seen:?}");
+        assert!(seen[1].contains("DivisionByZero"), "{seen:?}");
     }
 }
 
