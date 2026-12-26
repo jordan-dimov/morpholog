@@ -2088,6 +2088,63 @@ fn the_trade_lifecycles_position_limit_is_not_hinted() {
     assert_eq!(left_out(source), [""; 0]);
 }
 
+const LIBRARY: &str = "program library
+predicate Loan(loan: Subject, member: Subject)
+    unique by (loan)
+predicate Happened(about: Subject, event: Subject, by: Subject)
+    unique by (about, event)
+invariant nobody_suspended_borrows:
+    Loan(l, m) and not Happened(l, #returned, _) implies not Happened(m, #suspended, _)
+invariant events_are_known:
+    Happened(about, event, _) implies event = #returned or event = #suspended
+transformation lend(loan, member):
+    admit Loan(loan, member)
+transformation suspend(member):
+    admit Happened(member, #suspended, actor)
+transformation give_back(loan):
+    admit Happened(loan, #returned, actor)
+";
+
+/// What `check` does not see: a symbol misspelt in a rule. The rule then
+/// asks about a value nothing records, and a suspended member borrows. A
+/// misspelt claim is refused. A hint that tells the two apart changes
+/// this test.
+#[test]
+fn a_symbol_misspelt_in_a_rule_passes_check_and_the_rule_stops_holding() {
+    use morpholog_test_support::{Example, claim_instance, subj};
+    let lends = |programme: &str| {
+        let program = parse_program(programme).unwrap();
+        let suspended = State::from_claims(vec![claim_instance(
+            "Happened",
+            &[subj("bob"), subj("suspended"), subj("desk")],
+        )]);
+        let lend = &program.transformations[0];
+        let outcome = Example::new(&program)
+            .propose(lend, vec![subj("loan"), subj("bob")], &suspended)
+            .unwrap();
+        matches!(outcome, Outcome::Accepted { .. })
+    };
+    assert_eq!(lints_of(LIBRARY), []);
+    assert!(!lends(LIBRARY), "the rule holds as written");
+
+    let slip = LIBRARY.replace(
+        "not Happened(m, #suspended, _)",
+        "not Happened(m, #suspnded, _)",
+    );
+    assert_ne!(slip, LIBRARY);
+    assert_eq!(lints_of(&slip), []);
+    assert!(lends(&slip), "one letter, and the rule stops nobody");
+
+    let own_claim = LIBRARY
+        .replace("not Happened(m, #suspended, _)", "not Suspnded(m)")
+        .replace(
+            "invariant nobody",
+            "predicate Suspended(member: Subject)\ninvariant nobody",
+        );
+    let refused = morpholog_core::PreparedProgram::new(parse_program(&own_claim).unwrap());
+    assert!(refused.is_err(), "a misspelt claim is an error");
+}
+
 const CALLS_IN_SUMS: &str = "program calls_in_sums
 predicate Alloc(allocation: Subject, item: Subject, q: Decimal)
 predicate Perm(grant: Subject, item: Subject, who: Subject)
