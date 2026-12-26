@@ -51,11 +51,14 @@ on the live database.
    unset UPGRADE_DIR
    attempt=$(mktemp -d "$PWD/upgrade.XXXXXXXX") &&
      morpholog audit checkpoint --database-url "$DATABASE_URL" > "$attempt/before-upgrade.json" &&
-     pg_dump "$DATABASE_URL" > "$attempt/before-upgrade.sql" &&
+     pg_dump --exclude-table-data=morpholog.audit_order_txn "$DATABASE_URL" \
+       > "$attempt/before-upgrade.sql" &&
      export UPGRADE_DIR="$attempt" &&
      printf '%s\n' "$UPGRADE_DIR"
    ```
 
+   The table left out holds notes about open transactions, of no use in a
+   backup ([why](install.md#restoring-onto-another-cluster)).
    Stop on failure. Keep the printed path and export it as `UPGRADE_DIR`
    again if you change shells. If you sign checkpoints, sign this one too.
    Keep a copy of the checkpoint away from the database's host. If the old

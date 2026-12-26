@@ -608,7 +608,7 @@ async fn writers_of_several_acts_do_not_conflict() {
          DELETE FROM morpholog.schema_migrations WHERE version >= 41",
     )
     .await;
-    run_sql(&pool, common::UNDO_42).await;
+    run_sql(&pool, common::UNDO_42_ON).await;
     assert_ne!(setting().await, installed);
     let report = apply_migrations(&pool).await.unwrap();
     assert!(report.applied.iter().any(|m| m.version == 41), "{report:?}");
@@ -749,4 +749,82 @@ async fn a_transaction_cannot_choose_its_order() {
         .unwrap_err();
     assert!(err.to_string().contains("audit_order_txn_pkey"), "{err}");
     twice.rollback().await.unwrap();
+}
+
+/// Rows such as a dump brings from another server: finished there, with
+/// the ids this server is about to reach and one far ahead. The view is
+/// computed after them, as a restore does.
+const RESTORED_ROWS: &str = "INSERT INTO morpholog.audit_order_txn
+        (xid, audit_order, next_act, ordered_at, generation)
+     SELECT (pg_current_xact_id()::text::bigint + i)::text::xid8, 1, 1, now(), g.generation
+       FROM generate_series(1, 500) AS i, morpholog.audit_order_generation g
+     UNION ALL
+     SELECT (pg_current_xact_id()::text::bigint + 1000000000000)::text::xid8, 1, 1, now(),
+            g.generation
+       FROM morpholog.audit_order_generation g;
+     REFRESH MATERIALIZED VIEW morpholog.audit_order_generation";
+
+/// A transaction id belongs to one server, so this server's transactions
+/// must never meet the row of another's, and need not wait to reach its id
+/// before it is removed.
+#[tokio::test]
+async fn a_restored_row_never_meets_this_servers_transactions() {
+    const RESTORED: &str = "SELECT count(*) FROM morpholog.audit_order_txn
+         WHERE generation < (SELECT generation FROM morpholog.audit_order_generation)";
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    run_sql(&pool, RESTORED_ROWS).await;
+    let restored: i64 = sqlx::query_scalar(RESTORED).fetch_one(&pool).await.unwrap();
+    assert_eq!(restored, 501);
+    // Three prunes of at most 256 rows each.
+    for _ in 0..192 {
+        run_sql(&pool, ORDERED_ROW).await;
+    }
+    let left: i64 = sqlx::query_scalar(RESTORED).fetch_one(&pool).await.unwrap();
+    assert_eq!(left, 0);
+}
+
+/// A restore cut short leaves the generation unknown. No act is ordered
+/// until it is known, and the refusal names what is missing.
+#[tokio::test]
+async fn no_act_is_ordered_while_the_generation_is_unknown() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let mut tx = pool.begin().await.unwrap();
+    let err = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "REFRESH MATERIALIZED VIEW morpholog.audit_order_generation WITH NO DATA; {ORDERED_ROW}"
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("audit_order_generation") && err.contains("has not been populated"),
+        "{err}"
+    );
+    tx.rollback().await.unwrap();
+}
+
+/// An act rolled back to a savepoint gives its place back, and the next
+/// act of the transaction takes it.
+#[tokio::test]
+async fn an_act_rolled_back_to_a_savepoint_gives_its_place_back() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "{ORDERED_ROW}; {ORDERED_ROW}; SAVEPOINT a; {ORDERED_ROW}; ROLLBACK TO a; {ORDERED_ROW}"
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let acts: Vec<(i64, i32)> = sqlx::query_as(
+        "SELECT dense_rank() OVER (ORDER BY audit_order), act_ordinal
+           FROM morpholog.audit ORDER BY 1, 2",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(acts, [(1, 0), (1, 1), (1, 2)]);
 }

@@ -118,6 +118,11 @@ pub(crate) const MIGRATIONS: &[(i32, &str, &str)] = &[
         "no_migration_progress",
         include_str!("../sql/migrations/044_no_migration_progress.sql"),
     ),
+    (
+        45,
+        "audit_order_generation",
+        include_str!("../sql/migrations/045_audit_order_generation.sql"),
+    ),
 ];
 
 /// The migration that keys a claim by value, after merging the claims the

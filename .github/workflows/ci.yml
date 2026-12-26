@@ -221,6 +221,15 @@ jobs:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -1 -f crates/morpholog-core/sql/schema.sql
 
+      # The restore tests start servers of their own.
+      - name: Install the PostgreSQL server programs
+        run: |
+          sudo mkdir -p /etc/postgresql-common/createcluster.d
+          echo "create_main_cluster = false" | sudo tee /etc/postgresql-common/createcluster.d/none.conf
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-${{ matrix.postgres }}
+          echo "PG_BINDIR=/usr/lib/postgresql/${{ matrix.postgres }}/bin" >> "$GITHUB_ENV"
+
       # The database suites share one schema and truncate it on entry,
       # so they run serially (`RUST_TEST_THREADS` in .cargo/config.toml).
       - name: test (cli)
