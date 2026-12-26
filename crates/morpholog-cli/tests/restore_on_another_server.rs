@@ -308,6 +308,19 @@ fn data_loaded_alone_carries_on_once_the_generation_is_refreshed() {
     server.verifies_against(new, &anchor);
 }
 
+/// The objects of the schema that do not belong to its owner.
+fn divided(server: &Server) -> String {
+    server.sql(
+        "SELECT string_agg(name, ', ') FROM (
+             SELECT relname::text AS name, relowner AS owner FROM pg_class
+              WHERE relnamespace = 'morpholog'::regnamespace
+             UNION ALL
+             SELECT proname::text, proowner FROM pg_proc
+              WHERE pronamespace = 'morpholog'::regnamespace) AS made
+          WHERE owner <> '\"Key-Keeper\"'::regrole",
+    )
+}
+
 /// A database the previous release wrote: backed up, restored elsewhere,
 /// verified by the release that wrote it, upgraded, and carried on. The
 /// previous release cannot carry on by itself, which shows the acts here do
@@ -319,10 +332,10 @@ fn a_backup_of_the_previous_release_is_restored_upgraded_and_carries_on() {
     let Some(old) = common::v0_0_24() else { return };
     let new = Path::new(NEW);
     let origin = Server::start(&bin);
-    origin.sql("CREATE ROLE keeper SUPERUSER");
+    origin.sql("CREATE ROLE \"Key-Keeper\" SUPERUSER");
     ok(origin
         .morpholog(&old)
-        .env("PGOPTIONS", "-c role=keeper")
+        .env("PGOPTIONS", "-c role=Key-Keeper")
         .arg("init"));
     origin.count_up_to(6000);
     origin.acts_commit(&old, "origin", 100);
@@ -331,11 +344,11 @@ fn a_backup_of_the_previous_release_is_restored_upgraded_and_carries_on() {
     origin.dump("c", &dump);
 
     let server = Server::start(&bin);
-    server.sql("CREATE ROLE keeper");
+    server.sql("CREATE ROLE \"Key-Keeper\"; CREATE ROLE \"On-Call\" SUPERUSER");
     server.restore("c", "1", &dump);
     assert_eq!(
         server.sql("SELECT nspowner::regrole FROM pg_namespace WHERE nspname = 'morpholog'"),
-        "keeper"
+        "\"Key-Keeper\""
     );
     server.verifies_against(&old, &anchor);
     let (rows, least, _) = server.leftovers();
@@ -351,7 +364,57 @@ fn a_backup_of_the_previous_release_is_restored_upgraded_and_carries_on() {
         "{refused}"
     );
 
-    ok(server.morpholog(new).arg("migrate"));
+    let upgrade = || {
+        let mut command = server.morpholog(new);
+        command
+            .env("PGOPTIONS", "-c role=On-Call")
+            .arg("migrate")
+            .output()
+            .unwrap()
+    };
+    // Only the change of owner alters a materialised view, so this stops
+    // the last migration there. It must then not be recorded.
+    server.sql(
+        "CREATE FUNCTION public.stop() RETURNS event_trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'stopped here'; END $$;
+         CREATE EVENT TRIGGER stop ON ddl_command_start
+             WHEN TAG IN ('ALTER MATERIALIZED VIEW') EXECUTE FUNCTION public.stop()",
+    );
+    let stopped = upgrade();
+    assert!(
+        !stopped.status.success()
+            && String::from_utf8_lossy(&stopped.stderr).contains("stopped here"),
+        "{stopped:?}"
+    );
+    assert_eq!(
+        server.number("SELECT max(version) FROM morpholog.schema_migrations"),
+        44
+    );
+    assert_eq!(
+        server.sql("SELECT to_regclass('morpholog.audit_order_generation')"),
+        ""
+    );
+    assert_eq!(divided(&server), "", "what is recorded has its owner");
+    server.sql("DROP EVENT TRIGGER stop");
+
+    let upgraded = upgrade();
+    assert!(upgraded.status.success(), "{upgraded:?}");
+    assert_eq!(divided(&server), "", "what the upgrade made has its owner");
+    let owner = |arguments: &[&str]| {
+        let mut command = server.morpholog(new);
+        command
+            .env("PGOPTIONS", "-c role=Key-Keeper")
+            .args(arguments);
+        ok(&mut command)
+    };
+    owner(&["migrate"]);
+    // A database that an earlier release left divided, already current.
+    server.sql("ALTER TABLE morpholog.deployment_identity OWNER TO \"On-Call\"");
+    ok(server
+        .morpholog(new)
+        .env("PGOPTIONS", "-c role=On-Call")
+        .arg("migrate"));
+    owner(&["migrate"]);
     server.verifies_against(new, &anchor);
     server.acts_commit(new, "new", 150);
     server.verifies_against(new, &anchor);
