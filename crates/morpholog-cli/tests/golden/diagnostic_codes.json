@@ -91,5 +91,6 @@
   "unsupplied_antecedent",
   "variable_kind_conflict",
   "wildcard_as_value",
-  "wildcarded_call_under_sum"
+  "wildcarded_call_under_sum",
+  "xor_binds_name"
 ]

@@ -181,6 +181,26 @@ fn bound_in_some_branches_message(
     }
 }
 
+fn xor_binds_name_message(
+    variable: &str,
+    context: &ValidationContext,
+    through: Option<&str>,
+) -> String {
+    match through {
+        None => format!(
+            "a side of a `xor` in {context} would give `{variable}` a value, and both sides are \
+             then asked again about that one alone, so the `xor` would not mean exactly one; \
+             bind `{variable}` before the `xor` to ask about each, or write `exists` in each \
+             side to ask about any"
+        ),
+        Some(definition) => format!(
+            "`{variable}` in {context} reaches {definition} unbound, and there a side of a `xor` \
+             would give it a value, so the `xor` would not mean exactly one; pass a name bound \
+             before the call"
+        ),
+    }
+}
+
 /// The unbound-variable remedy talks about `require`/`bind`/`let`, which
 /// exist only in transformation bodies, so other contexts get no hint.
 fn unbound_variable_hint(context: &ValidationContext) -> &'static str {
@@ -593,14 +613,22 @@ pub enum ValidationError {
         variable: String,
         context: ValidationContext,
     },
-    /// A match names a variable an earlier `or` (or `xor`) binds in some
-    /// branches and not others. Evaluation keeps the bindings of whichever
+    /// A match names a variable an earlier `or` binds in some branches and not others. Evaluation keeps the bindings of whichever
     /// branch matched, so the match would filter on the variable after
     /// one branch and bind it afresh after another.
     /// `through` names the definition when the variable reaches one
     /// unbound and the ambiguity is in its body.
     #[error("{}", bound_in_some_branches_message(variable, context, through.as_deref()))]
     BoundInSomeBranches {
+        variable: String,
+        context: ValidationContext,
+        through: Option<String>,
+    },
+    /// A side of a `xor` binds a name for what surrounds it. Evaluation asks
+    /// both sides again with that value, so the `xor` could hold with both
+    /// sides, or fail with one. `through` as in `BoundInSomeBranches`.
+    #[error("{}", xor_binds_name_message(variable, context, through.as_deref()))]
+    XorBindsName {
         variable: String,
         context: ValidationContext,
         through: Option<String>,

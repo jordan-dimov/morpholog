@@ -107,7 +107,7 @@ pub enum Lint {
     /// an implication use it and the left does not bind it, and where
     /// another branch of an `or` uses it. Silent for two parts of an `and`
     /// that both keep the name: `not A(x) and not B(x)` means what it seems
-    /// to. Silent for a `xor`, whose two sides are also asked together.
+    /// to. Silent for a `xor`, neither side of which may bind a name.
     ///
     /// `effect` is what the rule asks instead. `free_in_a_call` marks a
     /// definition's parameter, read this way only where a call leaves it
