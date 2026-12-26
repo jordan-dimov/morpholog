@@ -443,6 +443,116 @@ transformation move_and_seal(from, to):
     }
 }
 
+/// The record holds a zero rate at `other`, where the rule's condition
+/// divides by it. An act at `one` meets no error, and one at `other` does,
+/// on both routes, with the condition named or written out.
+#[tokio::test]
+async fn a_condition_that_fails_at_another_case_stops_no_act() {
+    let pool = test_pool().await;
+    for left in ["Rate(site, r) and 1 / r <= 1", "usable(site)"] {
+        let program = || {
+            PreparedProgram::new(
+                morpholog_surface::parse_program(&format!(
+                    "
+program rates
+
+predicate Rate(site: Subject, rate: Decimal)
+predicate Approved(site: Subject)
+
+define usable(s):
+    Rate(s, r) and 1 / r <= 1
+
+invariant usable_rates_are_approved:
+    {left} implies Approved(site)
+
+transformation approve(site):
+    admit Approved(site)
+    admit Rate(site, 1)
+"
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let compiled = PgProgram::new(program());
+        assert!(matches!(compiled.plan(), InvariantPlan::Compiled), "{left}");
+        for pg in [compiled, PgProgram::interpreted(program())] {
+            for (site, fails) in [("one", false), ("other", true)] {
+                reset_db(&pool).await;
+                seed_claims(&pool, &[claim_instance("Rate", &[subj("other"), dec(0)])]).await;
+                let act = Transition {
+                    transformation_name: "approve".into(),
+                    args: vec![subj(site)],
+                    actor: Subject::from("route_test"),
+                    decided_at: None,
+                };
+                let outcome = propose_against_pg(&pool, &pg, &Proposal::gateway(&act)).await;
+                let as_expected = match &outcome {
+                    Ok(PgProposalOutcome::Committed { .. }) => !fails,
+                    Err(PgError::Kernel(EvalError::DivisionByZero)) => fails,
+                    _ => false,
+                };
+                assert!(as_expected, "{left} at {site}: {outcome:?}");
+            }
+        }
+    }
+}
+
+/// One flag's two loads each hold a value in another unit, one in the
+/// condition's first test and one in its second. The kernel finishes the
+/// condition for one load before the next, and both routes name the value
+/// it meets first, whichever load comes first.
+#[tokio::test]
+async fn a_condition_with_two_ways_to_fail_names_the_kernels_first() {
+    let program = || {
+        PreparedProgram::new(
+            morpholog_surface::parse_program(
+                "program two_ways
+predicate Enabled(flag: Subject)
+predicate Load(flag: Subject, load: Subject)
+predicate Size(load: Subject, power: Decimal[MW], energy: Decimal[MWh])
+predicate Good(load: Subject)
+define sized(l):
+    Size(l, p, e) and p > 0 MW and e > 0 MWh
+invariant enabled_loads_are_good:
+    Enabled(f) and Load(f, l) and sized(l) implies Good(l)
+transformation enable(flag):
+    admit Enabled(flag)
+",
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let pool = test_pool().await;
+    let [compiled, interpreted] = [PgProgram::new(program()), PgProgram::interpreted(program())];
+    assert!(matches!(compiled.plan(), InvariantPlan::Compiled));
+    let size = |load: &str, power: (i64, &str), energy: (i64, &str)| {
+        let of = |(n, unit): (i64, &str)| EvalValue::Quantity {
+            amount: n.into(),
+            unit: unit.into(),
+        };
+        claim_instance("Size", &[subj(load), of(power), of(energy)])
+    };
+    for [first, second] in [["a", "b"], ["b", "a"]] {
+        let seeded = vec![
+            claim_instance("Load", &[subj("f"), subj("a")]),
+            claim_instance("Load", &[subj("f"), subj("b")]),
+            size(first, (7, "MWh"), (1, "MWh")),
+            size(second, (1, "MW"), (8, "MW")),
+        ];
+        let act = Transition {
+            transformation_name: "enable".into(),
+            args: vec![subj("f")],
+            actor: Subject::from("route_test"),
+            decided_at: None,
+        };
+        let spec = observe(&pool, &interpreted, &seeded, &act).await;
+        assert!(!matches!(spec, RouteObservation::Decided(_)), "{spec:?}");
+        assert_eq!(observe(&pool, &compiled, &seeded, &act).await, spec);
+    }
+}
+
 /// The kernel sums wider than a decimal and checks only the final
 /// total, so an overflow that cancels is no error. The compiled check
 /// must agree and admit.
