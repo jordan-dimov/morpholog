@@ -265,6 +265,7 @@ impl SourceMap {
             }
             // On the rule that holds the sum, the grid or the name.
             Lint::WildcardedCallUnderSum { owner, .. }
+            | Lint::HiddenNameUnderSum { owner, .. }
             | Lint::OverlappingOrUnderSum { owner, .. }
             | Lint::NameNotShared { owner, .. }
             | Lint::LargeGrid { owner, .. } => {

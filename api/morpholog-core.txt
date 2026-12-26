@@ -1196,6 +1196,11 @@ pub morpholog_core::Lint::GateVsInvariant::pointer: alloc::string::String
 pub morpholog_core::Lint::GoverningSelectionWithoutTotality
 pub morpholog_core::Lint::GoverningSelectionWithoutTotality::invariant: alloc::string::String
 pub morpholog_core::Lint::GoverningSelectionWithoutTotality::predicates: alloc::vec::Vec<alloc::string::String>
+pub morpholog_core::Lint::HiddenNameUnderSum
+pub morpholog_core::Lint::HiddenNameUnderSum::definition: alloc::string::String
+pub morpholog_core::Lint::HiddenNameUnderSum::fields: alloc::vec::Vec<alloc::string::String>
+pub morpholog_core::Lint::HiddenNameUnderSum::owner: alloc::string::String
+pub morpholog_core::Lint::HiddenNameUnderSum::pattern: alloc::string::String
 pub morpholog_core::Lint::LargeGrid
 pub morpholog_core::Lint::LargeGrid::bound: alloc::string::String
 pub morpholog_core::Lint::LargeGrid::owner: alloc::string::String

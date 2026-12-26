@@ -64,6 +64,7 @@ pub mod execution;
 mod explain;
 pub mod fold;
 mod guarantees;
+mod hidden_names;
 mod impact;
 mod ir;
 mod lint;
