@@ -2666,8 +2666,11 @@ fn compile_invariant(
     definitions: &[Definition],
 ) -> Result<CompiledInvariant, CompileReason> {
     let mut ctx = Ctx::fresh(decls, defs);
+    // The SQL is of the form the plan's cases are of, so each has a column.
+    let plan = ImpactPlan::with_definitions(inv, definitions);
+    let body = plan.body(inv);
 
-    let (select_from_where, order_limit, error, case_cols, diagnosis) = match &inv.body {
+    let (select_from_where, order_limit, error, case_cols, diagnosis) = match body {
         Prop::Implies { left, right } => compile_denial(left, right, &mut ctx)?,
         Prop::Forall {
             binding: _,
@@ -2680,7 +2683,7 @@ fn compile_invariant(
         Prop::Not(inner) => {
             let r = render_prop(inner.inside_exists(), Env::new(), &mut ctx)?;
             if r.from.is_empty() {
-                generic_denial(&inv.body, &mut ctx)?
+                generic_denial(body, &mut ctx)?
             } else {
                 (
                     format!(
@@ -2713,13 +2716,12 @@ fn compile_invariant(
         source: left,
         body: right,
         ..
-    } = &inv.body
+    } = body
     {
         Extremes::of(left, right, &case_cols, &mut ctx)?
     } else {
         None
     };
-    let plan = ImpactPlan::with_definitions(inv, definitions);
     let (required_indexes, case_indexes) = match uniqueness_key(inv) {
         // Every case pins the key on the first row, and the second joins
         // it on the key, so one index over the key serves the whole

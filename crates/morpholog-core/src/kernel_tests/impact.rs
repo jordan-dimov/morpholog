@@ -571,6 +571,55 @@ fn a_forbidden_exists_gives_the_rule_its_cases() {
     );
 }
 
+/// A rule nested in a rule is as narrow as the two written as one, and a
+/// left side that would widen that form leaves the rule as it stood.
+#[test]
+fn a_nested_rule_gives_the_rule_its_cases() {
+    use crate::ir_builder::or;
+    let universe = [
+        claim_instance("A", &[subj("a")]),
+        claim_instance("A", &[subj("b")]),
+        claim_instance("Tag", &[subj("a"), subj("b")]),
+        claim_instance("Tag", &[subj("b"), subj("a")]),
+        claim_instance("C", &[subj("a")]),
+        claim_instance("C", &[subj("b")]),
+    ];
+    let plan = |right: Prop| {
+        let inv = invariant("nested", implies(claim("A", vec![var("x")]), right));
+        assert_never_narrower_over(&inv, &[], &universe, &[Var::from("x"), Var::from("y")]);
+        ImpactPlan::with_definitions(&inv, &[])
+    };
+    let tagged = || claim("Tag", vec![var("x"), var("y")]);
+    let marked = || claim("C", vec![var("y")]);
+    for nested in [
+        implies(tagged(), marked()),
+        Prop::Forall {
+            binding: "t".into(),
+            source: Box::new(tagged()),
+            body: Box::new(marked()),
+        },
+    ] {
+        let plan = plan(nested);
+        assert_eq!(plan.bounding(), Bounding::Bound);
+        assert_eq!(
+            admitted(&plan, universe[2].clone()),
+            Impact::Bounded(vec![case(&[("x", subj("a")), ("y", subj("b"))])])
+        );
+        assert_eq!(
+            admitted(&plan, universe[5].clone()),
+            Impact::Bounded(vec![case(&[("y", subj("b"))])])
+        );
+    }
+    let either = or(vec![
+        claim("C", vec![var("x")]),
+        claim("Tag", vec![var("x"), var("x")]),
+    ]);
+    assert_eq!(
+        plan(implies(either, claim("A", vec![var("x")]))).bounding(),
+        Bounding::Bound
+    );
+}
+
 #[test]
 fn arithmetic_over_case_bound_terms_keeps_the_case_bounded() {
     use crate::ir_builder::{dec as dec_term, le, mul, sub};

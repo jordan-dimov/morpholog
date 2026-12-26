@@ -425,6 +425,7 @@ mod tests {
             predicates: vec![
                 predicate("Shipped").any("order").build(),
                 predicate("Paid").any("order").build(),
+                predicate("Trading").build(),
             ],
             definitions: vec![gone_out],
             ..program_with(vec![
@@ -435,9 +436,17 @@ mod tests {
                 ),
                 invariant("forbidden", not(unpaid())),
                 invariant("forbidden_exists", not(exists("o", unpaid()))),
+                invariant(
+                    "nested",
+                    implies(claim("Trading", vec![]), implies(at("Shipped"), at("Paid"))),
+                ),
             ])
         };
-        let first = vec![of("Shipped", 1)];
+        let trading = ClaimInstance {
+            predicate: "Trading".into(),
+            args: vec![],
+        };
+        let first = vec![trading, of("Shipped", 1)];
         let second = [first.clone(), vec![of("Paid", 2), of("Shipped", 2)]].concat();
         let third = [second.clone(), vec![of("Shipped", 3)]].concat();
         let [first, second, third] = [first, second, third].map(State::from_claims);

@@ -17,12 +17,14 @@ use morpholog_postgres::{PgPool, PgProgram, Proposal, propose_against_pg, provis
 const SMALL: i64 = 1_000;
 const LARGE: i64 = 10_000;
 
-/// Every rule here forbids one thing, a shipped order that is not paid for.
-const SPELLINGS: [&str; 4] = [
+/// Every rule here forbids one thing, a shipped order that is not paid for;
+/// the last asks it of each invoice for the order.
+const SPELLINGS: [&str; 5] = [
     "Shipped(o) implies Paid(o)",
     "gone_out(o) implies Paid(o)",
     "not (Shipped(o) and not Paid(o))",
     "not (exists o: gone_out(o) and not Paid(o))",
+    "Shipped(o) implies (Invoice(o, i) implies Paid(i))",
 ];
 
 fn programme(rule: &str) -> PgProgram {
@@ -32,6 +34,7 @@ fn programme(rule: &str) -> PgProgram {
 
 predicate Shipped(order: Subject)
 predicate Paid(order: Subject)
+predicate Invoice(order: Subject, invoice: Subject)
 
 define gone_out(order):
     Shipped(order)
@@ -50,14 +53,16 @@ transformation ship(o):
     )
 }
 
-/// `orders` orders paid for and shipped, none of them the act's.
+/// `orders` orders paid for, invoiced and shipped, none of them the act's.
 async fn seed(pool: &PgPool, pg: &PgProgram, orders: i64) {
     reset_db(pool).await;
     sqlx::query(
         "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
-         SELECT p, jsonb_build_array(jsonb_build_object('type', 'subject', 'value', 'old' || i)),
-                '00000000-0000-0000-0000-000000000000'
-           FROM generate_series(1, $1) i, unnest(ARRAY['Shipped', 'Paid']) p",
+         SELECT p, args, '00000000-0000-0000-0000-000000000000'
+           FROM generate_series(1, $1) i,
+                jsonb_build_object('type', 'subject', 'value', 'old' || i) one,
+                (VALUES ('Shipped', 1), ('Paid', 1), ('Invoice', 2)) named(p, places),
+                LATERAL (SELECT jsonb_agg(one) FROM generate_series(1, places)) a(args)",
     )
     .bind(orders)
     .execute(pool)

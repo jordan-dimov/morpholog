@@ -130,6 +130,46 @@ pub struct ImpactPlan {
     /// so the set is not known, or the body reads `pre`, so the rule
     /// judges the change and not the state.
     footprint: Option<BTreeSet<PredicateName>>,
+    /// The rule with the rules nested in it written out, when the plan is
+    /// for that form.
+    written_out: Option<Prop>,
+}
+
+/// `A implies (B implies C)` as `A and B implies C`, however deep, a
+/// `forall` read as the rule it is. The two forbid the same thing, and the
+/// second has every name a case can carry on its left. `None` when no rule
+/// is nested in this one.
+fn written_out(body: &Prop) -> Option<Prop> {
+    let sides = |p: &Prop| match p {
+        Prop::Implies { left, right }
+        | Prop::Forall {
+            source: left,
+            body: right,
+            ..
+        } => Some((left.as_ref().clone(), right.as_ref().clone())),
+        Prop::Claim { .. }
+        | Prop::Defined { .. }
+        | Prop::Exists { .. }
+        | Prop::And(_)
+        | Prop::Or(_)
+        | Prop::Not(_)
+        | Prop::Pre(_)
+        | Prop::Xor(..)
+        | Prop::Eq(..)
+        | Prop::Neq(..)
+        | Prop::Compare { .. }
+        | Prop::In(..) => None,
+    };
+    let (outer, mut right) = sides(body)?;
+    let mut left = vec![outer];
+    while let Some((inner, rest)) = sides(&right) {
+        left.push(inner);
+        right = rest;
+    }
+    (left.len() > 1).then(|| Prop::Implies {
+        left: Box::new(Prop::And(left)),
+        right: Box::new(right),
+    })
 }
 
 impl ImpactPlan {
@@ -187,6 +227,7 @@ impl ImpactPlan {
             occurrences,
             widening,
             footprint: if calls { None } else { footprint_of(inv, &[]) },
+            written_out: None,
         }
     }
 
@@ -196,9 +237,30 @@ impl ImpactPlan {
     /// body binds the parameter. A body variable no case is carried into
     /// binds nothing, so an occurrence reached only through such variables
     /// widens to the whole invariant when touched.
+    ///
+    /// A rule nested in the rule is written out first, unless that widens
+    /// it: an `or` on an inner left side, for one, widens a rule only where
+    /// it is moved out. Then the plan is for the body as it stands.
     pub fn with_definitions(inv: &Invariant, definitions: &[Definition]) -> Self {
+        if let Some(body) = written_out(&inv.body) {
+            let mut plan = Self::of_body(inv, &body, definitions);
+            if plan.widening.is_none() {
+                plan.written_out = Some(body);
+                return plan;
+            }
+        }
+        Self::of_body(inv, &inv.body, definitions)
+    }
+
+    /// The rule the plan's cases are of: `inv`'s body, or that body with
+    /// its nested rules written out.
+    pub fn body<'a>(&'a self, inv: &'a Invariant) -> &'a Prop {
+        self.written_out.as_ref().unwrap_or(&inv.body)
+    }
+
+    fn of_body(inv: &Invariant, body: &Prop, definitions: &[Definition]) -> Self {
         let table = DefinitionTable::new(definitions);
-        let frame: Frame = candidate_case_variables(&inv.body, Some(table))
+        let frame: Frame = candidate_case_variables(body, Some(table))
             .into_iter()
             .map(|v| (v.clone(), Traced::Case(v)))
             .collect();
@@ -206,18 +268,18 @@ impl ImpactPlan {
             occurrences: Vec::new(),
             widening: None,
             footprint: footprint_of(inv, definitions),
+            written_out: None,
         };
         follow(
-            Body::Prop(&inv.body),
+            Body::Prop(body),
             &frame,
             table,
             &mut BTreeSet::new(),
             &mut out,
-            &antecedent_nodes(&inv.body),
+            &antecedent_nodes(body),
         );
         if out.widening.is_none()
-            && let Some(v) =
-                antecedent_scope_read(&inv.body, &frame, Some(table), &mut BTreeSet::new())
+            && let Some(v) = antecedent_scope_read(body, &frame, Some(table), &mut BTreeSet::new())
         {
             out.widening = Some(Widening::ScopeReadsBeforeBinding(v));
         }
@@ -692,6 +754,7 @@ pub(crate) fn may_fix(matched: &Prop, names: &[&Var], definitions: &[Definition]
         occurrences: Vec::new(),
         widening: None,
         footprint: None,
+        written_out: None,
     };
     follow(
         Body::Prop(matched),

@@ -391,6 +391,83 @@ transformation refund(order):
     }
 }
 
+/// A rule nested in a rule is case-local as the two written as one are. The
+/// history holds an order shipped with an unpriced line. On both routes
+/// that order takes a priced line, a line that is not on it loses its price,
+/// and a line of another shipped order may not lose its own.
+#[tokio::test]
+async fn a_nested_rule_is_case_local_on_both_routes() {
+    let pool = test_pool().await;
+    for rule in [
+        "Shipped(order) and Line(order, line) implies Priced(line)",
+        "Shipped(order) implies (Line(order, line) implies Priced(line))",
+        "Shipped(order) implies (forall line in Line(order, line): Priced(line))",
+    ] {
+        let program = || {
+            PreparedProgram::new(
+                morpholog_surface::parse_program(&format!(
+                    "
+program priced_lines
+
+predicate Shipped(order: Subject)
+predicate Line(order: Subject, line: Subject)
+predicate Priced(line: Subject)
+
+invariant shipped_lines_are_priced:
+    {rule}
+
+transformation add_line(order, line):
+    admit Line(order, line)
+
+transformation withdraw_price(line):
+    retract Priced(line)
+"
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let compiled = PgProgram::new(program());
+        let interpreted = PgProgram::interpreted(program());
+        assert!(matches!(compiled.plan(), InvariantPlan::Compiled), "{rule}");
+        let seeded = vec![
+            claim_instance("Shipped", &[subj("old")]),
+            claim_instance("Line", &[subj("old"), subj("unpriced")]),
+            claim_instance("Shipped", &[subj("new")]),
+            claim_instance("Line", &[subj("new"), subj("priced")]),
+            claim_instance("Priced", &[subj("priced")]),
+            claim_instance("Priced", &[subj("spare")]),
+        ];
+        for (name, args, outcome) in [
+            ("add_line", vec!["old", "priced"], "committed"),
+            ("withdraw_price", vec!["spare"], "committed"),
+            ("withdraw_price", vec!["priced"], "shipped_lines_are_priced"),
+            (
+                "add_line",
+                vec!["new", "spare_part"],
+                "shipped_lines_are_priced",
+            ),
+        ] {
+            let act = Transition {
+                transformation_name: name.into(),
+                args: args.iter().map(|a| subj(a)).collect(),
+                actor: Subject::from("route_test"),
+                decided_at: None,
+            };
+            let spec = observe(&pool, &interpreted, &seeded, &act).await;
+            assert!(
+                matches!(&spec, RouteObservation::Decided(o) if o.outcome.contains(outcome)),
+                "{rule}: {name}{args:?} {spec:?}"
+            );
+            assert_eq!(
+                observe(&pool, &compiled, &seeded, &act).await,
+                spec,
+                "{rule}: {name}{args:?}"
+            );
+        }
+    }
+}
+
 /// One act breaks a rule at two places: `b`, left and never entered, and
 /// `a`, now sealed. The refusal names `b`, whose claim the rule asks for
 /// first, whether the left side is written out or named, on both routes.

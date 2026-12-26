@@ -418,15 +418,19 @@ transformation mark_b(x):
         &decided,
     );
 
-    // Two rules whose cases stand one step inside, over a history that
-    // breaks each at `a`: the whole left side is a named condition, and a
-    // `not` forbids an `exists`. Version 12 found no case in either and
+    // Three rules whose cases stand one step inside, over a history that
+    // breaks each at `a`: the whole left side is a named condition, a `not`
+    // forbids an `exists`, and a rule is nested in a rule. Version 12 found no case in either and
     // checked it whole, so it refused the change at `b` as well.
     for (shape, rule) in [
         ("named_left_side", "gone_out(order) implies Paid(order)"),
         (
             "forbidden_exists",
             "not (exists order: gone_out(order) and not Paid(order))",
+        ),
+        (
+            "nested_rule",
+            "Trading() implies (Shipped(order) implies Paid(order))",
         ),
     ] {
         let program = morpholog_surface::parse_program(&format!(
@@ -435,6 +439,7 @@ program case_one_step_inside
 
 predicate Shipped(order: Subject)
 predicate Paid(order: Subject)
+predicate Trading()
 
 define gone_out(placed):
     Shipped(placed)
@@ -455,6 +460,7 @@ transformation refund(order):
             morpholog_test_support::claim_instance("Paid", &[subj("b")]),
             morpholog_test_support::claim_instance("Shipped", &[subj("c")]),
             morpholog_test_support::claim_instance("Paid", &[subj("c")]),
+            morpholog_test_support::claim_instance("Trading", &[]),
         ]);
         for (case, act, order) in [
             ("untouched_case_admits", "ship", "b"),
