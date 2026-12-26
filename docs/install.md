@@ -219,7 +219,8 @@ binary can take a checkpoint or verify the database at either version.
    ```bash
    (
      trial=$(mktemp -d "$PWD/recovery.XXXXXXXX") || exit 1
-     pg_dump "$DATABASE_URL" > "$trial/interrupted.sql" || exit 1
+     pg_dump --exclude-table-data=morpholog.audit_order_txn "$DATABASE_URL" \
+       > "$trial/interrupted.sql" || exit 1
      : "${TRIAL_URL:?set the URL of an empty trial database}"
      if test "$TRIAL_URL" = "$DATABASE_URL"; then echo "Trial URL is live" >&2; exit 1; fi
      export DATABASE_URL="$TRIAL_URL"
@@ -339,6 +340,47 @@ name: restore onto a cluster where those roles exist and belong to this
 deployment alone. If they don't, the next `migrate` warns.
 
 ### Restoring onto another cluster
+
+Take the backup without the rows of one table:
+
+```bash
+pg_dump --exclude-table-data=morpholog.audit_order_txn "$DATABASE_URL" > backup.sql
+```
+
+`audit_order_txn` holds the place in the audit order of each open
+transaction, by its PostgreSQL transaction id. Those ids belong to one
+cluster. Up to v0.0.24, a restored row made the new cluster refuse the act
+that reached the same id, with `duplicate key value violates unique
+constraint "audit_order_txn_pkey"`, perhaps long after the restore. Nothing
+wrong was saved, and `audit verify` passes on such a database.
+
+- **A database at the current schema** needs no care: a restored row
+  matches nothing, and is soon removed. Leaving the rows out is only
+  tidier.
+- **A database from v0.0.17 to v0.0.24, already restored:** `migrate` cures
+  it. To stay on the old release, stop every process and run
+  `DELETE FROM morpholog.audit_order_txn` as the schema's owner, before
+  the first act.
+
+On a restored database that nothing has written to, any row in the table is
+a leftover. On a running one, rows are normal.
+
+Restore the whole dump. A restore cut short, or a dump of the schema alone,
+leaves `morpholog.audit_order_generation` empty, and every act is refused
+until it is filled: `materialized view "audit_order_generation" has not been
+populated`. Restore again from a whole dump.
+
+Data loaded alone, into a database `init` made, is not a supported restore.
+With the triggers off it goes in and verifies, and the new cluster can still
+refuse acts later. If you have done it, run this as the schema's owner before
+the first act:
+
+```sql
+REFRESH MATERIALIZED VIEW morpholog.audit_order_generation;
+```
+
+A backup is proved by using it: restore it, `audit verify` against a
+checkpoint you kept elsewhere, propose an act, and verify again.
 
 A closed deployment holds its root login by OID as well as by name, so a
 role dropped and made again under the same name is not the root. A

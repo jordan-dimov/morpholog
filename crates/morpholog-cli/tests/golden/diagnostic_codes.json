@@ -46,6 +46,7 @@
   "gate_vs_invariant",
   "generated_not_faithful",
   "governing_selection_without_totality",
+  "hidden_name_under_sum",
   "if_branch_kind_mismatch",
   "in_source_not_a_collection",
   "invalid_value_extraction",

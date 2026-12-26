@@ -1190,12 +1190,23 @@ CREATE SEQUENCE morpholog.audit_ordered_at_us CACHE 1 MINVALUE 0 START 0;
 -- The order each open transaction drew, keyed by an id its caller cannot
 -- choose. Rows of finished transactions are pruned as orders are drawn.
 CREATE TABLE morpholog.audit_order_txn (
-    xid         xid8        PRIMARY KEY,
+    xid         xid8        NOT NULL,
     audit_order bigint      NOT NULL,
     next_act    int         NOT NULL,
-    ordered_at  timestamptz NOT NULL
+    ordered_at  timestamptz NOT NULL,
+    generation  bigint      NOT NULL,
+    PRIMARY KEY (generation, xid)
 );
 REVOKE ALL ON morpholog.audit_order_txn FROM PUBLIC;
+
+-- A transaction id belongs to one server, and a dump restored on another
+-- carries rows whose ids that server will reach. A dump does not copy a
+-- materialised view: the restore computes it, after the table's rows. So
+-- the generation in force is always above that of every restored row.
+CREATE MATERIALIZED VIEW morpholog.audit_order_generation AS
+    SELECT coalesce(max(generation), 0) + 1 AS generation
+      FROM morpholog.audit_order_txn;
+REVOKE ALL ON morpholog.audit_order_generation FROM PUBLIC;
 
 -- The ordering lock G is the advisory session lock (625626, 0). An
 -- order n is held as the transaction lock on the bigint (1 << 62) | n
@@ -1212,6 +1223,7 @@ DECLARE
     -- other writer's insert.
     held tid := nullif(current_setting('morpholog.audit_order_row', true), '')::tid;
     n bigint;
+    g bigint := (SELECT generation FROM audit_order_generation);
     us bigint;
 BEGIN
     IF NEW.operations IS NULL THEN
@@ -1220,7 +1232,7 @@ BEGIN
     END IF;
     IF held IS NOT NULL THEN
         UPDATE audit_order_txn SET next_act = next_act + 1
-         WHERE ctid = held AND xid = pg_current_xact_id()
+         WHERE ctid = held AND generation = g AND xid = pg_current_xact_id()
          RETURNING audit_order, next_act - 1, ordered_at, ctid
               INTO NEW.audit_order, NEW.act_ordinal, NEW.ordered_at, held;
         IF NOT FOUND THEN
@@ -1247,14 +1259,15 @@ BEGIN
         NEW.audit_order := n;
         NEW.act_ordinal := 0;
         NEW.ordered_at := timestamptz 'epoch' + us * interval '1 microsecond';
-        INSERT INTO audit_order_txn VALUES (pg_current_xact_id(), n, 1, NEW.ordered_at)
+        INSERT INTO audit_order_txn VALUES (pg_current_xact_id(), n, 1, NEW.ordered_at, g)
             RETURNING ctid INTO held;
         -- Open and prepared transactions are at or above the snapshot's
-        -- xmin, so only finished ones are removed.
+        -- xmin, so only finished ones are removed. No transaction of an
+        -- earlier generation is open here.
         IF n % 64 = 0 THEN
-            DELETE FROM audit_order_txn WHERE xid IN (
-                SELECT xid FROM audit_order_txn
-                 WHERE xid < pg_snapshot_xmin(pg_current_snapshot())
+            DELETE FROM audit_order_txn WHERE (generation, xid) IN (
+                SELECT generation, xid FROM audit_order_txn
+                 WHERE (generation, xid) < (g, pg_snapshot_xmin(pg_current_snapshot()))
                  LIMIT 256);
         END IF;
     END IF;
@@ -1599,4 +1612,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (41, 'audit_order_plan'),
     (42, 'program_fit'),
     (43, 'no_derived_cache'),
-    (44, 'no_migration_progress');
+    (44, 'no_migration_progress'),
+    (45, 'audit_order_generation');

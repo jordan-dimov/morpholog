@@ -46,9 +46,12 @@ pub(crate) async fn seed_claims(pool: &PgPool, claims: &[ClaimInstance]) {
         .unwrap();
 }
 
-/// Takes away what migration 42 adds, for a test that winds a database
-/// back past it and migrates again.
-pub(crate) const UNDO_42: &str = "DROP TRIGGER audit_program_fits ON morpholog.audit;
+/// Takes away what migrations 42 and 45 add, for a test that winds a
+/// database back past them and migrates again.
+pub(crate) const UNDO_42_ON: &str = "DROP MATERIALIZED VIEW morpholog.audit_order_generation;
+    ALTER TABLE morpholog.audit_order_txn DROP COLUMN generation,
+        ADD CONSTRAINT audit_order_txn_pkey PRIMARY KEY (xid);
+    DROP TRIGGER audit_program_fits ON morpholog.audit;
     DROP FUNCTION morpholog.audit_program_fits(), morpholog.program_misfits(text, jsonb),
         morpholog.fit_program(text, jsonb),
         morpholog.declare_fields(jsonb, text[], text), morpholog.compare_fields(jsonb, text[]);

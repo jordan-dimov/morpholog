@@ -618,8 +618,9 @@ each change from now on, and earlier decisions keep the fingerprint of the progr
 that made them. Records the new rules would not have allowed stay too, but a later
 change that touches one is refused, and a rule that `check -v` lists as checked whole
 can refuse others. So before you switch, `rehearse` the new file against the history:
-it shows which past decisions would come out differently. `provision indexes` adds any
-index a new rule needs. Then point your commands at the new file. The steps in order
+it shows which past decisions would come out differently. It cannot show what the new
+file now lets in that the old one refused, so test that yourself. `provision indexes`
+adds any index a new rule needs. Then point your commands at the new file. The steps in order
 are in [deploying a changed programme](operating.md#deploying-a-changed-programme).
 
 **"How does a record's shape change once history exists?"**

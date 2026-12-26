@@ -1511,7 +1511,7 @@ async fn migration_040_counts_leases_from_zero_on_a_row_with_attempts() {
     .execute(&pool)
     .await
     .unwrap();
-    common::run_sql(&pool, common::UNDO_42).await;
+    common::run_sql(&pool, common::UNDO_42_ON).await;
 
     morpholog_postgres::apply_migrations(&pool).await.unwrap();
     let rows: Vec<(i32, i32)> =

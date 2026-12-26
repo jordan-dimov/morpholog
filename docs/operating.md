@@ -51,11 +51,14 @@ on the live database.
    unset UPGRADE_DIR
    attempt=$(mktemp -d "$PWD/upgrade.XXXXXXXX") &&
      morpholog audit checkpoint --database-url "$DATABASE_URL" > "$attempt/before-upgrade.json" &&
-     pg_dump "$DATABASE_URL" > "$attempt/before-upgrade.sql" &&
+     pg_dump --exclude-table-data=morpholog.audit_order_txn "$DATABASE_URL" \
+       > "$attempt/before-upgrade.sql" &&
      export UPGRADE_DIR="$attempt" &&
      printf '%s\n' "$UPGRADE_DIR"
    ```
 
+   The table left out holds notes about open transactions, of no use in a
+   backup ([why](install.md#restoring-onto-another-cluster)).
    Stop on failure. Keep the printed path and export it as `UPGRADE_DIR`
    again if you change shells. If you sign checkpoints, sign this one too.
    Keep a copy of the checkpoint away from the database's host. If the old
@@ -245,7 +248,11 @@ stays](embedder-integration.md#when-the-programme-changes-and-the-ledger-stays).
    committed proposal re-decided under the whole new programme, gates
    included. A `require` added since the commit is the usual finding,
    and `evaluate` does not see it. The exit code says a report was
-   produced; `totals` is the verdict.
+   produced; `totals` is the verdict. All `same` does not show that the
+   change is safe: a limit raised by mistake from 50 to 500 reads `same`,
+   because the orders it would now let in were refused and are not
+   replayed. So also `explain` an act that must still be refused, just
+   past each limit you changed.
 5. `morpholog hash new.morph`. The hash moves with the rules, and a
    generated client pinned to the old hash refuses the new programme:
    `morpholog generate python-client new.morph --out <package> --check`,
