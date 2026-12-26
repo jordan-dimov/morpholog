@@ -379,10 +379,12 @@ fn render(
             // Each branch's stored numbers are tested inside it: the
             // branch not chosen reads none.
             let read = ctx.numbers.len();
-            let mut x = render(then, env, ctx, sums)?;
+            let mut x = ctx.read_only_where(holds.clone(), |ctx| render(then, env, ctx, sums))?;
             x.amount = over_numbers(x.amount, read, ctx);
             let read = ctx.numbers.len();
-            let mut y = render(otherwise, env, ctx, sums)?;
+            let mut y = ctx.read_only_where(format!("NOT {holds}"), |ctx| {
+                render(otherwise, env, ctx, sums)
+            })?;
             y.amount = over_numbers(y.amount, read, ctx);
             within_budget(&[&x, &y])?;
             if x.flavour != y.flavour {
@@ -415,11 +417,9 @@ fn render(
 /// `test` computed once for the row, and where to read it: arithmetic
 /// repeats its operands' text.
 fn read_once(test: &str, ctx: &mut Ctx<'_>) -> String {
-    let alias = format!("l{}", ctx.counter);
-    ctx.counter += 1;
-    ctx.pending
-        .push(Pending::Covered(super::live::once(test, &alias)));
-    format!("{alias}.e")
+    let (once, read) = super::live::once_per_row(test, ctx);
+    ctx.pending.push(Pending::Covered(once));
+    read
 }
 
 /// Whether any of `probes` raises, read once for the row.
