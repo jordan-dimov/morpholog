@@ -177,12 +177,15 @@ pub(crate) fn release_binary(
     let name = format!("morpholog-{release}-{target}");
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name);
     std::fs::create_dir_all(&dir).expect("release directory");
+    // Tests run at once, so each works in a directory of its own and moves
+    // the finished file into place.
+    let own = tempfile::TempDir::new_in(&dir).expect("a directory of its own");
     let archive = dir.join(format!("{name}.tar.gz"));
     if !archive.exists() {
         let url = format!(
             "https://github.com/jordan-dimov/morpholog/releases/download/{release}/{name}.tar.gz"
         );
-        let partial = dir.join("download.partial");
+        let partial = own.path().join("download");
         let status = std::process::Command::new("curl")
             .args(["-fsSL", "--retry", "3"])
             .args(["--connect-timeout", "20", "--max-time", "60", "-o"])
@@ -212,11 +215,13 @@ pub(crate) fn release_binary(
         .arg("-xzf")
         .arg(&archive)
         .arg("-C")
-        .arg(&dir)
+        .arg(own.path())
         .status()
         .expect("spawn tar");
     assert!(status.success(), "unpack {}", archive.display());
-    Some(dir.join(&name).join("morpholog"))
+    let binary = dir.join("morpholog");
+    std::fs::rename(own.path().join(&name).join("morpholog"), &binary).expect("keep the binary");
+    Some(binary)
 }
 
 /// The v0.0.24 release: the one that takes a database from before v0.0.17
