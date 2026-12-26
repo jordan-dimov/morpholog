@@ -31,9 +31,9 @@ pub(crate) struct LetBinding {
     pub(crate) noun: &'static str,
 }
 
-/// Substitution may not grow a body past this many IR nodes. Far above any hand-written rule,
+/// Neither substitution nor an `avg` may grow a body past this many IR nodes. Far above any hand-written rule,
 /// low enough that a doubling chain fails fast instead of exhausting memory.
-const MAX_BODY_NODES: usize = 16_384;
+pub(super) const MAX_BODY_NODES: usize = 16_384;
 
 /// Apply a body's `let` prefix to its proposition, returning it with every refusal. After any
 /// refusal the proposition is unreliable and the caller must treat the parse as failed.

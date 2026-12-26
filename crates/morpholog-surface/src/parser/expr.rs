@@ -13,6 +13,8 @@ use morpholog_core::{
 };
 
 use super::field_table::{FieldTable, Vocabulary, resolve_named, resolve_named_value};
+use super::lets::MAX_BODY_NODES;
+use super::walk::{prop_nodes, value_nodes};
 
 /// Build a `Prop::Compare`. The inverse is `format::compare_token`.
 fn compare(op: CompareOp, domain: OrderedDomain, lhs: ValueExpr, rhs: ValueExpr) -> Prop {
@@ -867,9 +869,24 @@ enum ForallSource {
 
 /// Build the value-expression parser on its own, with its own proposition parser for `sum`
 /// bodies. [`expression_parser`] builds the same grammar inside itself.
-/// The builtins the value grammar matches by name rather than by keyword. A definition call
+fn sum_of(target: ValueExpr, body: Prop) -> ValueExpr {
+    ValueExpr::Sum {
+        value: Box::new(target),
+        body: Box::new(body),
+        seed: SumSeed::default(),
+    }
+}
+
+fn count_of(body: Prop) -> ValueExpr {
+    let one = Term::Literal(Value::Decimal(morpholog_core::LiteralDecimal::ONE));
+    sum_of(ValueExpr::Term(one), body)
+}
+
+/// The words the value grammar matches by name rather than by keyword. A definition call
 /// never takes one of these names, and validation refuses a definition so named.
-const BARE_WORD_BUILTINS: [&str; 6] = [
+const BARE_WORD_BUILTINS: [&str; 8] = [
+    "avg",
+    "count",
     "if",
     "period_index",
     "period_start_of",
@@ -949,35 +966,60 @@ where
         // `sum(<target> | <prop>)`. The target is any value over the body's bindings:
         // `sum(amount | ...)`, `sum(1 | ...)` to count, `sum(probability * loss | ...)`. The `|`
         // is unambiguous because values only use it inside an aggregate's own parentheses.
-        let sum_expr = just(Token::KwSum)
-            .ignore_then(
-                value
-                    .clone()
-                    .then_ignore(just(Token::Pipe))
-                    .then(prop.clone())
-                    .delimited_by(just(Token::LParen), just(Token::RParen)),
-            )
-            .validate(|(target, body): (ValueExpr, Prop), e, emitter| {
+        // `avg(<target> | <prop>)` is that sum over the count of the same body, written out here.
+        let sum_expr = choice((
+            just(Token::KwSum).to("a sum"),
+            select! { Token::Ident(s) if s == "avg" => "an average" },
+        ))
+        .then(
+            value
+                .clone()
+                .then_ignore(just(Token::Pipe))
+                .then(prop.clone())
+                .delimited_by(just(Token::LParen), just(Token::RParen)),
+        )
+        .validate(
+            |(noun, (target, body)): (&str, (ValueExpr, Prop)), e, emitter| {
+                let span: SimpleSpan = e.span();
                 if matches!(&target, ValueExpr::Term(Term::Actor)) {
-                    let span: SimpleSpan = e.span();
                     emitter.emit(Rich::custom(
                         span,
-                        "`actor` cannot be a sum target: `actor` is reserved as the special term that resolves to the proposing transition's actor, not a regular variable",
+                        format!("`actor` cannot be {noun} target: `actor` is reserved as the special term that resolves to the proposing transition's actor, not a regular variable"),
                     ));
                 }
                 if matches!(&target, ValueExpr::Term(Term::Wildcard)) {
-                    let span: SimpleSpan = e.span();
                     emitter.emit(Rich::custom(
                         span,
-                        "`_` cannot be a sum target: name the value the sum adds up",
+                        format!("`_` cannot be {noun} target: name the value to add up"),
                     ));
                 }
-                ValueExpr::Sum {
-                    value: Box::new(target),
-                    body: Box::new(body),
-                    seed: SumSeed::default(),
+                if noun == "a sum" {
+                    return sum_of(target, body);
                 }
-            });
+                // Each average writes its body twice, so averages inside averages double.
+                if value_nodes(&target) + 2 * prop_nodes(&body) > MAX_BODY_NODES {
+                    emitter.emit(Rich::custom(
+                        span,
+                        "expanding this `avg` would grow this body past the expression budget - \
+                         an average writes its condition twice, so nest fewer, or split the rule",
+                    ));
+                    return sum_of(target, body);
+                }
+                ValueExpr::Arith {
+                    op: ArithOp::Div,
+                    left: Box::new(sum_of(target, body.clone())),
+                    right: Box::new(count_of(body)),
+                }
+            },
+        );
+
+        // `count(<prop>)` is `sum(1 | <prop>)`.
+        let count_expr = select! { Token::Ident(s) if s == "count" => () }
+            .ignore_then(
+                prop.clone()
+                    .delimited_by(just(Token::LParen), just(Token::RParen)),
+            )
+            .map(count_of);
 
         // `value Pred(args) [default <value>]` reads the field marked `_`. Positionally that is
         // the first wildcard; in named form exactly one `field: _`, and `..` skips the rest.
@@ -1150,6 +1192,7 @@ where
 
         let primary = choice((
             sum_expr,
+            count_expr,
             min_max_expr,
             abs_expr,
             round_expr,

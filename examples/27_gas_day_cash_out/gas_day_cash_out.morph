@@ -712,7 +712,7 @@ transformation determine_fallback_sap(gas_day: Date, precision):
     require no_trades: not OcmTrade(gas_day: gas_day, ..)
     require first_or_stale: not CurrentSap(gas_day, _) or (CurrentSap(gas_day, current) and stale(current))
     let start = gas_day - span(P7D)
-    require seven_preceding_days: sum(1 | CurrentSap(d, _) and start on_or_before d and d before gas_day) = 7
+    require seven_preceding_days: count(CurrentSap(d, _) and start on_or_before d and d before gas_day) = 7
     require inputs_current: not (CurrentSap(d, v) and start on_or_before d and d before gas_day and stale(v))
     bind SapPrecision(precision, quantum)
     let sap = round(sum(p | CurrentSap(d, v) and SapDetermination(v, d, p, _) and start on_or_before d and d before gas_day) / 7, quantum)
