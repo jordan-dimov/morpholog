@@ -5,12 +5,12 @@ use crate::checkpoints::TreeVerification;
 use crate::claims::ClaimRead;
 use crate::error::{PgError, classify, classify_checked_query};
 use crate::history::{
-    HistoryCheck, HistoryVerdict, LegacyDisagreement, ReplayConflict, RespeltClaim,
+    HistoryCheck, HistoryVerdict, LegacyDisagreement, ReplayConflict, RespeltClaim, sort_key,
 };
 use crate::propose::{
     REJECTION_KIND_BIND, REJECTION_KIND_EMIT, REJECTION_KIND_INVARIANT, REJECTION_KIND_REQUIRE,
 };
-use crate::replay::{EffectKind, Replay, RowEffect, Table, Upkeep};
+use crate::replay::{EffectKind, Replay, RowEffect, Upkeep};
 use crate::role_rebindings::RoleRebindings;
 use crate::txn::{TxIsolation, begin_isolated_tx};
 use crate::witnesses::WitnessesReport;
@@ -92,52 +92,81 @@ pub enum VerifyOutcome {
     },
 }
 
-impl VerifyOutcome {
-    /// The verdict on a history checked row by row, against the claims
-    /// table when it was read. A row agrees when the log has the same
-    /// claim, digit for digit, from the same transition.
-    pub(crate) fn of(history: HistoryVerdict, live: Option<&Table>) -> Self {
+/// The claims table held against the one the log rebuilds, a row at a
+/// time, so the two are never both in memory. A row agrees when the log
+/// has the same claim, digit for digit, from the same transition.
+pub(crate) struct AgainstTheLog {
+    /// Its table loses each row the claims table turns out to hold.
+    history: HistoryVerdict,
+    claims: usize,
+    only_in_claims_table: Vec<ClaimRead>,
+    /// As the log has them, each with who the claims table says admitted
+    /// it.
+    admitted_otherwise: Vec<(ClaimRead, Uuid)>,
+}
+
+impl AgainstTheLog {
+    pub(crate) fn new(mut history: HistoryVerdict) -> Self {
+        // The claims table is keyed by value, so it has been merged.
+        history.table.merge();
+        AgainstTheLog {
+            claims: history.table.len(),
+            history,
+            only_in_claims_table: Vec::new(),
+            admitted_otherwise: Vec::new(),
+        }
+    }
+
+    /// The next row of the claims table.
+    pub(crate) fn push(&mut self, claim: ClaimInstance, asserted_in: Uuid) {
+        match self.history.table.remove_row(&claim) {
+            None => (self.only_in_claims_table).push(ClaimRead { claim, asserted_in }),
+            Some(by) if by == asserted_in => {}
+            Some(by) => {
+                let logged = ClaimRead {
+                    claim,
+                    asserted_in: by,
+                };
+                self.admitted_otherwise.push((logged, asserted_in));
+            }
+        }
+    }
+
+    /// The verdict, once every row has been pushed.
+    pub(crate) fn finish(self) -> VerifyOutcome {
         let HistoryVerdict {
             transitions,
-            table: mut log,
+            table: unmatched,
             legacy_disagreement,
             respelt,
             mut conflicts,
-        } = history;
-        let mut only_in_claims_table = Vec::new();
-        let mut only_in_replay = Vec::new();
-        if let Some(live) = live {
-            // The live table is keyed by value, so it has been merged.
-            log.merge();
-            // A row both hold from different transitions is a conflict.
-            only_in_claims_table = (live.lacking(&log).into_iter())
-                .map(|row| row.claim)
-                .filter(|claim| log.admitter(claim).is_none())
-                .collect();
-            for ClaimRead { claim, asserted_in } in log.lacking(live) {
-                let Some(recorded) = live.admitter(&claim) else {
-                    only_in_replay.push(claim);
-                    continue;
-                };
-                conflicts.push(ReplayConflict {
-                    transition_id: asserted_in,
-                    detail: format!(
-                        "admits {} {}, which the claims table says {recorded} admitted",
-                        claim.predicate,
-                        serde_json::to_string(&claim.args).unwrap_or_default()
-                    ),
-                });
-            }
+        } = self.history;
+        let claims = self.claims;
+        let in_order = |row: &ClaimRead| (sort_key(&row.claim), row.asserted_in);
+        let mut only_in_claims_table = self.only_in_claims_table;
+        only_in_claims_table.sort_by_cached_key(in_order);
+        let mut admitted_otherwise = self.admitted_otherwise;
+        admitted_otherwise.sort_by_cached_key(|(row, _)| in_order(row));
+        for (ClaimRead { claim, asserted_in }, recorded) in admitted_otherwise {
+            conflicts.push(ReplayConflict {
+                transition_id: asserted_in,
+                detail: format!(
+                    "admits {} {}, which the claims table says {recorded} admitted",
+                    claim.predicate,
+                    serde_json::to_string(&claim.args).unwrap_or_default()
+                ),
+            });
         }
+        let only_in_replay = unmatched.rows();
         if !conflicts.is_empty() || !only_in_claims_table.is_empty() || !only_in_replay.is_empty() {
+            let claims_of = |rows: Vec<ClaimRead>| rows.into_iter().map(|row| row.claim).collect();
             return VerifyOutcome::Divergent {
-                only_in_claims_table,
-                only_in_replay,
+                only_in_claims_table: claims_of(only_in_claims_table),
+                only_in_replay: claims_of(only_in_replay),
                 conflicts,
                 respelt,
             };
         }
-        let claims = log.len();
         match legacy_disagreement {
             Some(LegacyDisagreement {
                 only_in_baseline,
@@ -601,7 +630,7 @@ pub async fn verify_replay(
         arguments_hash: Vec<u8>,
         asserted_in: Uuid,
     }
-    let mut table = Vec::new();
+    let mut against = AgainstTheLog::new(history.finish());
     let mut claims_cursor: Option<(String, Vec<u8>)> = None;
     loop {
         let page: Vec<ClaimRow> = match &claims_cursor {
@@ -644,20 +673,22 @@ pub async fn verify_replay(
                 predicate: PredicateName::from(row.predicate_name),
                 args: serde_json::from_value(row.arguments)?,
             };
-            table.push((claim, row.asserted_in));
+            against.push(claim, row.asserted_in);
         }
         if exhausted {
             break;
         }
     }
     tx.commit().await.map_err(classify)?;
-    Ok(VerifyOutcome::of(history.finish(), Some(&Table::of(table))))
+    Ok(against.finish())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::replay::Table;
     use crate::witnesses::{WitnessStanding, witnesses_judged};
+    use morpholog_core::EvalValue;
 
     fn report(
         replay: VerifyOutcome,
@@ -687,6 +718,98 @@ mod tests {
             tree_size: 1,
             anchor: None,
         }
+    }
+
+    fn history(table: Table) -> HistoryVerdict {
+        HistoryVerdict {
+            transitions: 1,
+            table,
+            legacy_disagreement: None,
+            respelt: Vec::new(),
+            conflicts: Vec::new(),
+        }
+    }
+
+    /// The comparison with both tables in memory, as it was first written.
+    fn with_two_tables(log: &Table, live: &Table) -> VerifyOutcome {
+        let only_in_claims_table: Vec<_> = (live.lacking(log).into_iter())
+            .map(|row| row.claim)
+            .filter(|claim| log.admitter(claim).is_none())
+            .collect();
+        let mut only_in_replay = Vec::new();
+        let mut conflicts = Vec::new();
+        for ClaimRead { claim, asserted_in } in log.lacking(live) {
+            let Some(recorded) = live.admitter(&claim) else {
+                only_in_replay.push(claim);
+                continue;
+            };
+            conflicts.push(ReplayConflict {
+                transition_id: asserted_in,
+                detail: format!(
+                    "admits {} {}, which the claims table says {recorded} admitted",
+                    claim.predicate,
+                    serde_json::to_string(&claim.args).unwrap()
+                ),
+            });
+        }
+        if conflicts.is_empty() && only_in_claims_table.is_empty() && only_in_replay.is_empty() {
+            return VerifyOutcome::Consistent {
+                transitions: 1,
+                claims: log.len(),
+            };
+        }
+        VerifyOutcome::Divergent {
+            only_in_claims_table,
+            only_in_replay,
+            conflicts,
+            respelt: Vec::new(),
+        }
+    }
+
+    /// Every pair of tables of three claims, each absent, or held from
+    /// either of two transitions in either of two spellings, the claims
+    /// table read forwards and backwards: a row at a time gives the report
+    /// two tables do.
+    #[test]
+    fn a_row_at_a_time_gives_the_report_two_tables_do() {
+        let held = |figure: i64, state: usize| -> Option<(ClaimInstance, Uuid)> {
+            let state = state.checked_sub(1)?;
+            let text = format!("{figure}{}", ["", ".0"][state / 2]);
+            let claim = ClaimInstance {
+                predicate: PredicateName::from("Price"),
+                args: vec![EvalValue::Decimal(text.parse().unwrap())],
+            };
+            Some((claim, Uuid::from_u128(1 + (state % 2) as u128)))
+        };
+        let tables: Vec<Vec<_>> = (0..125)
+            .map(|n| {
+                [(3, n % 5), (1, n / 5 % 5), (2, n / 25)]
+                    .into_iter()
+                    .filter_map(|(figure, state)| held(figure, state))
+                    .collect()
+            })
+            .collect();
+        let mut divergent = 0;
+        for log in &tables {
+            for live in &tables {
+                let expected = with_two_tables(&Table::of(log.clone()), &Table::of(live.clone()));
+                let expected = serde_json::to_value(expected).unwrap();
+                divergent += usize::from(expected["status"] == "divergent");
+                for backwards in [false, true] {
+                    let mut rows = live.clone();
+                    if backwards {
+                        rows.reverse();
+                    }
+                    let mut against = AgainstTheLog::new(history(Table::of(log.clone())));
+                    for (claim, by) in rows {
+                        against.push(claim, by);
+                    }
+                    let found = serde_json::to_value(against.finish()).unwrap();
+                    assert_eq!(found, expected, "log {log:?}\nlive {live:?}");
+                }
+            }
+        }
+        assert_eq!(divergent, 125 * 124, "only a table and itself agree");
     }
 
     /// Each axis that can fail fails it alone; an unsealed view surface

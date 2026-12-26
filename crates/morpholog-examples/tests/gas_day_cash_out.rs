@@ -297,7 +297,7 @@ fn a_renomination_is_judged_on_its_window_hour_and_lead_and_moves_the_implied_ra
         "first_for_the_day",
     );
 
-    let cases: [Renomination; 14] = [
+    let cases: [Renomination; 15] = [
         (
             "ren_early",
             "shipper_a",
@@ -342,6 +342,16 @@ fn a_renomination_is_judged_on_its_window_hour_and_lead_and_moves_the_implied_ra
             "ren_short_lead",
             "shipper_a",
             "2026-10-24T13:30:00Z",
+            "ren_a",
+            "2026-10-24T14:00:00Z",
+            2_100_000,
+            Some("lead_time"),
+            "75000",
+        ),
+        (
+            "ren_a_second_short",
+            "shipper_a",
+            "2026-10-24T13:00:01Z",
             "ren_a",
             "2026-10-24T14:00:00Z",
             2_100_000,
@@ -486,6 +496,34 @@ fn a_renomination_is_judged_on_its_window_hour_and_lead_and_moves_the_implied_ra
     let current: Vec<_> = s.claims_for("CurrentNomination").collect();
     assert_eq!(current.len(), 1);
     assert_eq!(current[0].args[2], subj("ren_small"));
+}
+
+/// A flow may be renominated down to nothing for the rest of the day, and
+/// no lower. Sixteen hours are left at 100,000 kWh an hour.
+#[test]
+fn a_renomination_may_stop_the_flow_but_not_reverse_it() {
+    let mut s = set_up();
+    s = receive(s, "nom", "2026-10-23T09:00:00Z");
+    let mut first = nomination("nom");
+    first[3] = dec(2_400_000);
+    s = accept(s, "nominate_output", "nominator_a", first);
+    s = receive(s, "ren", "2026-10-24T10:20:00Z");
+    let to = |qty: i64| {
+        vec![
+            subj("ren"),
+            subj("shipper_a"),
+            date("2026-10-24"),
+            subj("nom"),
+            ts("2026-10-24T13:00:00Z"),
+            dec(qty),
+        ]
+    };
+    refused_by(
+        &refuse(&s, "renominate", "nominator_a", to(799_999)),
+        "rate_not_negative",
+    );
+    s = accept(s, "renominate", "nominator_a", to(800_000));
+    assert_eq!(implied_rates(&s)[0].args[2], dec(0));
 }
 
 /// The clock change of 25 October 2026, on the 25-hour gas day of 24
@@ -1712,6 +1750,28 @@ fn no_statement_or_fallback_rests_on_a_price_already_known_to_be_stale() {
     // Re-determined, the 19th carries both: the statement and the fallback go.
     s = determine(s, "determine_sap", "2026-10-19");
     s = statement(s, "shipper_a", "2026-10-19", CHARGING);
+    determine(s, "determine_fallback_sap", "2026-10-20");
+}
+
+#[test]
+fn a_fallback_price_needs_all_seven_preceding_days() {
+    let mut s = set_up();
+    for (id, day, qty, price) in TRADES {
+        s = trade(s, id, day, qty, price);
+    }
+    for day in 14..=19 {
+        s = determine(s, "determine_sap", &format!("2026-10-{day}"));
+    }
+    refused_by(
+        &refuse(
+            &s,
+            "determine_fallback_sap",
+            "settlement",
+            vec![date("2026-10-20"), subj(PRECISION)],
+        ),
+        "seven_preceding_days",
+    );
+    s = determine(s, "determine_sap", "2026-10-13");
     determine(s, "determine_fallback_sap", "2026-10-20");
 }
 

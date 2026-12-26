@@ -270,6 +270,10 @@ fn an_order_over_the_mandate_is_refused() {
         matches!(outcome, Ok(Outcome::Accepted { .. })),
         "the mandate is inclusive: {outcome:?}"
     );
+    let mut a_fraction_over = order_args("buy", 50, "48.5");
+    a_fraction_over[3] = dec_str("50.5");
+    let outcome = ex().propose_as(&cle::place_order(), a_fraction_over, AGENT, &s);
+    assert!(gate_rejected(&outcome), "{outcome:?}");
 }
 
 #[test]
@@ -319,6 +323,7 @@ fn an_order_at_an_undeclared_venue_or_with_an_unknown_side_or_a_bad_figure_is_re
     for (name, args) in [
         ("undeclared venue", elsewhere),
         ("unknown side", order_args("hold", 1, "48.5")),
+        ("not a third side", order_args("short", 1, "48.5")),
         ("zero quantity", order_args("buy", 0, "48.5")),
         ("negative quantity", order_args("sell", -1, "48.5")),
         ("zero price", order_args("buy", 1, "0")),
@@ -462,6 +467,14 @@ fn only_the_feed_operator_reports_and_a_replayed_message_is_refused_by_name() {
         matches!(next, Ok(Outcome::Accepted { .. })),
         "a new message is a new report: {next:?}"
     );
+    let s = accept_as(s, &cle::declare_venue(), vec![subj("venue_2")], OPERATOR);
+    let mut elsewhere = args(1);
+    elsewhere[0] = subj("venue_2");
+    let outcome = ex().propose_as(&cle::observe_venue_report(), elsewhere, REPORTER, &s);
+    assert!(
+        gate_rejected(&outcome),
+        "a feed speaks for its own venue only: {outcome:?}"
+    );
 }
 
 // ============================================================
@@ -534,6 +547,38 @@ fn a_report_under_an_authorised_reference_on_other_terms_is_mismatched_not_match
         2,
         "a wrong side is a mismatch too"
     );
+}
+
+#[test]
+fn a_fill_at_another_price_or_for_another_instrument_is_mismatched_not_matched() {
+    let s = desk();
+    let (s, order) = place(&s, "buy", 10, "48.5");
+    for (instrument, price) in [(INSTRUMENT, "49"), ("gas_q1", "48.5")] {
+        let s = accept_as(
+            s.clone(),
+            &cle::observe_venue_report(),
+            vec![
+                subj(VENUE),
+                dec(1),
+                order.clone(),
+                subj("V-1001"),
+                subj(instrument),
+                subj("buy"),
+                dec(10),
+                dec_str(price),
+            ],
+            REPORTER,
+        );
+        assert_eq!(
+            rows(&s, &cle::mismatched()).len(),
+            1,
+            "{instrument} at {price}"
+        );
+        assert!(
+            rows(&s, &cle::matched()).is_empty(),
+            "{instrument} at {price}"
+        );
+    }
 }
 
 #[test]

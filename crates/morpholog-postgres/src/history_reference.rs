@@ -21,7 +21,7 @@ use crate::audit::list_audit_rows;
 use crate::claims::ClaimRead;
 use crate::compiled_differential::test_pool;
 use crate::history::HistoryCheck;
-use crate::replay::{Replay, Table, Upkeep};
+use crate::replay::{Replay, Upkeep};
 use crate::testing::{activate_in_chunks_of, key_claims_by_value, reset_before_activation};
 use crate::verify::{VerifyOutcome, verify_replay};
 
@@ -287,7 +287,7 @@ async fn every_route_gives(pool: &PgPool, seed: u64, dice: &mut Dice, places: &[
                 continue;
             }
             let place = format!("seed {seed}, row {at}");
-            let all = fold.table.lacking(&Table::default());
+            let all = fold.table.rows();
             assert_eq!(text(&all), model_text(&model.rows), "{place}: every row");
             let state = with_asserted_in(fold);
             assert_eq!(
@@ -313,7 +313,7 @@ async fn every_route_gives(pool: &PgPool, seed: u64, dice: &mut Dice, places: &[
     );
     assert!(verdict.legacy_disagreement.is_none(), "seed {seed}");
     assert_eq!(
-        text(&verdict.table.lacking(&Table::default())),
+        text(&verdict.table.rows()),
         model_text(&places.last().map(|m| m.rows.clone()).unwrap_or_default())
     );
 
