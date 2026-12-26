@@ -4,7 +4,7 @@
 //! matching exit code. Any system can propose against its own programme
 //! without compiling Rust.
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use morpholog_core::{Subject, Transition};
 use morpholog_postgres::{
     PgProgram, PgProposalOutcome, PgTracedOutcome, Proposal, propose_against_pg,
@@ -643,6 +643,87 @@ pub(crate) async fn propose_row_outcome(
                     outcome.refused_gate(),
                 )
             })
+    }
+}
+
+/// A proposal that asks for derived rows with its commit (#1057). What the
+/// request can get wrong is refused before anything is proposed.
+pub(crate) async fn propose_row_returning(
+    program: &PgProgram,
+    file: &std::path::Path,
+    pool: &morpholog_postgres::PgPool,
+    row: BatchRow,
+    wanted: Vec<morpholog_postgres::KeyedRead>,
+) -> Result<serde_json::Value, RowError> {
+    let prepared = program.prepared();
+    let transition = decode_row(prepared, row)?;
+    let unserved = morpholog_postgres::unserved_lookups(pool, program, &wanted)
+        .await
+        .map_err(classify_pg_error)?;
+    if !unserved.is_empty() {
+        return Err(RowError::coded(
+            envelopes::ProposeCode::IndexMissing,
+            anyhow!(
+                "`return` would scan inside the act: {}",
+                unserved.iter().map(describe).collect::<Vec<_>>().join("; ")
+            ),
+        ));
+    }
+    let (outcome, returned) = morpholog_postgres::propose_against_pg_returning(
+        pool,
+        program,
+        &Proposal::gateway(&transition),
+        &wanted,
+    )
+    .await
+    .map_err(classify_pg_error)?;
+    let mut envelope = serde_json::to_value(&outcome)
+        .context("serialising the receipt")
+        .map_err(RowError::after_decision)?;
+    if matches!(outcome, PgProposalOutcome::Committed { .. }) {
+        let entries = returned
+            .into_iter()
+            .map(|entry| {
+                Ok(match entry {
+                    Ok(rows) => envelopes::Returned::Rows(super::inspect::decode_claims_named(
+                        prepared.program(),
+                        file,
+                        &rows,
+                    )?),
+                    Err(why) => envelopes::Returned::Error {
+                        code: envelopes::ErrorCode::KernelError,
+                        kind: why.kind(),
+                        error: why.to_string(),
+                    },
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()
+            .map_err(RowError::after_decision)?;
+        envelope["returned"] = serde_json::to_value(entries)
+            .context("serialising the rows")
+            .map_err(RowError::after_decision)?;
+    }
+    Ok(envelopes::with_related_parameters(
+        envelope,
+        prepared,
+        &[&transition.transformation_name],
+        outcome.refused_gate(),
+    ))
+}
+
+fn describe(lookup: &morpholog_postgres::UnservedLookup) -> String {
+    let morpholog_postgres::UnservedLookup {
+        predicate,
+        positions,
+        missing,
+    } = lookup;
+    if missing.is_empty() {
+        format!("`provision indexes` builds none for `{predicate}` by positions {positions:?}")
+    } else {
+        format!(
+            "`{predicate}` needs `{}`; run `morpholog provision indexes`",
+            missing.join("`, `")
+        )
     }
 }
 

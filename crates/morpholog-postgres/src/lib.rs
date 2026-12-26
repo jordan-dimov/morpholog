@@ -128,7 +128,9 @@ pub use claims::{
 #[doc(hidden)]
 pub use compiled::fetch_diagnostic;
 pub use compiled::{CompileReason, CompileRefusal};
-pub use derived::{list_derived, list_derived_at};
+pub use derived::{
+    KeyedRead, NotKeyed, UnservedLookup, list_derived, list_derived_at, unserved_lookups,
+};
 pub use error::PgError;
 pub use fit::{
     Misfit, MisfitKind, declare_fields, declared_fields, program_misfits, require_program_fits,
@@ -165,10 +167,10 @@ pub use pack::{
 };
 pub use program::{InvariantPlan, PgProgram};
 pub use propose::{
-    AuditedInvariantCheck, PgProposalOutcome, PgTracedOutcome, ProposalPhases, RefusedBy,
+    ActRows, AuditedInvariantCheck, PgProposalOutcome, PgTracedOutcome, ProposalPhases, RefusedBy,
     RejectionStateOutcome, TimedProposalOutcome, compute_idempotency_key, propose_against_pg,
-    propose_against_pg_timed, propose_against_pg_with_rejection_state,
-    propose_against_pg_with_trace, runtime_subjects,
+    propose_against_pg_returning, propose_against_pg_timed,
+    propose_against_pg_with_rejection_state, propose_against_pg_with_trace, runtime_subjects,
 };
 pub(crate) use provision::reapply_least_privilege;
 pub use provision::{

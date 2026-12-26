@@ -73,7 +73,7 @@ async fn run(
     let outcome = if arm == Arm::Asking {
         let wanted = by_key(program, derived, key);
         let (outcome, rows) = propose_reading(pool, program, act, &wanted).await?;
-        assert_eq!(rows[0].len(), 1);
+        assert_eq!(rows[0].as_ref().unwrap().len(), 1);
         outcome
     } else {
         propose_against_pg(pool, program, act).await?

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.relname AS \"name!\"\n           FROM pg_index i\n           JOIN pg_class c ON c.oid = i.indexrelid\n           WHERE i.indrelid = 'morpholog.claims'::regclass\n             AND i.indisvalid\n             AND c.relname::text = ANY($1::text[])",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_class",
+            "name": "relname"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "38c27af794e6834ea68ef818c8ca5a47e0a42ad9abff919a8e6676ed51a0b0d0"
+}

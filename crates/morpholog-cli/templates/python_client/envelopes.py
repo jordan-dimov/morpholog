@@ -358,6 +358,34 @@ class NamedClaimRead(NamedClaim):
 
 
 @dataclass(frozen=True)
+class ReturnedRows:
+    """The rows of one derived claim asked for with an act, as it left them."""
+
+    rows: list[NamedClaim]
+
+
+@dataclass(frozen=True)
+class ReturnedError:
+    """Why the rows of one derived claim could not be worked out. The act
+    committed all the same."""
+
+    code: str
+    error: str
+    kind: str | None
+
+
+def _returned(payload: object) -> ReturnedRows | ReturnedError:
+    entry = _strict("a returned entry", payload, set(), {"rows", "error"})
+    if ("rows" in entry) == ("error" in entry):
+        raise EnvelopeError(f"a returned entry holds rows or an error, got {payload!r}")
+    if "rows" in entry:
+        return ReturnedRows(entry.array("rows", NamedClaim.from_json))
+    data = _strict("a returned error", entry.raw("error"), {"code", "error", "kind"})
+    code = data.text("code")
+    return ReturnedError(code=code, error=data.text("error"), kind=_kernel_kind(data, code))
+
+
+@dataclass(frozen=True)
 class Committed:
     transition_id: str
     actor: str
@@ -370,6 +398,9 @@ class Committed:
     # What the act drew from `new Subject()`, in draw order. A draw that
     # reached no admitted claim is still listed.
     drawn_subjects: list[str]
+    # One entry for each derived claim asked for, in order; None when the
+    # act asked for none.
+    returned: list[ReturnedRows | ReturnedError] | None = None
 
     @classmethod
     def from_json(cls, payload: object) -> Committed:
@@ -386,6 +417,7 @@ class Committed:
                 "emitted_intents",
                 "drawn_subjects",
             },
+            {"returned"},
         )
         data.constant("status", "committed")
         return cls(
@@ -396,6 +428,7 @@ class Committed:
             retracted_claims=data.array("retracted_claims", ClaimInstance.from_json),
             emitted_intents=data.array("emitted_intents", IntentInstance.from_json),
             drawn_subjects=data.texts("drawn_subjects"),
+            returned=data.array("returned", _returned) if "returned" in data else None,
         )
 
 
@@ -1233,6 +1266,7 @@ PROPOSE_ERROR_CODES = frozenset(
         "commit_outcome_unknown",
         "deadlock_detected",
         "duplicate_intent",
+        "index_missing",
         "invalid_arguments",
         "invalid_request",
         "kernel_error",

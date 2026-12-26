@@ -25,13 +25,13 @@ use crate::commands::inspect::{
     resolve_as_of,
 };
 use crate::commands::propose::{
-    BatchRow, RowError, classify_pg_error, decode_row, propose_row_outcome,
+    BatchRow, RowError, classify_pg_error, decode_row, propose_row_outcome, propose_row_returning,
 };
 use crate::commands::transact::{Act, decode_acts};
 use crate::commands::{parse_or_report, prepare_or_report};
 use morpholog_cli::envelopes::{ErrorCode, SessionReady};
 use morpholog_core::PreparedProgram;
-use morpholog_postgres::{PgError, PgPool, PgProgram, Proposal};
+use morpholog_postgres::{KeyedRead, PgError, PgPool, PgProgram, Proposal};
 
 pub(crate) enum ResidentFailure {
     Request {
@@ -86,21 +86,29 @@ impl Gated {
 
 /// What one caller may ask beyond proposing.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Permits(Vec<Gated>);
+pub(crate) struct Permits {
+    gated: Vec<Gated>,
+    /// Whether a proposal may ask for derived rows with its commit. Never
+    /// through a service: a grant to propose is not one to read.
+    returning: bool,
+}
 
 impl Permits {
     pub(crate) fn all() -> Self {
-        Self(Gated::ALL.to_vec())
+        Self {
+            gated: Gated::ALL.to_vec(),
+            returning: true,
+        }
     }
 
     pub(crate) fn grant(&mut self, gated: Gated) {
         if !self.allows(gated) {
-            self.0.push(gated);
+            self.gated.push(gated);
         }
     }
 
     fn allows(&self, gated: Gated) -> bool {
-        self.0.contains(&gated)
+        self.gated.contains(&gated)
     }
 
     fn refuse(op: &str) -> ResidentFailure {
@@ -276,24 +284,78 @@ impl Resident {
                 anyhow!("`explain_on_reject` needs the `explain` grant, which this caller lacks"),
             ));
         }
+        if body.returning.is_some() && !permits.returning {
+            return Err(ResidentFailure::request(
+                ErrorCode::InvalidRequest,
+                anyhow!("`return` is not answered by a service: read the derived claim instead"),
+            ));
+        }
+        if body.returning.is_some() && body.explain_on_reject {
+            return Err(ResidentFailure::request(
+                ErrorCode::InvalidRequest,
+                anyhow!("`return` and `explain_on_reject` cannot be asked together"),
+            ));
+        }
         let batch_row = BatchRow {
             transformation: body.transformation,
             actor: body.actor,
             args: body.args,
             args_named: body.args_named,
         };
-        let mut envelope = propose_row_outcome(
-            body.explain_on_reject,
-            &self.programme.program,
-            &self.pool,
-            batch_row,
-        )
-        .await
+        let mut envelope = match body.returning {
+            None => {
+                propose_row_outcome(
+                    body.explain_on_reject,
+                    &self.programme.program,
+                    &self.pool,
+                    batch_row,
+                )
+                .await
+            }
+            Some(asked) => {
+                let wanted = self.keyed_reads(asked)?;
+                propose_row_returning(
+                    &self.programme.program,
+                    &self.programme.file,
+                    &self.pool,
+                    batch_row,
+                    wanted,
+                )
+                .await
+            }
+        }
         .map_err(row_failure)?;
         if let Some(receipt) = envelope.as_object_mut() {
             receipt.insert("row".to_string(), serde_json::json!(row));
         }
         Ok(envelope)
+    }
+
+    /// The reads a proposal asked for, refused here if an act cannot answer
+    /// them.
+    fn keyed_reads(&self, asked: Vec<ReturnBody>) -> Result<Vec<KeyedRead>, ResidentFailure> {
+        let prepared = self.prepared();
+        let validated = prepared.validated();
+        asked
+            .into_iter()
+            .map(|ReturnBody { derived, filters }| {
+                if prepared.program().derived_claim(&derived).is_none() {
+                    return Err(invalid_arguments(anyhow!(
+                        "derived claim `{derived}` is not declared in the programme"
+                    )));
+                }
+                let (filters, _) = resolve_filters(
+                    &Some(filters),
+                    true,
+                    std::slice::from_ref(&derived),
+                    prepared,
+                )?;
+                let filters = filters.into_iter().map(|f| (f.position, f.value)).collect();
+                KeyedRead::of(&validated, &derived, filters).map_err(|why| {
+                    invalid_arguments(anyhow!("`return` cannot ask for `{derived}`: {why}"))
+                })
+            })
+            .collect()
     }
 
     /// The one-shot `explain`, answered with its explanation plus this
@@ -577,6 +639,17 @@ struct ProposeBody {
     args_named: Option<serde_json::Value>,
     #[serde(default)]
     explain_on_reject: bool,
+    #[serde(default, rename = "return")]
+    returning: Option<Vec<ReturnBody>>,
+}
+
+/// One derived claim a proposal asks for with its commit.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReturnBody {
+    derived: String,
+    #[serde(rename = "where")]
+    filters: std::collections::BTreeMap<String, String>,
 }
 
 /// The explain body: the batch row's own fields, nothing more.

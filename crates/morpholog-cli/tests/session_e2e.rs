@@ -1493,6 +1493,108 @@ fn check_errors(file: &std::path::Path, url: &str) -> Vec<String> {
         .collect()
 }
 
+/// Two figures of an account: one always in range, one that leaves the
+/// decimal range past a balance of 1, and one over every account.
+const RETURNING_FIXTURE: &str = "\
+program session_returning
+predicate Posted(posting: Subject, account: Subject, figure: Decimal)
+predicate Total(account: Subject, total: Decimal)
+predicate Scaled(account: Subject, scaled: Decimal)
+predicate Share(account: Subject, everything: Decimal)
+derived Total(account):
+    over Posted(_, account, _)
+    value total = sum(f | Posted(_, account, f))
+derived Scaled(account):
+    over Posted(_, account, _)
+    value scaled = sum(f | Posted(_, account, f)) * 79228162514264337593543950335
+derived Share(account):
+    over Posted(_, account, _)
+    value everything = sum(f | Posted(_, _, f))
+transformation post(posting, account, figure):
+    require positive: figure > 0
+    admit Posted(posting, account, figure)
+";
+
+/// The generated client asks for derived rows with its act and gets them
+/// with the commit. A figure that cannot be worked out is an error beside
+/// the commit; what cannot be asked is refused with a code, and nothing is
+/// recorded.
+#[tokio::test]
+async fn a_proposal_gets_the_rows_it_asked_for_with_its_commit() {
+    let db = OwnDatabase::new("returning").await;
+    let fixture = common::write_fixture("session_returning", RETURNING_FIXTURE);
+    let package = tempfile::tempdir().unwrap();
+    let generated = Command::new(common::bin())
+        .args(["generate", "python-client"])
+        .arg(&fixture.path)
+        .arg("--out")
+        .arg(package.path())
+        .output()
+        .unwrap();
+    assert!(generated.status.success());
+    let probe = r#"
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import morpholog_client as mc
+file, url, binary = sys.argv[2:]
+
+def post(s, posting, figure, returning):
+    args = {"posting": posting, "account": "a", "figure": figure}
+    try:
+        outcome = s.propose("post", "teller", args, returning=returning)
+    except mc.MorphologRequestError as e:
+        return e.code, str(e)
+    if isinstance(outcome, mc.envelopes.Rejected):
+        return outcome.rule
+    if outcome.returned is None:
+        return None
+    return [e.kind if isinstance(e, mc.envelopes.ReturnedError) else [r.args for r in e.rows]
+            for e in outcome.returned]
+
+total, scaled = ("Total", {"account": "a"}), ("Scaled", {"account": "a"})
+with mc.open_session(file, url, binary=binary, timeout=30) as s:
+    code, message = post(s, "p0", "1", [total])
+    print(code, "morpholog provision indexes" in message)
+    subprocess.run([binary, "provision", "indexes", file, "--database-url", url],
+                   check=True, capture_output=True)
+    print(post(s, "p1", "1", [total, scaled]))
+    print(post(s, "p2", "2", [scaled, total]))
+    print(post(s, "p3", "0", [total]))
+    print(post(s, "p4", "4", None), post(s, "p5", "5", []))
+    print(post(s, "p6", "6", [("Total", {"account": "elsewhere"})]))
+    for asked in [("Nothing", {"account": "a"}), ("Total", {"acount": "a"}),
+                  ("Total", {}), ("Share", {"account": "a"})]:
+        print(post(s, "p7", "7", [asked])[0])
+"#;
+    let client = Command::new("python3")
+        .args(["-I", "-c", probe])
+        .arg(package.path())
+        .arg(&fixture.path)
+        .arg(&db.url)
+        .arg(common::bin())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&client.stdout),
+        "\
+index_missing True
+[[{'account': 'a', 'total': '1'}], [{'account': 'a', 'scaled': '79228162514264337593543950335'}]]
+['arith_out_of_range', [{'account': 'a', 'total': '3'}]]
+positive
+None []
+[[]]
+invalid_arguments
+invalid_arguments
+invalid_arguments
+invalid_arguments
+",
+        "{}",
+        String::from_utf8_lossy(&client.stderr)
+    );
+    assert_eq!(audit_rows(&db.url).await, 5, "the five that committed");
+    db.drop_it().await;
+}
+
 async fn audit_rows(url: &str) -> i64 {
     let pool = morpholog_postgres::PgPool::connect(url).await.unwrap();
     let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM morpholog.audit")

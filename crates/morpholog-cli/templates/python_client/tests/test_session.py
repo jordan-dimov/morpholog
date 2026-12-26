@@ -698,6 +698,26 @@ class Lifecycle(SessionHarness):
                 s.propose("t", "a", {})
             self.assertIsNotNone(s._poisoned)
 
+    def test_a_commit_without_the_rows_it_was_asked_for_is_outcome_unknown(self):
+        """The runtime did not do what it was asked, so it is not the one
+        this client was made for, and its commit is not taken on trust."""
+        with self.session() as s:
+            with self.assertRaises(MorphologOutcomeUnknown):
+                s.propose("open_account", "teller", {}, returning=[("Total", {"account": "a"})])
+            self.assertIsNotNone(s._poisoned)
+        self.assertEqual(
+            json.loads(self.recorded()[0])["return"],
+            [{"derived": "Total", "where": {"account": "a"}}],
+        )
+
+    def test_a_returned_entry_is_rows_or_an_error_and_never_both(self):
+        error = {"code": "kernel_error", "kind": "arith_out_of_range", "error": "too large"}
+        self.assertEqual(envelopes._returned({"rows": []}), envelopes.ReturnedRows([]))
+        self.assertEqual(envelopes._returned({"error": error}).kind, "arith_out_of_range")
+        for broken in ({}, {"rows": [], "error": error}, {"error": {**error, "kind": "new"}}):
+            with self.assertRaises(envelopes.EnvelopeError):
+                envelopes._returned(broken)
+
     def test_a_well_keyed_receipt_with_a_wrong_value_poisons_and_is_outcome_unknown(self):
         """Right keys, wrong type: the receipt is not understood, so the
         proposal is undecided, and the session takes nothing further from

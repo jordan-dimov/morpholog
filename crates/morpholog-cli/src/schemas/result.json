@@ -887,7 +887,7 @@
       "description": "The proposal codes that carry nothing beside their prose: every one but `kernel_error`, which carries a `kind`, and `invalid_arguments`, which may carry a `parameter`.",
       "enum": [
         "actor_assertion_unauthorised", "commit_outcome_unknown", "deadlock_detected",
-        "duplicate_intent", "invalid_request",
+        "duplicate_intent", "index_missing", "invalid_request",
         "not_committed", "serialization_failure", "unknown_transformation"
       ]
     },
@@ -895,7 +895,7 @@
       "description": "The session codes that carry nothing beside their prose: every one but `kernel_error`, which carries a `kind`, and `invalid_arguments`, which may carry a `parameter`.",
       "enum": [
         "actor_assertion_unauthorised", "commit_outcome_unknown", "deadlock_detected",
-        "duplicate_intent", "invalid_request",
+        "duplicate_intent", "index_missing", "invalid_request",
         "not_committed", "serialization_failure", "unknown_operation",
         "unknown_transformation"
       ]
@@ -915,7 +915,7 @@
     "propose_error_code": {
       "enum": [
         "actor_assertion_unauthorised", "commit_outcome_unknown",
-        "deadlock_detected", "duplicate_intent", "invalid_arguments",
+        "deadlock_detected", "duplicate_intent", "index_missing", "invalid_arguments",
         "invalid_request", "kernel_error", "not_committed",
         "serialization_failure", "unknown_transformation"
       ]
@@ -923,7 +923,7 @@
     "error_code": {
       "enum": [
         "actor_assertion_unauthorised", "commit_outcome_unknown",
-        "deadlock_detected", "duplicate_intent", "invalid_arguments",
+        "deadlock_detected", "duplicate_intent", "index_missing", "invalid_arguments",
         "invalid_request", "kernel_error", "not_committed",
         "serialization_failure", "unknown_operation", "unknown_transformation"
       ]

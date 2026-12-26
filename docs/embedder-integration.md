@@ -198,6 +198,7 @@ The proposal-row codes, which `propose`, `propose --batch`, `transact` and the s
 | `actor_assertion_unauthorised` | The actor is restricted and this login holds no authority to assert it. | Once the authority is granted. |
 | `kernel_error` | The proposal could not be decided on its data, for example arithmetic out of range. `kind` names which (`arith_out_of_range`, `claim_kind_mismatch`, `division_by_zero` and the rest of `kernel_error_kind` in `schema --result`), and no other code carries a `kind`; match on it, never on the message. | After fixing the data. |
 | `duplicate_intent` | The outbox already holds an intent with this idempotency key. Not expected: an act that emits one intent twice is refused, with kind `emit`. | Not as is. |
+| `index_missing` | A session proposal asked for derived rows with its commit, and this database has no usable index for the lookup. | After `provision indexes`. |
 | `serialization_failure` | A concurrent transaction conflicted (SQLSTATE 40001). | As is. If it recurs, look at contention, transaction length and read footprints. |
 | `deadlock_detected` | PostgreSQL broke a lock cycle by aborting this transaction (SQLSTATE 40P01). | As is. If it recurs, look at the order in which transactions take their locks: two acts whose rows name the same things in different orders can meet here, and sending rows in one fixed order avoids it. |
 | `not_committed` | Nothing became durable: the programme did not load, the connection failed, the database refused, or a rejection could not be recorded. | Once the cause is fixed. |
@@ -643,7 +644,7 @@ class OutcomeUnknown(Exception):
 # included - says nothing, so it is unknown.
 NOTHING_RECORDED = {
     "actor_assertion_unauthorised", "deadlock_detected", "duplicate_intent",
-    "invalid_arguments", "invalid_request", "kernel_error", "not_committed",
+    "index_missing", "invalid_arguments", "invalid_request", "kernel_error", "not_committed",
     "serialization_failure", "unknown_transformation",
 }
 

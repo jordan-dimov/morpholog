@@ -293,8 +293,7 @@ pub(crate) struct ProposalRun {
     phases: Option<ProposalPhases>,
     /// The rows of each read asked for, in order; none when refused. A run
     /// is handed out only after its COMMIT, so no other act's are here.
-    #[cfg_attr(not(test), expect(dead_code, reason = "#1057 is a prototype"))]
-    rows: Vec<Vec<ClaimInstance>>,
+    rows: Vec<ActRows>,
 }
 
 /// A subject source that remembers what it handed out, in order.
@@ -452,6 +451,10 @@ pub(crate) async fn propose_against_pg_run(
     .await
 }
 
+/// What one read asked of an act gives: its rows, or why the kernel could
+/// not work them out.
+pub type ActRows = Result<Vec<ClaimInstance>, EvalError>;
+
 /// [`propose_against_pg`] that also hands back the rows of each read in
 /// `wanted`, worked out over the claims the act was decided on and what it
 /// changed. They are read in the act's own transaction, so if it commits
@@ -460,8 +463,21 @@ pub(crate) async fn propose_against_pg_run(
 /// overlapping act this one did not see may stand before it there, and an
 /// as-of read then counts it.
 ///
-/// A read that fails is an error and nothing commits.
-#[cfg(test)]
+/// Rows the kernel cannot work out do not stop the act: that read's entry
+/// says why. A database failure during a read does, since PostgreSQL has
+/// then aborted the transaction. A refused act gives no entries.
+///
+/// The caller refuses [`crate::unserved_lookups`] first.
+pub async fn propose_against_pg_returning(
+    pool: &PgPool,
+    program: &PgProgram,
+    proposal: &Proposal,
+    wanted: &[KeyedRead],
+) -> Result<(PgProposalOutcome, Vec<ActRows>), PgError> {
+    propose_against_pg_reading(pool, program, proposal, wanted, async || {}, async || {}).await
+}
+
+/// [`propose_against_pg_returning`] with the two pauses a test can hold.
 pub(crate) async fn propose_against_pg_reading(
     pool: &PgPool,
     program: &PgProgram,
@@ -469,7 +485,7 @@ pub(crate) async fn propose_against_pg_reading(
     wanted: &[KeyedRead],
     after_load: impl AsyncFnOnce(),
     after_decide: impl AsyncFnOnce(),
-) -> Result<(PgProposalOutcome, Vec<Vec<ClaimInstance>>), PgError> {
+) -> Result<(PgProposalOutcome, Vec<ActRows>), PgError> {
     let (transformation, _, _) = resolve(program.prepared(), &proposal.transformation_name)?;
     let transition = proposal.transition();
     let run = propose_against_pg_run_pausing(
@@ -601,7 +617,11 @@ async fn propose_against_pg_run_pausing(
     if decided.is_ok() && !wanted.is_empty() {
         let program = prepared.validated();
         for read in wanted {
-            rows.push(read.rows(&mut tx, &program).await?);
+            rows.push(match read.rows(&mut tx, &program).await {
+                Ok(found) => Ok(found),
+                Err(PgError::Kernel(why)) => Err(why),
+                Err(e) => return Err(e),
+            });
         }
     }
     let kernel = elapsed(clock) - begin - load;

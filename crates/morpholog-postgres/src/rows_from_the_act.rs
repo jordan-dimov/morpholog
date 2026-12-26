@@ -7,7 +7,8 @@
 //! predicate. `DATABASE_URL`-gated.
 
 use morpholog_core::{
-    ClaimInstance, EvalValue, PreparedProgram, State, Subject, TransformationName, Transition,
+    ClaimInstance, EvalError, EvalValue, PreparedProgram, State, Subject, TransformationName,
+    Transition,
 };
 use morpholog_test_support::differential::{sample_args, sample_state};
 use morpholog_test_support::{dec, subj, test_actor};
@@ -16,13 +17,13 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::compiled_differential::test_pool;
-use crate::derived::{KeyedRead, NotKeyed};
+use crate::derived::{KeyedRead, NotKeyed, UnservedLookup};
 use crate::derived_differential::programs;
 use crate::load_differential::seed;
 use crate::propose::propose_against_pg_reading;
 use crate::{
-    PgError, PgProgram, PgProposalOutcome, Proposal, list_derived, list_derived_at,
-    propose_against_pg,
+    ActRows, PgError, PgProgram, PgProposalOutcome, Proposal, list_derived, list_derived_at,
+    propose_against_pg, unserved_lookups,
 };
 
 /// Orders resting at a venue, the fills they take, and what a host replies
@@ -131,7 +132,7 @@ pub(crate) async fn propose_reading(
     program: &PgProgram,
     act: &Proposal,
     wanted: &[KeyedRead],
-) -> Result<(PgProposalOutcome, Vec<Vec<ClaimInstance>>), PgError> {
+) -> Result<(PgProposalOutcome, Vec<ActRows>), PgError> {
     propose_against_pg_reading(pool, program, act, wanted, async || {}, async || {}).await
 }
 
@@ -200,13 +201,13 @@ async fn a_later_act_is_not_in_the_rows() {
         .unwrap();
     commit(&pool, &program, &fill("f1", "a", 10)).await;
 
-    assert_eq!(rows, [[state("a", 0, "resting", 0)]]);
+    assert_eq!(rows, [Ok(vec![state("a", 0, "resting", 0)])]);
     assert_eq!(
         latest(&pool, &program, "a").await,
         [state("a", 10, "filled", 0)]
     );
     assert_eq!(
-        as_of(&pool, &program, "a", committed(&outcome)).await,
+        Ok(as_of(&pool, &program, "a", committed(&outcome)).await),
         rows[0]
     );
 }
@@ -222,7 +223,7 @@ async fn a_refusal_works_out_no_rows() {
     let (_, rows) = propose_reading(&pool, &program, &fill("f1", "o1", 9), &wanted)
         .await
         .unwrap();
-    assert_eq!(rows, [[state("o1", 9, "resting", 0)]]);
+    assert_eq!(rows, [Ok(vec![state("o1", 9, "resting", 0)])]);
 
     let wanted = by_key(&program, "Priced", "o1");
     let (outcome, rows) = propose_reading(&pool, &program, &fill("f2", "o1", 9), &wanted)
@@ -235,23 +236,79 @@ async fn a_refusal_works_out_no_rows() {
     assert!(rows.is_empty(), "{rows:?}");
 }
 
-/// A figure past the decimal range is an error, and nothing of the act is
-/// left: no claim, no audit row, and no refusal, for no rule refused it.
+/// A figure past the decimal range is that entry's error. The act commits
+/// all the same, as it would unasked, and the entry beside it is answered.
 #[tokio::test]
-async fn a_figure_that_cannot_be_worked_out_commits_nothing() {
+async fn a_figure_that_cannot_be_worked_out_does_not_stop_the_act() {
     let pool = test_pool().await;
     let program = exchange();
     set_up(&pool, &program).await;
-    let before = left_behind(&pool).await;
-    let wanted = by_key(&program, "Priced", "o1");
-    let failed = propose_reading(&pool, &program, &fill("f1", "o1", 9), &wanted).await;
-    assert!(matches!(failed, Err(PgError::Kernel(_))), "{failed:?}");
-    assert_eq!(left_behind(&pool).await, before);
-
+    let (claims, audits, refusals) = left_behind(&pool).await;
+    let mut wanted = by_key(&program, "Priced", "o1");
+    wanted.extend(by_key(&program, "OrderState", "o1"));
     let (_, rows) = propose_reading(&pool, &program, &fill("f1", "o1", 1), &wanted)
         .await
         .unwrap();
-    assert_eq!(rows[0].len(), 1, "the figure in range is worked out");
+    assert_eq!(rows[0].as_ref().map(Vec::len), Ok(1), "in range");
+
+    let (outcome, rows) = propose_reading(&pool, &program, &fill("f2", "o1", 8), &wanted)
+        .await
+        .unwrap();
+    committed(&outcome);
+    assert_eq!(
+        rows[0].as_ref().map_err(EvalError::kind),
+        Err("arith_out_of_range")
+    );
+    assert_eq!(rows[1], Ok(vec![state("o1", 9, "resting", 0)]));
+    assert_eq!(left_behind(&pool).await, (claims + 2, audits + 2, refusals));
+}
+
+/// A read is served only while every index `provision_indexes` builds for
+/// it is there and valid. Attacker capability: none; an operator who
+/// upgraded a programme and did not provision again.
+#[tokio::test]
+async fn a_lookup_without_its_index_is_named() {
+    let pool = test_pool().await;
+    let program = exchange();
+    set_up(&pool, &program).await;
+    let wanted = by_key(&program, "OrderState", "o1");
+    assert_eq!(
+        unserved_lookups(&pool, &program, &wanted).await.unwrap(),
+        []
+    );
+
+    let index = program.seek_indexes()[&("Fill".into(), 1)].clone();
+    let expected = [UnservedLookup {
+        predicate: "Fill".into(),
+        positions: vec![1],
+        missing: vec![index.clone()],
+    }];
+    let set_valid = async |valid: bool| {
+        sqlx::query(
+            "UPDATE pg_index SET indisvalid = $1
+             WHERE indexrelid = ('morpholog.' || quote_ident($2))::regclass",
+        )
+        .bind(valid)
+        .bind(&index)
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    set_valid(false).await;
+    assert_eq!(
+        unserved_lookups(&pool, &program, &wanted).await.unwrap(),
+        expected,
+        "an interrupted build serves nothing"
+    );
+    set_valid(true).await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP INDEX morpholog.{index}")))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        unserved_lookups(&pool, &program, &wanted).await.unwrap(),
+        expected
+    );
 }
 
 /// Hold `act` where `hold_after_load` says, commit `other`, and let it go.
@@ -262,7 +319,7 @@ async fn overlapped(
     wanted: &[KeyedRead],
     hold_after_load: bool,
     other: &Proposal,
-) -> Result<(PgProposalOutcome, Vec<Vec<ClaimInstance>>), PgError> {
+) -> Result<(PgProposalOutcome, Vec<ActRows>), PgError> {
     let (ready, ready_rx) = oneshot::channel::<()>();
     let (go, go_rx) = oneshot::channel::<()>();
     let hold = async move || {
@@ -308,7 +365,7 @@ async fn an_overlapping_act_the_log_puts_first_is_not_in_the_rows() {
         )
         .await
         .expect("nothing links the halt back to the order");
-        assert_eq!(rows, [[state("a", 0, "resting", 0)]]);
+        assert_eq!(rows, [Ok(vec![state("a", 0, "resting", 0)])]);
         assert_eq!(
             as_of(&pool, &program, "a", committed(&outcome)).await,
             [state("a", 0, "resting", 1)]
@@ -333,7 +390,7 @@ async fn an_act_that_aborts_after_the_read_gives_no_rows() {
     let (_, rows) = propose_reading(&pool, &program, &act, &wanted)
         .await
         .unwrap();
-    assert_eq!(rows, [[state("o1", 7, "resting", 0)]]);
+    assert_eq!(rows, [Ok(vec![state("o1", 7, "resting", 0)])]);
 }
 
 /// What an act cannot be asked, each refused with no database in sight.
@@ -404,11 +461,12 @@ fn reads_to_ask(
 /// With no act overlapping, the rows are the ones an as-of read of the
 /// act's own transition gives, over every act and derived claim of the
 /// gallery and the derived claims' own fragments. Where a read fails as of
-/// then, asking for it fails and commits nothing.
+/// then, that entry fails too, the same way.
 #[tokio::test]
 async fn with_no_overlap_the_rows_are_the_as_of_reads() {
     let pool = test_pool().await;
     let (mut asked, mut found, mut whole, mut failed) = (0usize, 0usize, 0usize, 0usize);
+    let mut unindexed = 0usize;
     for program in programs() {
         if program.derived_claims.is_empty() {
             continue;
@@ -440,24 +498,27 @@ async fn with_no_overlap_the_rows_are_the_as_of_reads() {
                     });
                     let label = format!("{} salt {salt}: {} {args:?}", program.name, t.name);
                     let (reads, wanted) = reads_to_ask(&pg, &now, &args, &mut whole);
-                    let before = left_behind(&pool).await;
-                    let answer = propose_reading(&pool, &pg, &act, &wanted).await;
-                    let refused_a_figure = matches!(answer, Err(PgError::Kernel(_)));
-                    let (outcome, rows) = match answer {
+                    unindexed += unserved_lookups(&pool, &pg, &wanted)
+                        .await
+                        .unwrap()
+                        .iter()
+                        .filter(|lookup| lookup.missing.is_empty())
+                        .count();
+                    let (outcome, rows) = match propose_reading(&pool, &pg, &act, &wanted).await {
                         Ok(answer) => answer,
-                        Err(PgError::Kernel(_)) => {
-                            assert_eq!(left_behind(&pool).await, before, "{label}");
-                            match propose_against_pg(&pool, &pg, &act).await {
-                                Ok(outcome) => (outcome, Vec::new()),
-                                // The act's own failure, whatever was asked.
-                                Err(PgError::Kernel(_)) => continue,
-                                Err(e) => panic!("{label}: {e}"),
-                            }
+                        // The act's own failure: a read's is in its entry.
+                        Err(PgError::Kernel(why)) => {
+                            let alone = propose_against_pg(&pool, &pg, &act).await;
+                            assert!(
+                                matches!(&alone, Err(PgError::Kernel(same)) if *same == why),
+                                "{label}: {alone:?}"
+                            );
+                            continue;
                         }
                         Err(e) => panic!("{label}: {e}"),
                     };
                     let PgProposalOutcome::Committed { transition_id, .. } = outcome else {
-                        assert!(rows.is_empty() && !refused_a_figure, "{label}");
+                        assert!(rows.is_empty(), "{label}");
                         continue;
                     };
                     now = crate::reconstruct_state_at(&pool, transition_id)
@@ -469,29 +530,25 @@ async fn with_no_overlap_the_rows_are_the_as_of_reads() {
                             validated.enumerate_derived_where(name, &now, filters)
                         })
                         .collect();
-                    if refused_a_figure {
-                        assert!(as_of.iter().any(Result::is_err), "{label}");
-                        failed += 1;
-                        continue;
-                    }
                     assert_eq!(rows.len(), as_of.len(), "{label}");
                     for ((mine, theirs), read) in rows.iter().zip(as_of).zip(&reads) {
-                        let theirs = theirs
-                            .unwrap_or_else(|e| panic!("{label} {read:?}: {e}"))
-                            .unwrap();
+                        let theirs = theirs.map(Option::unwrap);
                         assert_eq!(
                             format!("{mine:?}"),
                             format!("{theirs:?}"),
                             "{label} {read:?}"
                         );
                         asked += 1;
-                        found += mine.len();
+                        found += mine.as_ref().map_or(0, Vec::len);
+                        failed += usize::from(mine.is_err());
                     }
                 }
             }
         }
     }
-    eprintln!("rows of the act: {asked} reads, {found} rows, {whole} refused, {failed} failed");
+    eprintln!(
+        "rows of the act: {asked} reads, {found} rows, {whole} refused, {failed} failed, {unindexed} lookups no index is built for"
+    );
     assert!(
         asked > 100 && found > 50 && whole > 20 && failed > 0,
         "{asked} reads, {found} rows, {whole} refused, {failed} failed"

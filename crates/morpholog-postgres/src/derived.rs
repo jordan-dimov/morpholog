@@ -1,12 +1,15 @@
 use crate::as_of::reconstruct_state_at_for_predicates;
 use crate::claims::list_claims_for_predicates;
+use crate::error::classify_checked_query;
 use crate::error::{PgError, classify};
+use crate::program::PgProgram;
 use crate::propose::{LoadFilter, LoadScope, Reads, compute_load_scope, load_state_as_asserted};
 use morpholog_core::{
-    ClaimInstance, EvalValue, PredicateName, State, ValidatedProgram,
+    ClaimInstance, EvalValue, Key, PredicateName, State, ValidatedProgram,
     predicates_referenced_by_derived,
 };
 use sqlx::{PgPool, Postgres, Transaction};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 /// Enumerate a derived claim's extension against the current durable state.
@@ -74,25 +77,40 @@ fn keyed_scope(
 /// A derived read an act may ask for, to be worked out inside its own
 /// transaction (#1057). Every claim it loads is found by a key: a predicate
 /// read whole there would conflict with every writer of it.
-pub(crate) struct KeyedRead {
+pub struct KeyedRead {
     predicate: String,
     filters: Vec<(usize, EvalValue)>,
     scope: LoadScope,
 }
 
 /// Why a derived read cannot be asked of an act.
-#[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "#1057 is a prototype"))]
-pub(crate) enum NotKeyed {
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotKeyed {
+    #[error("nothing derives it")]
     NotDerived,
+    #[error("it has no field at position {0}")]
     NoSuchField(usize),
+    #[error(
+        "it would read every `{}`, and an act that does meets every other writer of it; \
+         filter by a key of the derived claim, or read it after the commit",
+        .0.iter().map(PredicateName::as_str).collect::<Vec<_>>().join("`, `")
+    )]
     ReadsWhole(Vec<PredicateName>),
+}
+
+/// A lookup of a [`KeyedRead`] that this database has no usable index for.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnservedLookup {
+    pub predicate: PredicateName,
+    pub positions: Vec<usize>,
+    /// The indexes `provision_indexes` builds for it that are missing or
+    /// invalid; empty when it builds none.
+    pub missing: Vec<String>,
 }
 
 impl KeyedRead {
     /// Settled before any transaction opens.
-    #[cfg_attr(not(test), expect(dead_code, reason = "#1057 is a prototype"))]
-    pub(crate) fn of(
+    pub fn of(
         program: &ValidatedProgram<'_>,
         predicate: &str,
         filters: Vec<(usize, EvalValue)>,
@@ -123,6 +141,35 @@ impl KeyedRead {
         })
     }
 
+    /// The lookups its load makes, those inside a lookup included: the
+    /// predicate and the positions sought.
+    fn lookups(&self) -> BTreeSet<(PredicateName, Vec<usize>)> {
+        fn add(
+            predicate: &PredicateName,
+            pattern: &[(usize, Key)],
+            found: &mut BTreeSet<(PredicateName, Vec<usize>)>,
+        ) {
+            found.insert((
+                predicate.clone(),
+                pattern.iter().map(|(position, _)| *position).collect(),
+            ));
+            for (_, key) in pattern {
+                if let Key::Field { predicate, of, .. } = key {
+                    add(predicate, of, found);
+                }
+            }
+        }
+        let mut found = BTreeSet::new();
+        for (predicate, filter) in &self.scope.filters {
+            if let LoadFilter::Keyed(patterns) = filter {
+                for pattern in patterns {
+                    add(predicate, pattern, &mut found);
+                }
+            }
+        }
+        found
+    }
+
     /// The rows over what `tx` sees: its snapshot and its own writes.
     pub(crate) async fn rows(
         &self,
@@ -134,6 +181,56 @@ impl KeyedRead {
             .enumerate_derived_where(&self.predicate, &state, &self.filters)?
             .unwrap_or_default())
     }
+}
+
+/// The lookups of `reads` this database cannot serve from an index, so a
+/// caller can refuse them before it proposes: inside an act a scan meets
+/// every other writer. Every index [`crate::provision_indexes`] builds for
+/// a lookup must be there under its own name and valid.
+pub async fn unserved_lookups(
+    pool: &PgPool,
+    program: &PgProgram,
+    reads: &[KeyedRead],
+) -> Result<Vec<UnservedLookup>, PgError> {
+    let seeks = program.seek_indexes();
+    let lookups: BTreeSet<_> = reads.iter().flat_map(KeyedRead::lookups).collect();
+    let wanted: Vec<(PredicateName, Vec<usize>, Vec<String>)> = lookups
+        .into_iter()
+        .map(|(predicate, positions)| {
+            let names = positions
+                .iter()
+                .filter_map(|position| seeks.get(&(predicate.clone(), *position)).cloned())
+                .collect();
+            (predicate, positions, names)
+        })
+        .collect();
+    let names: Vec<String> = wanted.iter().flat_map(|w| w.2.iter().cloned()).collect();
+    let valid: BTreeSet<String> = sqlx::query_scalar!(
+        r#"SELECT c.relname AS "name!"
+           FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid
+           WHERE i.indrelid = 'morpholog.claims'::regclass
+             AND i.indisvalid
+             AND c.relname::text = ANY($1::text[])"#,
+        &names
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(classify_checked_query)?
+    .into_iter()
+    .collect();
+    Ok(wanted
+        .into_iter()
+        .filter_map(|(predicate, positions, names)| {
+            let built_for = !names.is_empty();
+            let missing: Vec<String> = names.into_iter().filter(|n| !valid.contains(n)).collect();
+            (!built_for || !missing.is_empty()).then_some(UnservedLookup {
+                predicate,
+                positions,
+                missing,
+            })
+        })
+        .collect())
 }
 
 /// The predicates the derived claim computing `predicate` reads, or

@@ -101,7 +101,7 @@ def _decode_atomic(
 
 
 def _decode_receipt(
-    payload: object, expected_row: int
+    payload: object, expected_row: int, asked: int | None = None
 ) -> envelopes.Committed | envelopes.Rejected:
     """The propose decoder: parse the receipt, match it to the row
     THIS caller sent, and refuse an error receipt where an outcome
@@ -126,6 +126,13 @@ def _decode_receipt(
             f"error receipt in an outcome position ({receipt.outcome.code}): "
             f"{receipt.outcome.error}",
         )
+    if isinstance(receipt.outcome, envelopes.Committed):
+        returned = receipt.outcome.returned
+        if (None if returned is None else len(returned)) != asked:
+            raise _ResponseContract(
+                "a commit did not answer the rows it was asked for",
+                f"asked for {asked} derived claims, got {returned!r}",
+            )
     return receipt.outcome
 
 
@@ -729,10 +736,18 @@ class Session:
         actor: str,
         args_named: dict[str, object],
         explain_on_reject: bool = False,
+        returning: Sequence[tuple[str, dict[str, str]]] | None = None,
     ) -> envelopes.Committed | envelopes.Rejected:
         """Propose a change through the session: it commits only if
         everything it touches still obeys every rule; a refusal is a lawful outcome, returned as
-        ``Rejected``."""
+        ``Rejected``.
+
+        ``returning`` names derived claims, each with the fields that find
+        it. ``Committed.returned`` then holds their rows as the act left
+        them, with no later act in them. Asking does not change the rules
+        that decide: rows that cannot be worked out are a
+        ``ReturnedError`` beside the commit. Asking reads more, so the act
+        can need a retry more often."""
         body: dict[str, object] = {
             "op": "propose",
             "transformation": transformation,
@@ -741,7 +756,15 @@ class Session:
         }
         if explain_on_reject:
             body["explain_on_reject"] = True
-        return self._exchange(body, commitful=True, decode=_decode_receipt)
+        if returning is not None:
+            body["return"] = [{"derived": name, "where": dict(where)} for name, where in returning]
+        return self._exchange(
+            body,
+            commitful=True,
+            decode=functools.partial(
+                _decode_receipt, asked=None if returning is None else len(returning)
+            ),
+        )
 
     def transact(
         self, acts: list[dict[str, object]]
@@ -792,15 +815,21 @@ class Session:
         return self._exchange(body, commitful=False, decode=decode)
 
     def submit(
-        self, request: Request, actor: str, explain_on_reject: bool = False
+        self,
+        request: Request,
+        actor: str,
+        explain_on_reject: bool = False,
+        returning: Sequence[tuple[str, dict[str, str]]] | None = None,
     ) -> envelopes.Committed | envelopes.Rejected:
         """Commit a generated request model through the session: its
-        class names the transformation, its fields encode themselves."""
+        class names the transformation, its fields encode themselves.
+        ``returning`` is as on ``propose``."""
         return self.propose(
             request.TRANSFORMATION,
             actor,
             request.to_args_named(),
             explain_on_reject=explain_on_reject,
+            returning=returning,
         )
 
     def submit_all(

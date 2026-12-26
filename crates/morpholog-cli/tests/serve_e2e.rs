@@ -354,6 +354,31 @@ async fn reads_and_explanations_need_a_grant() {
     assert_eq!(answer["code"], "unknown_operation", "audit was not granted");
 }
 
+/// Attacker capability: a presenter who may propose and tries to read
+/// through the proposal. Not even a grant to read derived claims opens it.
+#[tokio::test]
+async fn a_proposal_through_a_service_cannot_ask_for_rows() {
+    let login = login().await;
+    let uid = own_uid();
+    reset_db().await;
+    let mut extra = presenter(uid, &login);
+    extra.extend(["--grant".into(), format!("{uid}=derived")]);
+    let served = serve(&extra);
+    let mut conn = served.open();
+    let asking = OPEN.replace(r#""op""#, r#""return":[],"op""#);
+    let answer = ask(&mut conn, &asking);
+    assert_eq!(answer["code"], "invalid_request", "{answer}");
+    assert!(
+        answer["error"].as_str().unwrap().contains("`return`"),
+        "{answer}"
+    );
+    assert_eq!(
+        ask(&mut conn, OPEN)["new_claims"],
+        1,
+        "nothing was recorded"
+    );
+}
+
 #[tokio::test]
 async fn a_request_cannot_choose_the_programme() {
     let login = login().await;

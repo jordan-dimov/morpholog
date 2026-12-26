@@ -392,6 +392,9 @@ pub enum ProposeCode {
     /// was recorded; re-submit as is, as after a serialization failure.
     DeadlockDetected,
     DuplicateIntent,
+    /// A lookup the request asked for has no usable index in this
+    /// database. Nothing was proposed; `provision indexes` is the remedy.
+    IndexMissing,
     InvalidArguments,
     InvalidRequest,
     KernelError,
@@ -410,6 +413,7 @@ impl ProposeCode {
         ProposeCode::CommitOutcomeUnknown,
         ProposeCode::DeadlockDetected,
         ProposeCode::DuplicateIntent,
+        ProposeCode::IndexMissing,
         ProposeCode::InvalidArguments,
         ProposeCode::InvalidRequest,
         ProposeCode::KernelError,
@@ -426,6 +430,7 @@ impl From<ProposeCode> for ErrorCode {
             ProposeCode::CommitOutcomeUnknown => ErrorCode::CommitOutcomeUnknown,
             ProposeCode::DeadlockDetected => ErrorCode::DeadlockDetected,
             ProposeCode::DuplicateIntent => ErrorCode::DuplicateIntent,
+            ProposeCode::IndexMissing => ErrorCode::IndexMissing,
             ProposeCode::InvalidArguments => ErrorCode::InvalidArguments,
             ProposeCode::InvalidRequest => ErrorCode::InvalidRequest,
             ProposeCode::KernelError => ErrorCode::KernelError,
@@ -441,6 +446,7 @@ error_codes!(
     CommitOutcomeUnknown,
     DeadlockDetected,
     DuplicateIntent,
+    IndexMissing,
     InvalidArguments,
     InvalidRequest,
     KernelError,
@@ -449,6 +455,19 @@ error_codes!(
     UnknownOperation,
     UnknownTransformation,
 );
+
+/// What one read asked of an act gave: its rows, or why the kernel could
+/// not work them out. Beside a commit either way.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Returned {
+    Rows(Vec<NamedClaim>),
+    Error {
+        code: ErrorCode,
+        error: String,
+        kind: &'static str,
+    },
+}
 
 /// `init`: day-zero provisioning outcome.
 #[derive(Serialize)]

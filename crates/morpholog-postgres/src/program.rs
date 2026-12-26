@@ -3,12 +3,13 @@
 //! interpreter keeps it, decided once, here, at load; an execution walks
 //! them in programme order, each run of like kind through its evaluator.
 
-use morpholog_core::{PreparedProgram, ReadPlan, Transformation, Transition};
+use morpholog_core::{PredicateName, PreparedProgram, ReadPlan, Transformation, Transition};
 
 use crate::compiled::{CompileRefusal, CompiledInvariantSet, IndexSpec, Run, compile_each};
 use crate::indexes::NeedKind;
 use crate::propose::{LoadScope, Reads, compute_load_scope};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 /// The PostgreSQL binding of a programme: the prepared programme and the
 /// execution plan that runs it. The plan changes what a proposal costs,
@@ -16,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct PgProgram {
     prepared: PreparedProgram,
     execution: ExecutionPlan,
+    /// [`Self::seek_indexes`], worked out when first asked for.
+    seeks: OnceLock<BTreeMap<(PredicateName, usize), String>>,
 }
 
 /// The execution plan: how a programme's invariants are checked. The
@@ -98,6 +101,7 @@ impl PgProgram {
                 runs: compilation.runs,
                 interpreted,
             },
+            seeks: OnceLock::new(),
         }
     }
 
@@ -110,6 +114,7 @@ impl PgProgram {
         Self {
             prepared,
             execution,
+            seeks: OnceLock::new(),
         }
     }
 
@@ -177,6 +182,19 @@ impl PgProgram {
                 .insert((NeedKind::Derived, predicate.1));
         }
         needs
+    }
+
+    /// The names of the one-position indexes among [`Self::index_needs`].
+    pub(crate) fn seek_indexes(&self) -> &BTreeMap<(PredicateName, usize), String> {
+        self.seeks.get_or_init(|| {
+            self.index_needs()
+                .into_keys()
+                .filter_map(|spec| match spec.positions[..] {
+                    [position] => Some(((spec.predicate.clone(), position), spec.index_name())),
+                    _ => None,
+                })
+                .collect()
+        })
     }
 
     pub fn plan(&self) -> InvariantPlan<'_> {
