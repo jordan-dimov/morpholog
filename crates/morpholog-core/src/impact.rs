@@ -130,13 +130,55 @@ pub struct ImpactPlan {
     /// so the set is not known, or the body reads `pre`, so the rule
     /// judges the change and not the state.
     footprint: Option<BTreeSet<PredicateName>>,
+    /// The rule with the rules nested in it written out, when the plan is
+    /// for that form.
+    written_out: Option<Prop>,
+}
+
+/// `A implies (B implies C)` as `A and B implies C`, however deep, a
+/// `forall` read as the rule it is. The two forbid the same thing, and the
+/// second has every name a case can carry on its left. `None` when no rule
+/// is nested in this one.
+fn written_out(body: &Prop) -> Option<Prop> {
+    fn sides(p: &Prop) -> Option<(&Prop, &Prop)> {
+        match p {
+            Prop::Implies { left, right }
+            | Prop::Forall {
+                source: left,
+                body: right,
+                ..
+            } => Some((left, right)),
+            Prop::Claim { .. }
+            | Prop::Defined { .. }
+            | Prop::Exists { .. }
+            | Prop::And(_)
+            | Prop::Or(_)
+            | Prop::Not(_)
+            | Prop::Pre(_)
+            | Prop::Xor(..)
+            | Prop::Eq(..)
+            | Prop::Neq(..)
+            | Prop::Compare { .. }
+            | Prop::In(..) => None,
+        }
+    }
+    let (outer, mut right) = sides(body)?;
+    let mut left = vec![outer];
+    while let Some((inner, rest)) = sides(right) {
+        left.push(inner);
+        right = rest;
+    }
+    (left.len() > 1).then(|| Prop::Implies {
+        left: Box::new(Prop::And(left.into_iter().cloned().collect())),
+        right: Box::new(right.clone()),
+    })
 }
 
 impl ImpactPlan {
     /// The plan with no definitions to follow: a defined call checks the
     /// whole invariant.
     pub fn new(inv: &Invariant) -> Self {
-        let case_vars = candidate_case_variables(&inv.body);
+        let case_vars = candidate_case_variables(&inv.body, None);
         let antecedent = antecedent_nodes(&inv.body);
         let mut occurrences = Vec::new();
         let mut widening = None;
@@ -187,16 +229,40 @@ impl ImpactPlan {
             occurrences,
             widening,
             footprint: if calls { None } else { footprint_of(inv, &[]) },
+            written_out: None,
         }
     }
 
     /// The plan following the body's defined calls. A call carries a case
     /// variable or a literal from its argument into the claim patterns of
-    /// its body; it creates no case variable, and a body variable it does
-    /// not carry one into binds nothing, so an occurrence reached only
-    /// through such variables widens to the whole invariant when touched.
+    /// its body, and one in the antecedent gives a case variable where its
+    /// body binds the parameter. A body variable no case is carried into
+    /// binds nothing, so an occurrence reached only through such variables
+    /// widens to the whole invariant when touched.
+    ///
+    /// A rule nested in the rule is written out first, unless that widens
+    /// it: an `or` on an inner left side, for one, widens a rule only where
+    /// it is moved out. Then the plan is for the body as it stands.
     pub fn with_definitions(inv: &Invariant, definitions: &[Definition]) -> Self {
-        let frame: Frame = candidate_case_variables(&inv.body)
+        if let Some(body) = written_out(&inv.body) {
+            let mut plan = Self::of_body(inv, &body, definitions);
+            if plan.widening.is_none() {
+                plan.written_out = Some(body);
+                return plan;
+            }
+        }
+        Self::of_body(inv, &inv.body, definitions)
+    }
+
+    /// The rule the plan's cases are of: `inv`'s body, or that body with
+    /// its nested rules written out.
+    pub fn body<'a>(&'a self, inv: &'a Invariant) -> &'a Prop {
+        self.written_out.as_ref().unwrap_or(&inv.body)
+    }
+
+    fn of_body(inv: &Invariant, body: &Prop, definitions: &[Definition]) -> Self {
+        let table = DefinitionTable::new(definitions);
+        let frame: Frame = candidate_case_variables(body, Some(table))
             .into_iter()
             .map(|v| (v.clone(), Traced::Case(v)))
             .collect();
@@ -204,19 +270,18 @@ impl ImpactPlan {
             occurrences: Vec::new(),
             widening: None,
             footprint: footprint_of(inv, definitions),
+            written_out: None,
         };
-        let table = DefinitionTable::new(definitions);
         follow(
-            Body::Prop(&inv.body),
+            Body::Prop(body),
             &frame,
             table,
             &mut BTreeSet::new(),
             &mut out,
-            &antecedent_nodes(&inv.body),
+            &antecedent_nodes(body),
         );
         if out.widening.is_none()
-            && let Some(v) =
-                antecedent_scope_read(&inv.body, &frame, Some(table), &mut BTreeSet::new())
+            && let Some(v) = antecedent_scope_read(body, &frame, Some(table), &mut BTreeSet::new())
         {
             out.widening = Some(Widening::ScopeReadsBeforeBinding(v));
         }
@@ -367,6 +432,9 @@ enum Traced {
 /// parameter whose argument was a wildcard or a non-case variable.
 type Frame = BTreeMap<Var, Traced>;
 
+/// Lists what `body` reads, in body order: the order cases are found in,
+/// and so the order a refusal picks its case by. A call's claims stand
+/// where the call does.
 fn follow(
     body: Body<'_>,
     frame: &Frame,
@@ -375,7 +443,6 @@ fn follow(
     out: &mut ImpactPlan,
     antecedent: &HashSet<*const Prop>,
 ) {
-    let mut calls = Vec::new();
     body.walk(&mut |n| {
         let here = match &n {
             Node::Prop(q) => Some(std::ptr::from_ref(*q)),
@@ -404,10 +471,10 @@ fn follow(
             }
             NodeKind::Call(name, args) => {
                 let in_antecedent = here.is_some_and(|p| antecedent.contains(&p));
-                calls.push((name.clone(), args.to_vec(), in_antecedent));
+                follow_call(name, args, in_antecedent, frame, table, seen, out);
             }
             NodeKind::ValueCall(name, args) => match call_terms(args) {
-                Some(terms) => calls.push((name.clone(), terms, false)),
+                Some(terms) => follow_call(name, &terms, false, frame, table, seen, out),
                 None => {
                     out.widening
                         .get_or_insert_with(|| Widening::UnfollowedCall(name.clone()));
@@ -428,49 +495,59 @@ fn follow(
             NodeKind::Inert => {}
         }
     });
-    for (name, args, in_antecedent) in calls {
-        let followed = table.enter(&name, seen, |def, seen| {
-            let callee: Frame = def
-                .parameters
-                .iter()
-                .zip(&args)
-                .filter_map(|(param, arg)| {
-                    let traced = match arg {
-                        Term::Literal(v) => Traced::Literal(v.clone()),
-                        Term::Var(v) => frame.get(v)?.clone(),
-                        Term::Wildcard | Term::Actor | Term::DecidedAt => return None,
-                    };
-                    Some((param.clone(), traced))
-                })
-                .collect();
-            // A body called from the antecedent is antecedent whole; one
-            // called elsewhere has its own antecedent, if it is a rule. A
-            // figure's body has none.
-            let inner = match &def.body {
-                crate::ir::DefinitionBody::Prop(body) if in_antecedent => every_node(body),
-                crate::ir::DefinitionBody::Prop(body) => antecedent_nodes(body),
-                crate::ir::DefinitionBody::Value(_) => HashSet::new(),
-            };
-            follow(Body::of(&def.body), &callee, table, seen, out, &inner);
-            true
-        });
-        // A condition's call to itself reaches claims beyond the ones
-        // the first call traced, so no case bounds it. Its body was
-        // walked once already, so the footprint holds every predicate it
-        // reads and is kept.
-        let recursive = !followed
-            && seen.contains(&name)
-            && table.get(&name).is_some_and(crate::recursion::asks_itself);
-        if recursive {
-            out.widening
-                .get_or_insert_with(|| Widening::RecursiveCall(name.clone()));
-        } else if !followed {
-            // An undeclared or cyclic call contributes nothing to a
-            // walker that only reads; here nothing would be unsound.
-            out.widening
-                .get_or_insert_with(|| Widening::UnfollowedCall(name.clone()));
-            out.footprint = None;
-        }
+}
+
+/// Follows one call into the body it names.
+fn follow_call(
+    name: &DefinitionName,
+    args: &[Term],
+    in_antecedent: bool,
+    frame: &Frame,
+    table: DefinitionTable<'_>,
+    seen: &mut BTreeSet<DefinitionName>,
+    out: &mut ImpactPlan,
+) {
+    let followed = table.enter(name, seen, |def, seen| {
+        let callee: Frame = def
+            .parameters
+            .iter()
+            .zip(args)
+            .filter_map(|(param, arg)| {
+                let traced = match arg {
+                    Term::Literal(v) => Traced::Literal(v.clone()),
+                    Term::Var(v) => frame.get(v)?.clone(),
+                    Term::Wildcard | Term::Actor | Term::DecidedAt => return None,
+                };
+                Some((param.clone(), traced))
+            })
+            .collect();
+        // A body called from the antecedent is antecedent whole; one
+        // called elsewhere has its own antecedent, if it is a rule. A
+        // figure's body has none.
+        let inner = match &def.body {
+            crate::ir::DefinitionBody::Prop(body) if in_antecedent => every_node(body),
+            crate::ir::DefinitionBody::Prop(body) => antecedent_nodes(body),
+            crate::ir::DefinitionBody::Value(_) => HashSet::new(),
+        };
+        follow(Body::of(&def.body), &callee, table, seen, out, &inner);
+        true
+    });
+    // A condition's call to itself reaches claims beyond the ones
+    // the first call traced, so no case bounds it. Its body was
+    // walked once already, so the footprint holds every predicate it
+    // reads and is kept.
+    let recursive = !followed
+        && seen.contains(name)
+        && table.get(name).is_some_and(crate::recursion::asks_itself);
+    if recursive {
+        out.widening
+            .get_or_insert_with(|| Widening::RecursiveCall(name.clone()));
+    } else if !followed {
+        // An undeclared or cyclic call contributes nothing to a
+        // walker that only reads; here nothing would be unsound.
+        out.widening
+            .get_or_insert_with(|| Widening::UnfollowedCall(name.clone()));
+        out.footprint = None;
     }
 }
 
@@ -648,7 +725,7 @@ fn antecedent_scope_read(
     let antecedent = match body {
         Prop::Implies { left, .. } => left,
         Prop::Forall { source, .. } => source,
-        Prop::Not(inner) => inner,
+        Prop::Not(inner) => inner.inside_exists(),
         Prop::Claim { .. }
         | Prop::Defined { .. }
         | Prop::Exists { .. }
@@ -679,6 +756,7 @@ pub(crate) fn may_fix(matched: &Prop, names: &[&Var], definitions: &[Definition]
         occurrences: Vec::new(),
         widening: None,
         footprint: None,
+        written_out: None,
     };
     follow(
         Body::Prop(matched),
@@ -848,10 +926,17 @@ fn case_read(n: &Node<'_>, frame: &Frame, bound: &BTreeSet<Var>) -> Option<Var> 
 }
 
 /// The case variables: those the top-level antecedent's claim patterns
-/// bind, reached through conjunction only. A negated top-level body
-/// binds through its inner conjunction; any other shape has none.
-fn candidate_case_variables(body: &Prop) -> BTreeSet<Var> {
-    fn through_and(p: &Prop, out: &mut BTreeSet<Var>) {
+/// bind, reached through conjunction and, where `table` follows it, through
+/// a call whose body's own conjunction binds the parameter. A negated
+/// top-level body binds through the conjunction it forbids; any other shape
+/// has none.
+fn candidate_case_variables(body: &Prop, table: Option<DefinitionTable<'_>>) -> BTreeSet<Var> {
+    fn through_and(
+        p: &Prop,
+        table: Option<DefinitionTable<'_>>,
+        seen: &mut BTreeSet<DefinitionName>,
+        out: &mut BTreeSet<Var>,
+    ) {
         match p {
             Prop::Claim { args, .. } => {
                 for term in args {
@@ -862,11 +947,26 @@ fn candidate_case_variables(body: &Prop) -> BTreeSet<Var> {
             }
             Prop::And(ps) => {
                 for q in ps {
-                    through_and(q, out);
+                    through_and(q, table, seen, out);
                 }
             }
-            Prop::Defined { .. }
-            | Prop::Implies { .. }
+            Prop::Defined { name, args } => {
+                let Some(table) = table else { return };
+                table.enter(name, seen, |def, seen| {
+                    let mut inner = BTreeSet::new();
+                    if let Some(body) = def.body.as_prop() {
+                        through_and(body, Some(table), seen, &mut inner);
+                    }
+                    for (param, arg) in def.parameters.iter().zip(args) {
+                        if let Term::Var(v) = arg
+                            && inner.contains(param)
+                        {
+                            out.insert(v.clone());
+                        }
+                    }
+                });
+            }
+            Prop::Implies { .. }
             | Prop::Exists { .. }
             | Prop::Or(_)
             | Prop::Pre(_)
@@ -880,10 +980,12 @@ fn candidate_case_variables(body: &Prop) -> BTreeSet<Var> {
         }
     }
     let mut vars = BTreeSet::new();
+    let mut seen = BTreeSet::new();
     match body {
-        Prop::Implies { left, .. } => through_and(left, &mut vars),
-        Prop::Forall { source, .. } => through_and(source, &mut vars),
-        Prop::Not(inner) => through_and(inner, &mut vars),
+        Prop::Implies { left: from, .. } | Prop::Forall { source: from, .. } => {
+            through_and(from, table, &mut seen, &mut vars)
+        }
+        Prop::Not(inner) => through_and(inner.inside_exists(), table, &mut seen, &mut vars),
         Prop::Claim { .. }
         | Prop::Defined { .. }
         | Prop::Exists { .. }

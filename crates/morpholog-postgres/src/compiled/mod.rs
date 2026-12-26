@@ -234,7 +234,8 @@ impl From<SqlViolation> for RejectionReason {
 
 /// What the kernel needs to decide one invariant itself, where a compiled
 /// sum meets a value other than the decimals it adds, as history written
-/// under an older programme can hold: the programme's admission, and the
+/// under an older programme can hold, or where the error queries cannot say
+/// which error it meets first: the programme's admission, and the
 /// delta the claims table reported for this act.
 pub(crate) struct KernelFallback<'a> {
     pub(crate) admission: &'a Admission<'a>,
@@ -470,7 +471,12 @@ impl CompiledInvariantSet {
                 }
             }
             if let Some((_, erroring)) = erroring {
-                match decode_error(&erroring, &inv.values)? {
+                let error = if inv.kernel_names_errors {
+                    None
+                } else {
+                    decode_error(&erroring, &inv.values)?
+                };
+                match error {
                     Some(error) => return Err(PgError::Kernel(error)),
                     None => match fallback.verdict(tx, &inv.name, steps).await? {
                         Some(violation) => return Ok(Some(violation)),
@@ -1122,6 +1128,10 @@ pub(crate) struct CompiledInvariant {
     diagnosis: Option<Level>,
     /// The computed values a `value` error report names by index.
     values: Vec<ValueExpr>,
+    /// The error queries say that a case can raise and not which error the
+    /// kernel meets first, or, rarely, one it does not meet: the kernel is
+    /// asked.
+    kernel_names_errors: bool,
     /// The indexes this invariant's SQL seeks on at a join or a literal,
     /// in specification order. The plan must reach each through its
     /// index.
@@ -2130,6 +2140,7 @@ impl<'a> Ctx<'a> {
             pending: Vec::new(),
             numbers: Vec::new(),
             values: Vec::new(),
+            kernel_names_errors: false,
         }
     }
 
@@ -2198,6 +2209,8 @@ struct Ctx<'a> {
     numbers: Vec<String>,
     /// The computed values whose errors a `value` report names, by index.
     values: Vec<ValueExpr>,
+    /// See [`CompiledInvariant::kernel_names_errors`].
+    kernel_names_errors: bool,
 }
 
 /// A part of a comparison's operands its rendering must carry: a sum with
@@ -2653,8 +2666,11 @@ fn compile_invariant(
     definitions: &[Definition],
 ) -> Result<CompiledInvariant, CompileReason> {
     let mut ctx = Ctx::fresh(decls, defs);
+    // The SQL is of the form the plan's cases are of, so each has a column.
+    let plan = ImpactPlan::with_definitions(inv, definitions);
+    let body = plan.body(inv);
 
-    let (select_from_where, order_limit, error, case_cols, diagnosis) = match &inv.body {
+    let (select_from_where, order_limit, error, case_cols, diagnosis) = match body {
         Prop::Implies { left, right } => compile_denial(left, right, &mut ctx)?,
         Prop::Forall {
             binding: _,
@@ -2665,9 +2681,9 @@ fn compile_invariant(
         // bindings bound the cases, but the kernel reports no witness here,
         // so neither does the check.
         Prop::Not(inner) => {
-            let r = render_prop(inner, Env::new(), &mut ctx)?;
+            let r = render_prop(inner.inside_exists(), Env::new(), &mut ctx)?;
             if r.from.is_empty() {
-                generic_denial(&inv.body, &mut ctx)?
+                generic_denial(body, &mut ctx)?
             } else {
                 (
                     format!(
@@ -2700,13 +2716,15 @@ fn compile_invariant(
         source: left,
         body: right,
         ..
-    } = &inv.body
+    } = body
     {
         Extremes::of(left, right, &case_cols, &mut ctx)?
     } else {
         None
     };
-    let plan = ImpactPlan::with_definitions(inv, definitions);
+    // The kernel finishes a nested rule for one match of the outer left side
+    // before the next. Written out, each scope is asked over all of them.
+    let nested_scopes = !std::ptr::eq(body, &inv.body) && error.len() > 1;
     let (required_indexes, case_indexes) = match uniqueness_key(inv) {
         // Every case pins the key on the first row, and the second joins
         // it on the key, so one index over the key serves the whole
@@ -2744,6 +2762,7 @@ fn compile_invariant(
         probe_scopes: error,
         diagnosis,
         values: ctx.values,
+        kernel_names_errors: ctx.kernel_names_errors || nested_scopes,
         required_indexes,
         case_indexes,
     })
@@ -3538,9 +3557,12 @@ fn matches_are_distinct(def: &Definition, args: &[Term]) -> Result<bool, Compile
 /// the caller's chain for truth and bindings; only the parameters project
 /// back to the caller (a bound one already agreed, an unbound one binds
 /// its argument, a repeated argument must agree, a wildcard receives
-/// nothing), so the body's own variables never escape. The kernel
-/// evaluates the body whole for each caller binding, so its error plan
-/// is a second rendering under fresh aliases, lifted per caller row.
+/// nothing), so the body's own variables never escape. In a rule, each row
+/// of the body's joins says itself whether it raises, so a check bounded
+/// to a case meets no other case's error. A live view's row is a key the
+/// kernel evaluates the body whole for, so past the domain's start its
+/// error plan is a second rendering under fresh aliases, lifted per
+/// caller row.
 fn render_inlined(
     name: &DefinitionName,
     args: &[Term],
@@ -3550,11 +3572,10 @@ fn render_inlined(
     let (def, frame) = call_frame(name, args, &env, ctx)?;
     let body = condition_body(def)?;
     // Where nothing in a domain is bound yet, at its start or past
-    // conditions that bind nothing, the body is evaluated as if written
-    // there, and its rows are the domain's: each says itself whether it
-    // raises. Asked of the body whole, as for a caller's row below, one
-    // bad value would mark every key (#1013).
-    let unbound_domain = ctx.in_domain && env.is_empty();
+    // conditions that bind nothing, its rows are the domain's too. Asked of
+    // the body whole, one bad value would mark every key (#1013).
+    let own_rows = !ctx.in_domain || env.is_empty();
+    let per_caller_row = !env.is_empty();
     let truth = render_prop(body, frame.clone(), ctx)?;
     let mut env = env;
     let mut where_ = truth.where_.clone();
@@ -3577,6 +3598,9 @@ fn render_inlined(
         };
         match env.get(x) {
             Some(Bound::Col(earlier)) => {
+                // A seeded case fixes both parameters before the body runs,
+                // and the one column a case is filtered by does not.
+                ctx.kernel_names_errors |= truth.has_errors();
                 where_.push(col_eq(earlier, generated));
                 ctx.required
                     .insert((earlier.predicate.clone(), earlier.position));
@@ -3602,7 +3626,10 @@ fn render_inlined(
             },
         });
     }
-    let probes = if unbound_domain {
+    // The kernel finishes the body for one caller row before the next,
+    // where two scopes are asked one after the other over all of them.
+    ctx.kernel_names_errors |= per_caller_row && truth.probes.len() > 1;
+    let probes = if own_rows {
         truth.probes.clone()
     } else if truth.has_errors() {
         let again = render_prop(body, frame, ctx)?;
