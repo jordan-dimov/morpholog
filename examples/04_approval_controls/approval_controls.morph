@@ -78,14 +78,19 @@ predicate DocumentAmount(doc_id: Subject, amount: Decimal)
     append only
 
 -- Intents are messages the system sends to the outside world after a
--- change commits - "authority was granted", "a document was approved".
+-- change commits - "this authority changed", "a document was approved".
 -- They are how this corner of the business tells the rest of it, and
 -- any downstream systems, what just happened.
-intent ApprovalAuthorityGranted(principal: Subject, doc_type: Subject)
-intent ApprovalAuthorityRevoked(principal: Subject, doc_type: Subject)
+--
+-- Messages can arrive late and out of order. If one said "granted" and
+-- the next "revoked", a receiver that got them the wrong way round would
+-- give back an authority the record has taken away. So these say only
+-- WHOSE authority changed and for what, never how. The receiver then
+-- reads what the record holds now, and the order of the messages cannot
+-- matter. An approval needs no such care: it is never taken back.
+intent ApprovalAuthorityChanged(principal: Subject, doc_type: Subject)
 intent DocumentApproved(doc_id: Subject, actor: Subject)
-intent ApprovalLimitGranted(principal: Subject, doc_type: Subject, limit: Decimal)
-intent ApprovalLimitRevoked(principal: Subject, doc_type: Subject, limit: Decimal)
+intent ApprovalLimitChanged(principal: Subject, doc_type: Subject)
 intent DocumentApprovedWithinLimit(doc_id: Subject, actor: Subject, amount: Decimal)
 
 
@@ -116,13 +121,13 @@ transformation submit_monetary_document(doc_id, doc_type, amount):
 
 -- Grant someone the authority to approve a kind of document. This adds
 -- the authority claim. The gate refuses an authority already held:
--- granting it again would change nothing, but would announce the grant
--- twice. The approvals below refuse a repeat by the same actor for the
+-- granting it again would change nothing, but would announce a change
+-- all the same. The approvals below refuse a repeat by the same actor for the
 -- same reason.
 transformation grant_approval_authority(principal, doc_type):
     require authority_not_yet_held: not MayApprove(principal, doc_type)
     admit MayApprove(principal, doc_type)
-    emit ApprovalAuthorityGranted(principal, doc_type)
+    emit ApprovalAuthorityChanged(principal, doc_type)
 
 
 -- Take that authority away. The gate insists the authority is actually
@@ -131,7 +136,7 @@ transformation grant_approval_authority(principal, doc_type):
 transformation revoke_approval_authority(principal, doc_type):
     require authority_is_held: MayApprove(principal, doc_type)
     retract MayApprove(principal, doc_type)
-    emit ApprovalAuthorityRevoked(principal, doc_type)
+    emit ApprovalAuthorityChanged(principal, doc_type)
 
 
 -- Approve a document. Its kind comes from the record, and a document
@@ -159,7 +164,7 @@ transformation approve_document(doc_id):
 transformation grant_approval_limit(principal, doc_type, limit):
     require limit_not_yet_granted: not ApprovalLimit(principal, doc_type, limit)
     admit ApprovalLimit(principal, doc_type, limit)
-    emit ApprovalLimitGranted(principal, doc_type, limit)
+    emit ApprovalLimitChanged(principal, doc_type)
 
 
 -- Remove a specific approval ceiling. The gate requires that exact
@@ -167,7 +172,7 @@ transformation grant_approval_limit(principal, doc_type, limit):
 transformation revoke_approval_limit(principal, doc_type, limit):
     require ceiling_is_held: ApprovalLimit(principal, doc_type, limit)
     retract ApprovalLimit(principal, doc_type, limit)
-    emit ApprovalLimitRevoked(principal, doc_type, limit)
+    emit ApprovalLimitChanged(principal, doc_type)
 
 
 -- Approve a document against a ceiling. Its kind and amount come from
