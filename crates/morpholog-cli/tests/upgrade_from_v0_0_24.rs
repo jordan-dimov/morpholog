@@ -303,8 +303,8 @@ async fn rules_that_misread_the_claims_do_not_become_the_baseline() {
     the_exchanged_file_pays_nothing_more(&old, false).await;
 }
 
-/// A database that only ever had one programme needs nothing: its own
-/// record proves what the fields are.
+/// A database that only ever had one programme, whose hash this release
+/// keeps, needs nothing: its own record proves what the fields are.
 #[tokio::test(flavor = "current_thread")]
 async fn a_database_with_one_programme_upgrades_without_a_word() {
     let Some(old) = common::v0_0_24() else {
@@ -329,6 +329,56 @@ async fn a_database_with_one_programme_upgrades_without_a_word() {
     let approved = session.act("approve", asked("r4"));
     assert_eq!(approved["status"], "committed", "{approved}");
     drop(session);
+    db.drop_it().await;
+}
+
+/// The same database, with a programme whose hash this release moved: its
+/// `default` is arithmetic (#1096). No file gives the hash its claims
+/// carry, so its owner has to say, once.
+#[tokio::test(flavor = "current_thread")]
+async fn one_programme_whose_hash_moved_is_declared_once() {
+    let Some(old) = common::v0_0_24() else {
+        return;
+    };
+    let file = common::write_fixture(
+        "moved",
+        "program orders
+predicate Order(order: Subject)
+predicate Fee(order: Subject, amount: Decimal)
+transformation place(order):
+    let fee = value Fee(order, _) default (10 - 2)
+    require fee_is_small: fee <= 19
+    admit Order(order)
+",
+    );
+    let path = file.to_str().unwrap();
+    let place = |order: &str| json!({ "order": order });
+    let db = Upgrade::new(&old, "moved").await;
+    let placed = act(&old, &db.url, &file, "place", &place("o1"));
+    assert_eq!(placed["status"], "committed", "{placed}");
+    let [before, after] = [old.as_path(), Path::new(common::bin())].map(|binary| {
+        let hashed = run(binary, &db.url, &["hash", path]);
+        serde_json::from_slice::<Value>(&hashed.stdout).unwrap()["hash"].clone()
+    });
+    assert_ne!(before, after);
+
+    db.migrate();
+    let unknown = "nothing says what the fields of the stored `Order` claims are";
+    refused_for(&db.new_act(&file, "place", &place("o2")), unknown);
+    let shown = db.new_run(&["provision", "baseline", path]);
+    assert!(!shown.status.success());
+    assert!(
+        stderr(&shown).contains(before.as_str().unwrap()),
+        "the refusal names the hash the claims carry: {}",
+        stderr(&shown)
+    );
+    let reason = ["--declare", "v0.0.25 moved this programme's hash"];
+    let declared = db.new_run(&[&["provision", "baseline", path], &reason[..]].concat());
+    assert!(declared.status.success(), "{}", stderr(&declared));
+    let placed = db.new_act(&file, "place", &place("o2"));
+    assert_eq!(placed["status"], "committed", "{placed}");
+    let verified = db.new_run(&["audit", "verify"]);
+    assert!(verified.status.success(), "{}", stderr(&verified));
     db.drop_it().await;
 }
 

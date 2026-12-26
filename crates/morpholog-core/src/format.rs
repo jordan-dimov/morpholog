@@ -67,8 +67,8 @@ pub(crate) fn arith_token(op: ArithOp) -> &'static str {
 /// one. Encoding 1 rendered a literal as its author spelled it. Encoding 2
 /// renders every literal in its one spelling. Encoding 3 brackets the
 /// arithmetic in and around a lookup's `default`: `(value P(_) default 10) - 2`
-/// and `value P(_) default (10 - 2)` had one rendering, and so one hash.
-/// Neither has it now.
+/// and `value P(_) default (10 - 2)` had one rendering, and so one hash,
+/// everywhere but as a side of a comparison. Neither has it now.
 pub const CANONICAL_ENCODING: u32 = 3;
 
 /// The content hash of a programme: `sha256:<hex>`, where the prefix

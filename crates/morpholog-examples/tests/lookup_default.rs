@@ -1,6 +1,7 @@
 //! Arithmetic in and around a lookup's `default`. `(value Fee(o, _) default
 //! 10) - 2` and `value Fee(o, _) default (10 - 2)` decide differently, and
-//! were printed and hashed as one text (#1096).
+//! were printed and hashed as one text, but for a side of a comparison
+//! (#1096).
 
 use morpholog_core::format::{canonical_hash, format_program};
 use morpholog_core::{Outcome, Program, State};
