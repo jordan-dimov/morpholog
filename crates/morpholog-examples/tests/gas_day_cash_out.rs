@@ -1682,6 +1682,144 @@ fn no_statement_before_the_days_actions_are_known_complete() {
     assert_eq!(row.args[5], dec_str("3.5"));
 }
 
+/// The 11th, a trade day at 3.00 whose actions are complete, with both
+/// shippers out by `kwh` and only the first with a statement.
+fn one_of_two_charged(kwh: i64) -> State {
+    let day = "2026-10-11";
+    let mut s = trade(set_up(), "t1", day, 1_000, "3.00");
+    s = determine(s, "determine_sap", day);
+    s = accept(s, "report_actions_complete", "market_data", vec![date(day)]);
+    for shipper in ["shipper_a", "shipper_b"] {
+        s = imbalance(s, shipper, day, kwh);
+    }
+    statement(s, "shipper_a", day, CHARGING)
+}
+
+/// Evidence for a price, reported after one of two like shippers was
+/// charged, flags that statement. The correction charges both the same
+/// and leaves the original as it was.
+fn both_charged_the_same_after(kwh: i64, name: &str, args: Vec<EvalValue>, expected: [&str; 4]) {
+    let day = "2026-10-11";
+    let before = one_of_two_charged(kwh);
+    let original = statements(&before).pop().unwrap();
+    let mut s = accept(before, name, "market_data", args);
+    assert_eq!(
+        needs_review(&s),
+        vec![ClaimInstance {
+            predicate: "NeedsReview".into(),
+            args: vec![original.args[0].clone()],
+        }],
+        "{name}"
+    );
+
+    s = statement(s, "shipper_b", day, CHARGING);
+    s = statement(s, "shipper_a", day, CHARGING);
+    let rows = statements(&s);
+    assert_eq!(rows.len(), 3);
+    assert!(rows.contains(&original), "the original statement stands");
+    for row in rows.iter().filter(|r| **r != original) {
+        assert_eq!(figures(row), expected.map(dec_str), "{name}");
+    }
+    assert!(needs_review(&s).is_empty(), "{name}");
+    refused_by(
+        &refuse(
+            &s,
+            "issue_statement",
+            "settlement",
+            vec![subj("shipper_a"), date(day), subj(CHARGING)],
+        ),
+        "first_or_out_of_date",
+    );
+}
+
+#[test]
+fn a_buy_action_reported_late_flags_the_statement_it_reprices() {
+    both_charged_the_same_after(
+        -1_000_000,
+        "report_buy_action",
+        vec![subj("ng_buy_late"), date("2026-10-11"), dec_str("3.5")],
+        ["3.5", "2.9229", "3.5", "-3500000"],
+    );
+}
+
+#[test]
+fn a_sell_action_reported_late_flags_the_statement_it_reprices() {
+    both_charged_the_same_after(
+        1_000_000,
+        "report_sell_action",
+        vec![subj("ng_sell_late"), date("2026-10-11"), dec_str("2.5")],
+        ["3.0771", "2.5", "2.5", "2500000"],
+    );
+}
+
+#[test]
+fn a_margin_recorded_late_flags_the_statement_it_reprices() {
+    both_charged_the_same_after(
+        -1_000_000,
+        "publish_default_smp",
+        vec![subj("nbp"), date("2026-10-10"), dec_str("0.5")],
+        ["3.5", "2.5", "3.5", "-3500000"],
+    );
+}
+
+/// A statement shows both of the day's prices. A late buy action moves
+/// one that a shipper with a surplus is not charged at, so the statement
+/// is out of date, and its correction leaves the charge as it was.
+#[test]
+fn a_late_action_on_the_price_a_shipper_does_not_pay_still_flags_its_statement() {
+    let day = "2026-10-11";
+    let before = one_of_two_charged(1_000_000);
+    let original = statements(&before).pop().unwrap();
+    let mut s = accept(
+        before,
+        "report_buy_action",
+        "market_data",
+        vec![subj("ng_buy_late"), date(day), dec_str("3.5")],
+    );
+    assert_eq!(needs_review(&s)[0].args, vec![original.args[0].clone()]);
+
+    s = statement(s, "shipper_a", day, CHARGING);
+    let correction = statements(&s).into_iter().find(|r| *r != original).unwrap();
+    assert_eq!(
+        figures(&original),
+        ["3.0771", "2.9229", "2.9229", "2922900"].map(dec_str)
+    );
+    assert_eq!(
+        figures(&correction),
+        ["3.5", "2.9229", "2.9229", "2922900"].map(dec_str)
+    );
+    assert!(needs_review(&s).is_empty());
+}
+
+/// A late report that moves neither price of the day leaves its statements
+/// alone: an action inside the margin, one of another day, and a margin
+/// from the next day on.
+#[test]
+fn late_evidence_that_moves_no_price_flags_nothing() {
+    let mut s = one_of_two_charged(-1_000_000);
+    for (name, args) in [
+        (
+            "report_buy_action",
+            vec![subj("ng_buy_low"), date("2026-10-11"), dec_str("3.05")],
+        ),
+        (
+            "report_sell_action",
+            vec![subj("ng_sell_high"), date("2026-10-11"), dec_str("2.95")],
+        ),
+        (
+            "report_buy_action",
+            vec![subj("ng_buy_next"), date("2026-10-12"), dec_str("3.5")],
+        ),
+        (
+            "publish_default_smp",
+            vec![subj("nbp"), date("2026-10-12"), dec_str("0.5")],
+        ),
+    ] {
+        s = accept(s, name, "market_data", args);
+        assert!(needs_review(&s).is_empty(), "{name}");
+    }
+}
+
 #[test]
 fn a_nomination_counts_only_the_networks_own_receipt() {
     let mut s = accept(
