@@ -31,7 +31,7 @@ use crate::state::State;
 /// selected by `committed_at`.
 pub const SCORE_FORMAT_VERSION: u32 = 6;
 /// Names the exact scoring rule, so the report is self-describing.
-pub const SCORE_SEMANTICS: &str = "case_bound_admission_v6";
+pub const SCORE_SEMANTICS: &str = "case_bound_admission_v7";
 
 /// A candidate the scorer cannot evaluate.
 #[derive(Debug, thiserror::Error)]
@@ -332,7 +332,9 @@ mod tests {
     }
 
     use super::*;
-    use crate::ir_builder::{claim, exists, invariant, not, pre, predicate, var};
+    use crate::ir_builder::{
+        and, claim, defined, definition, exists, implies, invariant, not, pre, predicate, var,
+    };
     use crate::state::{ClaimInstance, EvalValue};
     use rust_decimal::Decimal;
 
@@ -405,6 +407,53 @@ mod tests {
         assert_eq!(inv.invariant, "NoFlag");
         assert_eq!(inv.would_refuse, 2);
         assert_eq!(inv.refused_transitions, vec!["t1", "t4"]);
+    }
+
+    /// Order 1 is shipped unpaid, order 2 paid for and shipped, and order 3
+    /// shipped unpaid. Order 2 is lawful in every spelling of the rule,
+    /// though order 1 still breaks it.
+    #[test]
+    fn an_old_violation_is_not_counted_against_another_case_in_any_spelling() {
+        let of = |predicate: &str, order: i64| ClaimInstance {
+            predicate: predicate.into(),
+            args: vec![EvalValue::Decimal(Decimal::new(order, 0))],
+        };
+        let at = |name: &str| claim(name, vec![var("o")]);
+        let gone_out = definition("gone_out", vec!["o".into()], at("Shipped"));
+        let unpaid = || and(vec![at("Shipped"), not(at("Paid"))]);
+        let program = Program {
+            predicates: vec![
+                predicate("Shipped").any("order").build(),
+                predicate("Paid").any("order").build(),
+            ],
+            definitions: vec![gone_out],
+            ..program_with(vec![
+                invariant("written_out", implies(at("Shipped"), at("Paid"))),
+                invariant(
+                    "named",
+                    implies(defined("gone_out", vec![var("o")]), at("Paid")),
+                ),
+                invariant("forbidden", not(unpaid())),
+                invariant("forbidden_exists", not(exists("o", unpaid()))),
+            ])
+        };
+        let first = vec![of("Shipped", 1)];
+        let second = [first.clone(), vec![of("Paid", 2), of("Shipped", 2)]].concat();
+        let third = [second.clone(), vec![of("Shipped", 3)]].concat();
+        let [first, second, third] = [first, second, third].map(State::from_claims);
+
+        let mut scorer = scorer(&program).unwrap();
+        step(&mut scorer, &empty(), &first, "order_1");
+        step(&mut scorer, &first, &second, "order_2");
+        step(&mut scorer, &second, &third, "order_3");
+        for rule in scorer.into_report().invariants {
+            assert_eq!(
+                rule.refused_transitions,
+                ["order_1", "order_3"],
+                "{}",
+                rule.invariant
+            );
+        }
     }
 
     #[test]
@@ -531,7 +580,7 @@ mod tests {
         let program = no_flag_program();
         let report = scorer(&program).unwrap().into_report();
         assert_eq!(report.score_format_version, SCORE_FORMAT_VERSION);
-        assert_eq!(report.semantics, "case_bound_admission_v6");
+        assert_eq!(report.semantics, "case_bound_admission_v7");
         assert!(report.program_hash.starts_with("sha256:"));
         // Stable: the same programme hashes identically.
         let again = scorer(&no_flag_program()).unwrap().into_report();
