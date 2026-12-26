@@ -186,12 +186,15 @@ tokens! {
 
         // ---- Layout tokens, inserted by `layout.rs` rather than lexed ----
         //
-        // No `Newline` token is needed: every statement and declaration starts with a keyword.
+        // No `Newline` token is needed: every statement and declaration starts with a keyword,
+        // except the `if` that `NumberEnd` stands before.
         //
         /// Block start: a non-blank line indented deeper than the previous one.
         Indent,
         /// Block end: a non-blank line indented less than the previous one. One per level closed.
         Dedent,
+        /// The end of a line that ends in a number, when the next line opens with `if`.
+        NumberEnd,
 
         // ---- Atoms ----
         /// A non-reserved word matching `[a-zA-Z_][a-zA-Z0-9_]*`. Its position decides whether
@@ -216,6 +219,7 @@ tokens! {
         Token::BoolLit(b) => write!(f, "`{b}`"),
         Token::Indent => write!(f, "indent"),
         Token::Dedent => write!(f, "dedent"),
+        Token::NumberEnd => write!(f, "end of line"),
         Token::Ident(s) => write!(f, "identifier `{s}`"),
         Token::DecimalLit(s) => write!(f, "decimal literal `{s}`"),
         Token::DateLit(s) => write!(f, "date literal `@{s}`"),
