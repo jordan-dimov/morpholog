@@ -1007,7 +1007,8 @@ fn a_statistics_name_is_read_back_only_as_this_build_spells_it() {
 
 /// A consequent `or` compiles in each of its shapes, and the shapes
 /// outside it refuse by variant: a conjunct after it, a call that would
-/// bind a parameter through it, and an `or` anywhere but a consequent.
+/// bind a parameter through it, and an `or` anywhere but a consequent. The
+/// consequent of a rule nested in a rule is the rule's own.
 #[test]
 fn a_consequent_or_compiles_and_its_boundary_refuses_by_variant() {
     let source = "\
@@ -1068,6 +1069,7 @@ invariant or_under_exists:
         "vocabulary",
         "branch_with_a_comparison",
         "after_a_binding_conjunct",
+        "or_in_a_nested_consequent",
     ] {
         assert!(
             !by_name.contains_key(compiled),
@@ -1093,7 +1095,6 @@ invariant or_under_exists:
     for outside in [
         "or_in_an_antecedent",
         "or_in_a_nested_consequent_under_not",
-        "or_in_a_nested_consequent",
         "or_under_exists",
     ] {
         assert_eq!(
