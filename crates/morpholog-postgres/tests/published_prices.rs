@@ -13,17 +13,19 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use common::{
     attested, coll, date, dec, dec_str, expect_committed, refused_by, reset_db, subj, test_pool,
 };
+use jiff::{SignedDuration, Timestamp};
 use morpholog_core::{ClaimInstance, EvalValue, PreparedProgram, Transformation};
 use morpholog_examples::published_prices::{appoint, correct, declare_day, program, publish};
 use morpholog_postgres::{
-    PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome, VerifyOutcome, list_audit_rows,
-    list_claims, propose_against_pg, propose_all_against_pg, reconstruct_state_at,
-    rehearse_candidate, verify_replay,
+    OutboxUpdate, PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome, VerifyOutcome,
+    claim_pending_outbox_row, list_audit_rows, list_claims, mark_outbox_delivered,
+    mark_outbox_transient_attempt, propose_against_pg, propose_all_against_pg,
+    reconstruct_state_at, rehearse_candidate, verify_replay,
 };
 use morpholog_test_support::{qty, test_transition};
 
@@ -256,6 +258,66 @@ async fn two_spellings_of_one_figure_in_an_act_are_one_claim() {
             "{route}: {replayed:?}"
         );
     }
+}
+
+/// Delivery of an older correction fails and is retried after a newer one
+/// got through. A receiver that keeps the highest revision ends on the
+/// price in force; one that keeps the last message to arrive does not. The
+/// second price is the lower, so the highest price is no answer either.
+#[tokio::test]
+async fn a_retried_message_cannot_undo_a_newer_price() {
+    let pool = test_pool().await;
+    let [(_, pg), _] = routes();
+    published(&pool, &pg).await;
+    for (name, price) in [("a", "62"), ("b", "61")] {
+        let sent = document(name, &[(1, price)]);
+        expect_committed(propose(&pool, &pg, &correct(), sent).await.unwrap());
+    }
+
+    let now = Timestamp::now();
+    let retry = now + SignedDuration::from_hours(1);
+    let claim = async |before| {
+        claim_pending_outbox_row(&pool, "w", "PriceCorrected", Duration::from_mins(1), before)
+            .await
+            .unwrap()
+            .expect("a message is due")
+    };
+    let failed = claim(now).await;
+    let put_back = mark_outbox_transient_attempt(&pool, failed.intent_id, "w", retry).await;
+    assert_eq!(put_back.unwrap(), OutboxUpdate::Applied);
+    let mut arrived = Vec::new();
+    for before in [now, retry] {
+        let row = claim(before).await;
+        let delivered = mark_outbox_delivered(&pool, row.intent_id, "w").await;
+        assert_eq!(delivered.unwrap(), OutboxUpdate::Applied);
+        arrived.push(row);
+    }
+    assert_eq!(
+        arrived[1].intent_id, failed.intent_id,
+        "the older came last"
+    );
+
+    let revision = |args: &[EvalValue]| match &args[2] {
+        EvalValue::Decimal(n) => *n,
+        other => panic!("not a revision: {other:?}"),
+    };
+    let mut held: Option<Vec<EvalValue>> = None;
+    for row in &arrived {
+        if held
+            .as_ref()
+            .is_none_or(|h| revision(h) < revision(&row.arguments))
+        {
+            held = Some(row.arguments.clone());
+        }
+    }
+    let claims = list_claims(&pool).await.unwrap();
+    let in_force = |args: &[EvalValue]| {
+        claims
+            .iter()
+            .any(|c| c.predicate == "PriceInForce" && c.args == args)
+    };
+    assert!(in_force(&held.unwrap()));
+    assert!(!in_force(&arrived[1].arguments));
 }
 
 /// Two whole-day corrections at once. Whatever the overlap, the record

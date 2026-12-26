@@ -58,6 +58,15 @@ PublishRequest("epex-1", day, [PublishPricesItem(slot=Decimal(1), price=Decimal(
 
 **The order of the rows** changes neither whether the act is admitted nor the claims it leaves. It does decide which of several bad rows is reported, and the log keeps the order that was sent.
 
+**A message can arrive late.** `PriceCorrected` tells other systems of a new price. A failed delivery is retried, so the message for 61 can arrive after the one for 62. It carries the slot's `revision`, and a receiver keeps the highest it has seen:
+
+```python
+if revision > held.get((day, slot), (0, None))[0]:
+    held[day, slot] = (revision, price)
+```
+
+A receiver that kept the last message to arrive would end on 61.
+
 ## Run it
 
 ```sh

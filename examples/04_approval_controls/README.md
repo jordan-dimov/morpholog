@@ -50,6 +50,12 @@ Approval authority is different. It is checked when an approval is proposed. Tyi
 | `revoke_approval_limit(principal, doc_type, limit)` | Requires the specific `(principal, doc_type, limit)` triple; retracts it. |
 | `approve_within_limit(doc_id)` | The quantitative approval. Reads the kind and amount from the record and refuses a document the actor has already approved. No `actor` parameter. Require: `ApprovalLimit(actor, doc_type, limit) and amount <= limit` - binds `limit` from the authority claim; the `<=` comparison checks the recorded amount. Boundary equality is inclusive. |
 
+### Messages to other systems
+
+`ApprovalAuthorityChanged` and `ApprovalLimitChanged` say whose authority changed and for which kind of document. They do not say whether it was granted or revoked. Messages can arrive late or out of order, and a receiver that took "revoked" first and "granted" second would give back an authority the record has taken away.
+
+So a receiver treats each one as a reason to look. It reads `MayApprove` or `ApprovalLimit` for that person after the message arrives, replaces its own copy with the answer, and handles one person's messages one at a time. Whatever the order, the last message it handles leaves it agreeing with the record.
+
 ## How to run it
 
 ```bash

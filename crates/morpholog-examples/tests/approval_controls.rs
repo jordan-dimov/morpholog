@@ -22,7 +22,7 @@ mod common;
 use std::sync::OnceLock;
 
 use common::{Example, claim_instance, dec, has_claim, refused_by, subj};
-use morpholog_core::{EvalError, EvalValue, State, Subject};
+use morpholog_core::{EvalError, EvalValue, Outcome, State, Subject, Transformation};
 use morpholog_examples::approval_controls;
 
 fn ex() -> &'static Example {
@@ -443,4 +443,46 @@ fn transformations_asserting_is_empty_for_an_unasserted_predicate() {
     // Nothing asserts an unknown predicate, so the answer is an empty list,
     // not an error.
     assert!(transformations_asserting(&program, "NoSuchPredicate").is_empty());
+}
+
+/// A revocation can be delivered before the grant it ends. The two send
+/// the same message, so no order of delivery can tell a receiver anything
+/// but to read the record.
+#[test]
+fn a_grant_and_its_revocation_send_the_same_message() {
+    let authority = vec![subj("alice"), subj("invoice")];
+    let ceiling = vec![subj("alice"), subj("invoice"), dec(1000)];
+    for (grant, revoke, args) in [
+        (
+            approval_controls::grant_approval_authority(),
+            approval_controls::revoke_approval_authority(),
+            authority,
+        ),
+        (
+            approval_controls::grant_approval_limit(),
+            approval_controls::revoke_approval_limit(),
+            ceiling,
+        ),
+    ] {
+        let sent = |act: &Transformation, state: &State| {
+            let Ok(Outcome::Accepted {
+                candidate_state,
+                emitted_intents,
+                ..
+            }) = ex().propose(act, args.clone(), state)
+            else {
+                panic!("{} stands", act.name);
+            };
+            let messages: Vec<_> = emitted_intents
+                .into_iter()
+                .map(|i| (i.name, i.args))
+                .collect();
+            (candidate_state, messages)
+        };
+        let (held, granted) = sent(&grant, &State::default());
+        let (_, revoked) = sent(&revoke, &held);
+        assert_eq!(granted.len(), 1);
+        assert_eq!(granted, revoked);
+        assert_eq!(granted[0].1, args[..2]);
+    }
 }
