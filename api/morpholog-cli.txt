@@ -32,6 +32,7 @@ pub morpholog_cli::envelopes::ErrorCode::ActorAssertionUnauthorised
 pub morpholog_cli::envelopes::ErrorCode::CommitOutcomeUnknown
 pub morpholog_cli::envelopes::ErrorCode::DeadlockDetected
 pub morpholog_cli::envelopes::ErrorCode::DuplicateIntent
+pub morpholog_cli::envelopes::ErrorCode::IndexMissing
 pub morpholog_cli::envelopes::ErrorCode::InvalidArguments
 pub morpholog_cli::envelopes::ErrorCode::InvalidRequest
 pub morpholog_cli::envelopes::ErrorCode::KernelError
@@ -95,6 +96,7 @@ pub morpholog_cli::envelopes::ProposeCode::ActorAssertionUnauthorised
 pub morpholog_cli::envelopes::ProposeCode::CommitOutcomeUnknown
 pub morpholog_cli::envelopes::ProposeCode::DeadlockDetected
 pub morpholog_cli::envelopes::ProposeCode::DuplicateIntent
+pub morpholog_cli::envelopes::ProposeCode::IndexMissing
 pub morpholog_cli::envelopes::ProposeCode::InvalidArguments
 pub morpholog_cli::envelopes::ProposeCode::InvalidRequest
 pub morpholog_cli::envelopes::ProposeCode::KernelError
@@ -122,6 +124,21 @@ impl core::marker::Unpin for morpholog_cli::envelopes::ProposeCode
 impl core::marker::UnsafeUnpin for morpholog_cli::envelopes::ProposeCode
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_cli::envelopes::ProposeCode
 impl core::panic::unwind_safe::UnwindSafe for morpholog_cli::envelopes::ProposeCode
+pub enum morpholog_cli::envelopes::Returned
+pub morpholog_cli::envelopes::Returned::Error
+pub morpholog_cli::envelopes::Returned::Error::code: morpholog_cli::envelopes::ErrorCode
+pub morpholog_cli::envelopes::Returned::Error::error: alloc::string::String
+pub morpholog_cli::envelopes::Returned::Error::kind: &'static str
+pub morpholog_cli::envelopes::Returned::Rows(alloc::vec::Vec<morpholog_cli::envelopes::NamedClaim>)
+impl serde_core::ser::Serialize for morpholog_cli::envelopes::Returned
+pub fn morpholog_cli::envelopes::Returned::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for morpholog_cli::envelopes::Returned
+impl core::marker::Send for morpholog_cli::envelopes::Returned
+impl core::marker::Sync for morpholog_cli::envelopes::Returned
+impl core::marker::Unpin for morpholog_cli::envelopes::Returned
+impl core::marker::UnsafeUnpin for morpholog_cli::envelopes::Returned
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_cli::envelopes::Returned
+impl core::panic::unwind_safe::UnwindSafe for morpholog_cli::envelopes::Returned
 pub struct morpholog_cli::envelopes::CheckDiagnostic
 pub morpholog_cli::envelopes::CheckDiagnostic::code: &'static str
 pub morpholog_cli::envelopes::CheckDiagnostic::column: core::option::Option<usize>
