@@ -133,6 +133,17 @@ fn issued(program: &Path, pack: &Path, derived: &str) -> Value {
 }
 
 fn verify(program: &Path, receipt: &Path, pack: &Path, extra: &[&str]) -> (bool, Value) {
+    let (passed, report, _) = verify_noting(program, receipt, pack, extra);
+    (passed, report)
+}
+
+/// [`verify`], with what it said on stderr.
+fn verify_noting(
+    program: &Path,
+    receipt: &Path,
+    pack: &Path,
+    extra: &[&str],
+) -> (bool, Value, String) {
     let mut args = vec![
         "audit",
         "verify-receipt",
@@ -151,7 +162,7 @@ fn verify(program: &Path, receipt: &Path, pack: &Path, extra: &[&str]) -> (bool,
         status.success(),
         "the report says what the exit code says: {report}"
     );
-    (status.success(), report)
+    (status.success(), report, stderr)
 }
 
 /// Every layer's status, in report order, for one assertion per case.
@@ -338,6 +349,19 @@ async fn a_receipt_is_refused_against_another_history_or_rulebook() {
     assert!(!passed);
     assert_eq!(report["program"]["status"], "differs");
     assert_eq!(report["evaluation"]["status"], "not_evaluated");
+
+    // The same, made under another semantics version. Its release may hash
+    // the same rules otherwise, so the caller is sent there.
+    let noted = |edit: fn(&mut Value)| {
+        let mut receipt = receipt.clone();
+        edit(&mut receipt);
+        let path = write(world.dir.path(), "older.json", &receipt.to_string());
+        let (passed, _, stderr) = verify_noting(&amended, &path, &world.pack, &[]);
+        assert!(!passed);
+        stderr.contains("verify the receipt with the release that made it")
+    };
+    assert!(noted(|r| r["semantics_version"] = json!(1)));
+    assert!(!noted(|_| ()));
 
     // A receipt naming another checkpoint than the pack's.
     let (passed, report) = world.edited(|r| r["checkpoint"]["tree_size"] = json!(6));
