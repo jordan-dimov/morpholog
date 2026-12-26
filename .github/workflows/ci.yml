@@ -487,6 +487,15 @@ jobs:
             echo "${avail_gb} GB free; nothing to remove"
           fi
 
+      # The restore tests start servers of their own.
+      - name: Install the PostgreSQL server programs
+        run: |
+          sudo mkdir -p /etc/postgresql-common/createcluster.d
+          echo "create_main_cluster = false" | sudo tee /etc/postgresql-common/createcluster.d/none.conf
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-19
+          echo "PG_BINDIR=/usr/lib/postgresql/19/bin" >> "$GITHUB_ENV"
+
       # Coverage runs the full workspace test suite under llvm-cov.
       # PG-backed tests share one schema and must run serially.
       # No threshold gating - the summary is a visibility tool, not

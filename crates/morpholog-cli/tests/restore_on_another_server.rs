@@ -274,10 +274,25 @@ fn data_loaded_alone_carries_on_once_the_generation_is_refreshed() {
     let server = Server::start(&bin);
     ok(server.morpholog(new).arg("init"));
     // The rows `init` wrote are refused a second time, and the rest go in.
-    ok(server
+    let loaded = server
         .program("psql")
         .args(["-Xq", "-d", "notes", "-f"])
-        .arg(&dump));
+        .arg(&dump)
+        .output()
+        .unwrap();
+    assert!(loaded.status.success());
+    let said = String::from_utf8(loaded.stderr).unwrap();
+    let errors: Vec<_> = said
+        .lines()
+        .filter_map(|line| line.split_once("ERROR:  "))
+        .map(|(_, error)| error)
+        .collect();
+    assert_eq!(
+        errors,
+        ["deployment_identity_pkey", "schema_migrations_pkey"]
+            .map(|key| format!("duplicate key value violates unique constraint \"{key}\"")),
+        "{said}"
+    );
     server.verifies_against(new, &anchor);
     let behind =
         "SELECT count(*) FROM morpholog.audit_order_txn t, morpholog.audit_order_generation g
