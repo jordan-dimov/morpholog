@@ -299,6 +299,12 @@ what is not pinned](embedder-integration.md#stability-and-what-is-not-pinned),
    of the release that wrote it: only that release's verifiers read its
    format.
 
+`audit verify` keeps the claims held now in memory, so it needs more as
+they grow: about 730 MB at 1.3 million short claims, and 0.4 GB for each
+million more. Large acts add to that, since it reads the log 1,024 rows at
+a time. It can run on any machine that reaches the database.
+`audit verify-pack` reads one line at a time and stays small.
+
 ## Keeping as-of reads fast
 
 An as-of read replays the audit log up to its target, so it slows as the

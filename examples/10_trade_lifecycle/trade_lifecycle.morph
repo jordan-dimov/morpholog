@@ -309,12 +309,14 @@ transformation capture_trade(trade, commodity, direction, version_id, quantity, 
 -- takes a distinct effective date. The gates require confirmation
 -- authority for the trade's commodity, that the version being amended
 -- exists, and that it has not already been amended, so the chain never
--- forks. A settlement already made under the prior terms stays standing;
+-- forks. The new version's id must be unused, so an old version cannot
+-- come back as an amendment of its own successor. A settlement already made under the prior terms stays standing;
 -- the amendment governs only what the effective-quantity cap allows next.
 transformation amend_trade_terms(trade, prior_version_id, new_version_id, quantity, delivery_period, effective_from):
     require may_confirm_the_trade: TradeCaptured(trade, commodity, _) and MayConfirm(actor, commodity)
     require prior_version_exists: TradeTerms(trade: trade, version_id: prior_version_id, ..)
     require prior_version_not_yet_amended: not TradeTermsSupersedes(_, prior_version_id)
+    require new_version_id_unused: not TradeTerms(version_id: new_version_id, ..)
     admit TradeTerms(trade, new_version_id, quantity, delivery_period, effective_from)
     admit TradeTermsSupersedes(new_version_id, prior_version_id)
     emit TradeTermsAmended(trade, new_version_id, prior_version_id)
@@ -361,14 +363,16 @@ transformation confirm_trade(trade, counterparty, confirmation_id, official_pric
 -- pointer moves to the new figure; a lineage link records that the new
 -- one supersedes the old. The gates require confirmation authority for
 -- the trade's commodity, that the prior figure is the one currently in
--- force, and that it has not already been superseded, so the correction
--- chain never forks. A settlement already made under the prior official
+-- force, that it has not already been superseded, so the correction
+-- chain never forks, and that the new figure's id is unused, so the chain
+-- never loops back to an old figure. A settlement already made under the prior official
 -- price is left untouched - it stays a true record of what was settled
 -- that day; the correction governs only what may be settled next.
 transformation correct_official_price(trade, prior_official_price_id, new_official_price_id, corrected_price):
     require may_confirm_the_trade: TradeCaptured(trade, commodity, _) and MayConfirm(actor, commodity)
     require prior_price_in_force: CurrentOfficialPrice(trade, prior_official_price_id)
     require prior_price_not_yet_corrected: not OfficialPriceSupersedes(_, prior_official_price_id)
+    require new_price_id_unused: not OfficialPrice(official_price_id: new_official_price_id, ..)
     admit OfficialPrice(trade, corrected_price, new_official_price_id)
     admit OfficialPriceSupersedes(new_official_price_id, prior_official_price_id)
     retract CurrentOfficialPrice(trade, prior_official_price_id)

@@ -2139,8 +2139,29 @@ impl<'a> Ctx<'a> {
             required: BTreeSet::new(),
             pending: Vec::new(),
             numbers: Vec::new(),
+            read_where: None,
             values: Vec::new(),
             kernel_names_errors: false,
+        }
+    }
+
+    /// Render under a branch read only where `read` holds.
+    fn read_only_where<T>(&mut self, read: String, render: impl FnOnce(&mut Self) -> T) -> T {
+        let within = self.read_where.take();
+        self.read_where = Some(match &within {
+            Some(outer) => format!("{outer} AND {read}"),
+            None => read,
+        });
+        let rendered = render(self);
+        self.read_where = within;
+        rendered
+    }
+
+    /// `rows`, a conjunction, and that the branch it is in is read.
+    fn where_read(&self, rows: String) -> String {
+        match &self.read_where {
+            Some(read) => format!("{rows} AND {read}"),
+            None => rows,
         }
     }
 
@@ -2207,6 +2228,11 @@ struct Ctx<'a> {
     /// The tests of the stored numbers a live view's arithmetic has read
     /// and not yet been held to.
     numbers: Vec<String>,
+    /// In a live view, under a branch of an `if` or a lookup's default:
+    /// when that branch is the one read. A `CASE` does not hold back the
+    /// aggregates its branches read, so each ranges over no rows where its
+    /// branch is not read.
+    read_where: Option<String>,
     /// The computed values whose errors a `value` report names, by index.
     values: Vec<ValueExpr>,
     /// See [`CompiledInvariant::kernel_names_errors`].
@@ -4467,7 +4493,11 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             // is read into a column of the rows it is added up over.
             let from_outside =
                 matches!(value.as_ref(), ValueExpr::Term(Term::Var(v)) if env.contains_key(v));
-            let rows = format!("{} WHERE {}", from_list(&r), r.conjunction());
+            let rows = format!(
+                "{} WHERE {}",
+                from_list(&r),
+                ctx.where_read(r.conjunction())
+            );
             let (val, kind_test, rows) = if can_meet_foreign && (ctx.live || from_outside) {
                 (
                     "v".to_string(),
