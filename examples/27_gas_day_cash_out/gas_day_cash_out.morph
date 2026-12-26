@@ -33,11 +33,11 @@
 -- agreed to admit, never "facts". An `invariant` is a rule no change may
 -- break; a `require` is a gate on one act, checked when someone acts and
 -- never again. The interesting part comes after the day: a trade nobody
--- had reported turns up late. Morpholog does not rewrite the price or
--- the statement that used it. It shows which prices no longer match the
--- evidence, which statement needs review, and admits a correction beside
--- the original, which still names what it used and stays lawful on the
--- evidence of its time.
+-- had reported turns up late, or one of National Gas's own actions.
+-- Morpholog does not rewrite the price or the statement that used it. It
+-- shows which prices no longer match the evidence, which statement needs
+-- review, and admits a correction beside the original, which still names
+-- what it used and stays lawful on the evidence of its time.
 
 program gas_day_cash_out
 
@@ -161,7 +161,10 @@ predicate RenominationDeferral(system: Subject, starts: Timestamp, ends: Timesta
 -- The market's evidence: the day's balancing trades, National Gas's own
 -- buy and sell actions, and a statement that the day's actions are all
 -- on the record. "No action that day" is only known once that statement
--- exists; before it, the action may simply not have arrived yet.
+-- exists; before it, the action may simply not have arrived yet. The
+-- source can still be wrong: an action it missed is admitted when it
+-- turns up, because the code prices a day on the actions taken for it,
+-- whenever they are reported (F1.2.1(a)(ii)).
 predicate OcmTrade(trade: Subject, gas_day: Date, qty_kwh: Decimal, price_p_per_kwh: Decimal)
     unique by (trade)
 predicate NgBuyAction(action: Subject, gas_day: Date, price_p_per_kwh: Decimal)
@@ -253,6 +256,24 @@ define depends_on(v, prior):
 
 define stale(v):
     directly_stale(v) or (depends_on(v, w) and directly_stale(w))
+
+-- A day's two marginal prices (F1.2.1(a), (b)): the SAP moved by the
+-- default margin, or National Gas's highest buy or lowest sell price if
+-- that is worse for the shipper. The act that issues a statement and the
+-- check that it still holds both read these, so they cannot disagree.
+define marginal_buy_price(gas_day, sap_plus_margin) = (if(NgBuyAction(_, gas_day, _), max(sap_plus_margin, max(b | NgBuyAction(_, gas_day, b))), sap_plus_margin))
+define marginal_sell_price(gas_day, sap_less_margin) = (if(NgSellAction(_, gas_day, _), min(sap_less_margin, min(s | NgSellAction(_, gas_day, s))), sap_less_margin))
+
+-- A statement is out of date when its SAP is stale, or when the evidence
+-- now gives its day another marginal price: an action reported late, or a
+-- margin recorded late. It names its SAP but no action or margin, so the
+-- check works its prices out again. Evidence that moves neither price
+-- leaves the statement alone. The code does not say what late evidence
+-- does to a charge already made: this is the example's own reading
+-- (`example_late_evidence_v1`).
+define out_of_date(statement):
+    (Statement(statement: statement, sap_version: used, ..) and stale(used))
+    or (Statement(statement: statement, gas_day: gas_day, sap_version: used, smp_buy: buy, smp_sell: sell, ..) and SapDetermination(used, gas_day, sap, _) and default_smp_in_force_on(#nbp, gas_day, margin) and not (buy = marginal_buy_price(gas_day, sap + margin) and sell = marginal_sell_price(gas_day, sap - margin)))
 
 -- A trade nomination still waiting: not part of an effective pair, not
 -- rejected, not withdrawn.
@@ -704,15 +725,15 @@ transformation determine_fallback_sap(gas_day: Date, precision):
 transformation issue_statement(shipper, gas_day: Date, policy):
     require agent: SettlementAgent(actor)
     require actions_complete: ActionsComplete(gas_day)
-    require first_or_stale: not CurrentStatement(shipper, gas_day, _) or (CurrentStatement(shipper, gas_day, current) and Statement(statement: current, sap_version: used, ..) and stale(used))
+    require first_or_out_of_date: not CurrentStatement(shipper, gas_day, _) or (CurrentStatement(shipper, gas_day, current) and out_of_date(current))
     bind CurrentSap(gas_day, version)
     require sap_not_stale: not stale(version)
     bind SapDetermination(version, gas_day, sap, _)
     bind default_smp_in_force_on(#nbp, gas_day, margin)
     bind Imbalance(imbalance_id, shipper, gas_day, imbalance)
     bind ChargingPolicy(policy, quantum)
-    let smp_buy = if(NgBuyAction(_, gas_day, _), max(sap + margin, max(b | NgBuyAction(_, gas_day, b))), sap + margin)
-    let smp_sell = if(NgSellAction(_, gas_day, _), min(sap - margin, min(s | NgSellAction(_, gas_day, s))), sap - margin)
+    let smp_buy = marginal_buy_price(gas_day, sap + margin)
+    let smp_sell = marginal_sell_price(gas_day, sap - margin)
     let charging_price = if(0 < imbalance, round(smp_sell, quantum), round(smp_buy, quantum))
     let cash_flow = imbalance * charging_price
     let statement = new Subject()
@@ -723,11 +744,11 @@ transformation issue_statement(shipper, gas_day: Date, policy):
     admit CurrentStatement(shipper, gas_day, statement)
 
 
--- Which current statements need review: those whose SAP no longer
--- matches the evidence, directly or through the days it leaned on. It is
--- read, never stored, so it can never fall out of step with the record.
+-- Which current statements need review: those the evidence now on the
+-- record would price differently. It is read, never stored, so it can
+-- never fall out of step with the record.
 derived NeedsReview(statement):
-    over CurrentStatement(_, _, statement) and Statement(statement: statement, sap_version: used, ..) and stale(used)
+    over CurrentStatement(_, _, statement) and out_of_date(statement)
 
 -- The rate the nomination in force implies, read from the chain that led
 -- to it: the rate from its effective hour to the end of the day. Before
