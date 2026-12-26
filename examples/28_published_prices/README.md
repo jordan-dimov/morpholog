@@ -17,6 +17,7 @@ What this governs: a document with one bad row changes nothing, a short day is r
 | `Publisher(publisher)` | Who may publish. |
 | `DayLength(day, slots)` | How many slots the day has, from the calendar. Append only. |
 | `Document(document, day, publisher)` | A document taken into the record. Append only. |
+| `DocumentPrice(document, slot, price)` | The price a document gave a slot, whether or not it was news. One for each slot. Append only. |
 | `Published(day)` | The day's first full set of prices is in. Append only. |
 | `SlotPrice(day, slot, revision, price, document)` | What a document said of one slot. Append only. |
 | `PriceInForce(day, slot, revision, price)` | The latest price of a slot. It moves when a correction lands. |
@@ -31,7 +32,7 @@ What this governs: a document with one bad row changes nothing, a short day is r
 | Acts | |
 | --- | --- |
 | `publish(document, day, prices)` | The day's first document, whole. |
-| `correct(document, day, prices)` | New prices for some slots, or the whole day again. |
+| `correct(document, day, prices)` | New prices for some slots, or the whole day again, in a document not taken before. |
 
 ## The rows
 
@@ -54,7 +55,11 @@ PublishRequest("epex-1", day, [PublishPricesItem(slot=Decimal(1), price=Decimal(
 
 **A refusal says which row.** `slot_is_in_the_day` fails with `slot`, `price` and the row's `index`, counted from 0 as in the JSON. A rule about the rows together, such as `a_published_day_is_whole`, names no row, because no one row is at fault.
 
-**A row cannot see an earlier row of its own act.** Every row is judged against the record as it stood when the act began. So two prices for one slot in one document are refused, where two documents would make two revisions.
+**A row cannot see an earlier row of its own act.** Every row is judged against the record as it stood when the act began. So two prices for one slot in one document are refused, even when one of them is the price in force. Two documents would make two revisions.
+
+**A document is taken once.** A copy of an old correction that arrives after a newer one is refused by `document_is_new`, so it cannot put the old price back. A new document may restore an old price.
+
+This does not cover an older document that arrives for the first time after a newer one. Documents count in the order they arrive, so its prices take over. To refuse it, the document would have to carry the publisher's own number or time of issue, and these do not.
 
 **The order of the rows** changes neither whether the act is admitted nor the claims it leaves. It does decide which of several bad rows is reported, and the log keeps the order that was sent.
 
