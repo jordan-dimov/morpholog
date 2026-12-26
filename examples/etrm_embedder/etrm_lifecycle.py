@@ -45,14 +45,6 @@ DESK = "middle_office"
 TRADER = "trader"
 SETTLEMENT_DAY = date(2026, 6, 30)
 
-# The friction this lifecycle still hits, printed at the end.
-READ_SURFACE_FRICTION = (
-    "The targeted read stops at predicate granularity: picking THIS trade's pointer "
-    "out of `inspect claims --predicate CurrentOfficialPrice` is client-side "
-    "filtering. Fine at this scale; argument-level selection awaits an example with "
-    "a book big enough to force it."
-)
-
 
 class Unexpected(Exception):
     """The record answered in a way this narrative does not allow for."""
@@ -103,22 +95,20 @@ def act(morph: Morpholog, request: Request, actor: str) -> envelopes.Committed:
 def in_force_price(
     morph: Morpholog, as_of: str | None = None
 ) -> models.CurrentOfficialPriceClaim:
-    """The trade's in-force pointer, read back through the typed model. A
-    bare `next` is right here: the programme's uniqueness rule means the
-    record cannot hold two pointers for one trade."""
-    claims = morph.claims_named("CurrentOfficialPrice", as_of=as_of)
-    pointers = (models.CurrentOfficialPriceClaim.from_named(c.args) for c in claims)
-    return next(p for p in pointers if p.trade == TRADE)
+    """The trade's in-force pointer, read back through the typed model. It
+    unpacks exactly one: the programme's uniqueness rule means the record
+    cannot hold two pointers for one trade."""
+    [pointer] = morph.claims_named(
+        "CurrentOfficialPrice", as_of=as_of, where={"trade": TRADE}
+    )
+    return models.CurrentOfficialPriceClaim.from_named(pointer.args)
 
 
 def official_price(morph: Morpholog, price_id: str) -> models.OfficialPriceClaim:
-    figures = (
-        models.OfficialPriceClaim.from_named(c.args)
-        for c in morph.claims_named("OfficialPrice")
+    [figure] = morph.claims_named(
+        "OfficialPrice", where={"trade": TRADE, "official_price_id": price_id}
     )
-    return next(
-        f for f in figures if f.trade == TRADE and f.official_price_id == price_id
-    )
+    return models.OfficialPriceClaim.from_named(figure.args)
 
 
 def terms_timeline(
@@ -250,11 +240,6 @@ def lifecycle(morph: Morpholog) -> None:
             f"    worklist: terms {terms.version_id} (qty {terms.quantity}, "
             f"effective {terms.effective_from}) postdates the settlement made under v1"
         )
-
-    print(
-        "\n--- interface friction this lifecycle still hits ---\n"
-        f"  {READ_SURFACE_FRICTION}"
-    )
 
 
 def main() -> int:
