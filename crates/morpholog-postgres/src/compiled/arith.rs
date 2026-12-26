@@ -49,6 +49,12 @@ fn time_arithmetic() -> CompileReason {
     }
 }
 
+fn a_digest() -> CompileReason {
+    CompileReason::Construct {
+        construct: "a digest",
+    }
+}
+
 fn across_flavours(what: &str) -> CompileReason {
     CompileReason::UnvalidatedShape {
         detail: format!("{what} across value flavours"),
@@ -324,19 +330,20 @@ fn render(
             let l = render(left, env, ctx, sums)?;
             let r = render(right, env, ctx, sums)?;
             within_budget(&[&l, &r])?;
-            if ctx.live && (matches!(op, ArithOp::Div | ArithOp::Mod) || l.rat || r.rat) {
-                rat_arith(*op, &l, &r)
+            let held = if !ctx.live {
+                Held::Decimal
+            } else if matches!(op, ArithOp::Div | ArithOp::Mod) || l.rat || r.rat {
+                Held::Fraction
             } else {
-                arith(*op, &l, &r, ctx.live)
-            }
+                Held::Budget
+            };
+            arith(*op, &l, &r, held)
         }
         ValueExpr::Call { builtin, args } => {
             // A digest is not arithmetic: refused as itself, before its
             // arguments are read as decimals.
             if matches!(builtin, Builtin::Digest | Builtin::DigestSet) {
-                return Err(CompileReason::Construct {
-                    construct: "a digest",
-                });
+                return Err(a_digest());
             }
             let mut rendered = Vec::with_capacity(args.len());
             for arg in args {
@@ -345,11 +352,8 @@ fn render(
             within_budget(&rendered.iter().collect::<Vec<_>>())?;
             // A live view's `round` is exact: its multiple need not be a
             // decimal, and no kernel stands behind the view to decide.
-            if rendered.iter().any(|d| d.rat) || (ctx.live && *builtin == Builtin::Round) {
-                rat_call(*builtin, &rendered)
-            } else {
-                call(*builtin, &rendered)
-            }
+            let rat = rendered.iter().any(|d| d.rat) || (ctx.live && *builtin == Builtin::Round);
+            call(*builtin, &rendered, rat)
         }
         // The body under the frame its arguments give, as the kernel
         // evaluates it.
@@ -523,72 +527,16 @@ fn within_budget(operands: &[&Dd]) -> Result<(), CompileReason> {
     Ok(())
 }
 
-fn exact(sql: &str) -> String {
-    format!("morpholog.decimal_exact_v1({sql})")
-}
-
-/// The kernel's operator table over decimals and quantities, with the
-/// units the values carry.
-/// `live`: a live view's value, with no kernel to hand an inexact
-/// binding to. Its `+ - *` stay exact `numeric`, held only to the
-/// budget, and only the value kept must be a decimal.
-fn arith(op: ArithOp, l: &Dd, r: &Dd, live: bool) -> Result<Dd, CompileReason> {
-    use Flavour::{Bare, Unit};
-    let exact = |sql: &str| {
-        if live {
-            format!("morpholog.dec_budget_v1({sql})")
-        } else {
-            exact(sql)
-        }
-    };
-    let (xa, xu, ya, yu) = (&l.amount, &l.unit, &r.amount, &r.unit);
-    let flavour = match (op, l.flavour, r.flavour) {
-        (_, Bare, Bare) => Bare,
-        (ArithOp::Add | ArithOp::Sub, Unit, Unit) | (ArithOp::Mul | ArithOp::Div, Unit, Bare) => {
-            Unit
-        }
-        (ArithOp::Mul, Bare, Unit) => Unit,
-        (ArithOp::Div, Unit, Unit) => Bare,
-        _ => return Err(across_flavours("arithmetic")),
-    };
-    let (amount, unit) = match op {
-        ArithOp::Add | ArithOp::Sub => {
-            let sign = if op == ArithOp::Add { "+" } else { "-" };
-            (
-                format!(
-                    "(CASE WHEN ({xu}) IS NOT DISTINCT FROM ({yu}) THEN {} END)",
-                    exact(&format!("({xa}) {sign} ({ya})"))
-                ),
-                xu.clone(),
-            )
-        }
-        ArithOp::Mul => (
-            format!(
-                "(CASE WHEN ({xu}) IS NULL OR ({yu}) IS NULL THEN {} END)",
-                exact(&format!("({xa}) * ({ya})"))
-            ),
-            format!("COALESCE({xu}, {yu})"),
-        ),
-        ArithOp::Div => (
-            format!(
-                "(CASE WHEN ({yu}) IS NULL OR ({xu}) = ({yu}) THEN morpholog.rat_decimal_v1(morpholog.rat_div_v1(morpholog.rat_v1({xa}), morpholog.rat_v1({ya}))) END)"
-            ),
-            format!("(CASE WHEN ({yu}) IS NULL THEN {xu} END)"),
-        ),
-        ArithOp::Mod => (
-            format!(
-                "(CASE WHEN ({xu}) IS NULL AND ({yu}) IS NULL AND ({ya}) <> 0 THEN {} END)",
-                exact(&format!("mod({xa}, {ya})"))
-            ),
-            NO_UNIT.to_string(),
-        ),
-    };
-    Ok(Dd {
-        amount,
-        unit,
-        flavour,
-        rat: false,
-    })
+/// How an amount is held while it is computed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// A decision's `numeric`, NULL where no decimal holds the result.
+    Decimal,
+    /// A live view's `numeric`: exact, held only to the budget. Only the
+    /// value kept must be a decimal.
+    Budget,
+    /// A live view's exact fraction, NULL past the budget.
+    Fraction,
 }
 
 /// A decimal amount as an exact fraction; an exact one as it is.
@@ -600,145 +548,131 @@ fn as_rat(d: &Dd) -> String {
     }
 }
 
-/// The kernel's operator table, exactly: `arith`'s units, with each
-/// amount an exact fraction. NULL past the budget and on a zero divisor,
-/// as the kernel errs.
-fn rat_arith(op: ArithOp, l: &Dd, r: &Dd) -> Result<Dd, CompileReason> {
-    let shape = arith(op, l, r, true)?;
-    let (xu, yu) = (&l.unit, &r.unit);
-    let (x, y) = (as_rat(l), as_rat(r));
-    let amount = match op {
-        ArithOp::Add | ArithOp::Sub => {
-            let f = if op == ArithOp::Add { "add" } else { "sub" };
-            format!(
-                "(CASE WHEN ({xu}) IS NOT DISTINCT FROM ({yu}) THEN morpholog.rat_{f}_v1({x}, {y}) END)"
-            )
+/// The kernel's operator table over decimals and quantities: which kinds
+/// an operation takes, what it gives, and which units it needs. Only the
+/// amount depends on how it is held.
+fn arith(op: ArithOp, l: &Dd, r: &Dd, held: Held) -> Result<Dd, CompileReason> {
+    use Flavour::{Bare, Unit};
+    let flavour = match (op, l.flavour, r.flavour) {
+        (_, Bare, Bare) => Bare,
+        (ArithOp::Add | ArithOp::Sub, Unit, Unit) | (ArithOp::Mul | ArithOp::Div, Unit, Bare) => {
+            Unit
         }
-        ArithOp::Mul => format!(
-            "(CASE WHEN ({xu}) IS NULL OR ({yu}) IS NULL THEN morpholog.rat_mul_v1({x}, {y}) END)"
+        (ArithOp::Mul, Bare, Unit) => Unit,
+        (ArithOp::Div, Unit, Unit) => Bare,
+        _ => return Err(across_flavours("arithmetic")),
+    };
+    let (xu, yu) = (&l.unit, &r.unit);
+    let (units_fit, unit) = match op {
+        ArithOp::Add | ArithOp::Sub => (format!("({xu}) IS NOT DISTINCT FROM ({yu})"), xu.clone()),
+        ArithOp::Mul => (
+            format!("({xu}) IS NULL OR ({yu}) IS NULL"),
+            format!("COALESCE({xu}, {yu})"),
         ),
-        ArithOp::Div => format!(
-            "(CASE WHEN ({yu}) IS NULL OR ({xu}) = ({yu}) THEN morpholog.rat_div_v1({x}, {y}) END)"
+        ArithOp::Div => (
+            format!("({yu}) IS NULL OR ({xu}) = ({yu})"),
+            format!("(CASE WHEN ({yu}) IS NULL THEN {xu} END)"),
         ),
-        ArithOp::Mod => format!(
-            "(CASE WHEN ({xu}) IS NULL AND ({yu}) IS NULL THEN morpholog.rat_rem_v1({x}, {y}) END)"
+        ArithOp::Mod => (
+            format!("({xu}) IS NULL AND ({yu}) IS NULL"),
+            NO_UNIT.to_string(),
         ),
     };
+    let amount = match held {
+        Held::Fraction => fraction(op, l, r),
+        Held::Decimal => decimal(op, l, r, "morpholog.decimal_exact_v1"),
+        Held::Budget => decimal(op, l, r, "morpholog.dec_budget_v1"),
+    };
     Ok(Dd {
-        amount,
-        unit: shape.unit,
-        flavour: shape.flavour,
-        rat: true,
+        amount: format!("(CASE WHEN {units_fit} THEN {amount} END)"),
+        unit,
+        flavour,
+        rat: held == Held::Fraction,
     })
 }
 
-/// A builtin over an exact argument, as `call` over decimals: `abs`
-/// keeps the unit, `min` and `max` need one unit, `round` needs one too
-/// and gives the exact multiple.
-fn rat_call(builtin: Builtin, args: &[Dd]) -> Result<Dd, CompileReason> {
-    match (builtin, args) {
-        (Builtin::Abs, [x]) => Ok(Dd {
-            amount: format!("morpholog.rat_abs_v1({})", as_rat(x)),
-            unit: x.unit.clone(),
-            flavour: x.flavour,
-            rat: true,
-        }),
-        (Builtin::Min | Builtin::Max, [x, y]) => {
-            if x.flavour != y.flavour {
-                return Err(across_flavours("an extremum"));
-            }
-            let f = if builtin == Builtin::Min {
-                "min"
-            } else {
-                "max"
-            };
-            Ok(Dd {
-                amount: format!(
-                    "(CASE WHEN ({}) IS NOT DISTINCT FROM ({}) THEN morpholog.rat_{f}_v1({}, {}) END)",
-                    x.unit,
-                    y.unit,
-                    as_rat(x),
-                    as_rat(y)
-                ),
-                unit: x.unit.clone(),
-                flavour: x.flavour,
-                rat: true,
-            })
-        }
-        (Builtin::Round, [v, q]) => {
-            if v.flavour != q.flavour {
-                return Err(across_flavours("round"));
-            }
-            Ok(Dd {
-                amount: format!(
-                    "(CASE WHEN ({}) IS NOT DISTINCT FROM ({}) THEN morpholog.rat_round_v1({}, {}) END)",
-                    v.unit,
-                    q.unit,
-                    as_rat(v),
-                    as_rat(q)
-                ),
-                unit: v.unit.clone(),
-                flavour: v.flavour,
-                rat: true,
-            })
-        }
-        _ => Err(CompileReason::UnvalidatedShape {
-            detail: format!("builtin `{}` over an exact value", builtin.name()),
-        }),
+/// The exact fraction `op` gives, NULL on a zero divisor.
+fn fraction(op: ArithOp, l: &Dd, r: &Dd) -> String {
+    let f = match op {
+        ArithOp::Add => "add",
+        ArithOp::Sub => "sub",
+        ArithOp::Mul => "mul",
+        ArithOp::Div => "div",
+        ArithOp::Mod => "rem",
+    };
+    format!("morpholog.rat_{f}_v1({}, {})", as_rat(l), as_rat(r))
+}
+
+/// The `numeric` `op` gives where `within` allows it, NULL on a zero
+/// divisor. A quotient is the decimal that holds the exact one.
+fn decimal(op: ArithOp, l: &Dd, r: &Dd, within: &str) -> String {
+    let (x, y) = (&l.amount, &r.amount);
+    match op {
+        ArithOp::Add => format!("{within}(({x}) + ({y}))"),
+        ArithOp::Sub => format!("{within}(({x}) - ({y}))"),
+        ArithOp::Mul => format!("{within}(({x}) * ({y}))"),
+        ArithOp::Div => format!("morpholog.rat_decimal_v1({})", fraction(op, l, r)),
+        ArithOp::Mod => format!("{within}(mod({x}, nullif({y}, 0)))"),
     }
 }
 
 /// The builtins the kernel defines over decimals and quantities: `abs`
-/// keeps the unit, `min` and `max` need one unit and never skip a failed
-/// argument, `round` needs one unit and keeps it.
-fn call(builtin: Builtin, args: &[Dd]) -> Result<Dd, CompileReason> {
-    match (builtin, args) {
-        (Builtin::Abs, [x]) => Ok(Dd {
-            amount: format!("abs({})", x.amount),
-            unit: x.unit.clone(),
-            flavour: x.flavour,
-            rat: false,
-        }),
-        (Builtin::Min | Builtin::Max, [x, y]) => {
+/// keeps the unit; `min`, `max` and `round` need one unit and keep it,
+/// and never skip a failed argument. `rat`: over exact fractions.
+fn call(builtin: Builtin, args: &[Dd], rat: bool) -> Result<Dd, CompileReason> {
+    let (of_decimals, of_fractions, what) = match builtin {
+        Builtin::Abs => ("abs", "morpholog.rat_abs_v1", ""),
+        Builtin::Min => (
+            "morpholog.decimal_min_v1",
+            "morpholog.rat_min_v1",
+            "an extremum",
+        ),
+        Builtin::Max => (
+            "morpholog.decimal_max_v1",
+            "morpholog.rat_max_v1",
+            "an extremum",
+        ),
+        Builtin::Round => (
+            "morpholog.decimal_round_v2",
+            "morpholog.rat_round_v1",
+            "round",
+        ),
+        Builtin::PeriodIndex | Builtin::PeriodStartOf | Builtin::Periods => {
+            return Err(time_arithmetic());
+        }
+        Builtin::Digest | Builtin::DigestSet => return Err(a_digest()),
+    };
+    let f = if rat { of_fractions } else { of_decimals };
+    let amount = |d: &Dd| if rat { as_rat(d) } else { d.amount.clone() };
+    let (x, sql) = match args {
+        [x] if builtin == Builtin::Abs => (x, format!("{f}({})", amount(x))),
+        [x, y] if builtin != Builtin::Abs => {
             if x.flavour != y.flavour {
-                return Err(across_flavours("an extremum"));
+                return Err(across_flavours(what));
             }
-            let function = if builtin == Builtin::Min {
-                "morpholog.decimal_min_v1"
-            } else {
-                "morpholog.decimal_max_v1"
-            };
-            Ok(Dd {
-                amount: format!(
-                    "(CASE WHEN ({}) IS NOT DISTINCT FROM ({}) THEN {function}({}, {}) END)",
-                    x.unit, y.unit, x.amount, y.amount
+            (
+                x,
+                format!(
+                    "(CASE WHEN ({}) IS NOT DISTINCT FROM ({}) THEN {f}({}, {}) END)",
+                    x.unit,
+                    y.unit,
+                    amount(x),
+                    amount(y)
                 ),
-                unit: x.unit.clone(),
-                flavour: x.flavour,
-                rat: false,
-            })
+            )
         }
-        (Builtin::Round, [v, q]) => {
-            if v.flavour != q.flavour {
-                return Err(across_flavours("round"));
-            }
-            Ok(Dd {
-                amount: format!(
-                    "(CASE WHEN ({}) IS NOT DISTINCT FROM ({}) THEN morpholog.decimal_round_v2({}, {}) END)",
-                    v.unit, q.unit, v.amount, q.amount
-                ),
-                unit: v.unit.clone(),
-                flavour: v.flavour,
-                rat: false,
-            })
+        _ => {
+            return Err(CompileReason::UnvalidatedShape {
+                detail: format!("builtin `{}` with {} arguments", builtin.name(), args.len()),
+            });
         }
-        (Builtin::PeriodIndex | Builtin::PeriodStartOf | Builtin::Periods, _) => {
-            Err(time_arithmetic())
-        }
-        _ => Err(CompileReason::UnvalidatedShape {
-            detail: format!("builtin `{}` with {} arguments", builtin.name(), args.len()),
-        }),
-    }
+    };
+    Ok(Dd {
+        amount: sql,
+        unit: x.unit.clone(),
+        flavour: x.flavour,
+        rat,
+    })
 }
 
 /// The variables a computed value reads outside its sums, as tagged
