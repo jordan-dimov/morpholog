@@ -123,8 +123,13 @@ async fn apart(pool: &PgPool, program: &Arc<PgProgram>) -> (Uuid, (Uuid, Option<
 
 /// The same two where `halt` has taken its place in the log and not yet
 /// committed when `rest` begins and commits. A lock on the outbox holds
-/// `halt` there: its intent is the last thing it writes.
-async fn overlapping(pool: &PgPool, program: &Arc<PgProgram>) -> (Uuid, (Uuid, Option<EvalValue>)) {
+/// `halt` there: its intent is the last thing it writes. PostgreSQL may
+/// refuse one of them: where its statistics say the log is one page, the
+/// outbox's foreign key reads the whole log, and so the other's row.
+async fn overlapping(
+    pool: &PgPool,
+    program: &Arc<PgProgram>,
+) -> Result<(Uuid, (Uuid, Option<EvalValue>)), PgError> {
     let mut holder = pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE morpholog.outbox IN SHARE MODE")
         .execute(&mut *holder)
@@ -148,9 +153,10 @@ async fn overlapping(pool: &PgPool, program: &Arc<PgProgram>) -> (Uuid, (Uuid, O
         assert!(waited < 400, "halt never reached the outbox");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    let rest = act(pool, program, "rest", &["a", "lse"]).await.unwrap();
+    let rest = act(pool, program, "rest", &["a", "lse"]).await;
     holder.rollback().await.unwrap();
-    (halt.await.unwrap().unwrap().0, rest)
+    let halt = halt.await.unwrap();
+    Ok((halt?.0, rest?))
 }
 
 /// Every column of the log, with each transition named by its place, and
@@ -194,11 +200,19 @@ async fn one_record_can_come_of_two_decisions() {
     let mut records = Vec::new();
     let mut reads = Vec::new();
     for overlap in [false, true] {
-        let (pool, program) = set_up().await;
-        let (halt, (rest, read)) = if overlap {
-            overlapping(&pool, &program).await
-        } else {
-            apart(&pool, &program).await
+        let mut tries = 0;
+        let (pool, program, (halt, (rest, read))) = loop {
+            let (pool, program) = set_up().await;
+            let acts = if overlap {
+                overlapping(&pool, &program).await
+            } else {
+                Ok(apart(&pool, &program).await)
+            };
+            tries += 1;
+            match acts {
+                Err(PgError::SerializationFailure) if tries < 5 => {}
+                acts => break (pool, program, acts.unwrap()),
+            }
         };
         reads.push(read.expect("the trace shows the halts read"));
 
