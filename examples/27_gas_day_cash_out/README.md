@@ -96,7 +96,7 @@ The tests in `crates/morpholog-examples/tests/gas_day_cash_out.rs` walk the stor
 
 Two limits:
 
-- A statement names its SAP determination and its imbalance, but not which National Gas action, if any, set the SMP. Every action for the day is on the record, and the statement's SMP figures show which limb applied, but the action itself is not named. A late action is found by working the prices out again, so one that moves neither price flags nothing.
+- A statement names its SAP determination and its imbalance, but not which National Gas action, if any, set the SMP. Every action for the day is on the record, and the statement's SMP figures show which limb applied, but the action itself is not named. A late action is found by working the prices out again, so one that moves neither price flags nothing. A statement shows both prices, so a buy action that moves only the buy price also flags a shipper with a surplus, and the correction leaves the charge as it was.
 - The authorities rest on a trusted start: `appoint_operator` is first come, first served, so a deployment's first act must be its operator's. On a closed deployment each name can be asserted only by the logins granted it, so a shipper's login cannot act as the operator or a receiver, and cannot appoint a receipt authority or record a receipt for itself.
 
 The renominations leave out the 15-minute lead time of very large daily-metered sites (every site here takes the hour), the network's own NDM renominations, the deemed approval of C4.1.7, a "New Renomination" with no earlier nomination to revise, and revising a first nomination before its 13:00 deadline: a second first nomination for the day is refused.

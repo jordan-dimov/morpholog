@@ -268,9 +268,11 @@ define marginal_sell_price(gas_day, sap_less_margin) = (if(NgSellAction(_, gas_d
 -- now gives its day another marginal price: an action reported late, or a
 -- margin recorded late. It names its SAP but no action or margin, so the
 -- check works its prices out again. Evidence that moves neither price
--- leaves the statement alone. The code does not say what late evidence
--- does to a charge already made: this is the example's own reading
--- (`example_late_evidence_v1`).
+-- leaves the statement alone. A statement shows both prices, so it is out
+-- of date when either has moved, even the one its shipper does not pay:
+-- the correction then shows the new price and the same charge. The code
+-- does not say what late evidence does to a charge already made: this is
+-- the example's own reading (`example_late_evidence_v1`).
 define out_of_date(statement):
     (Statement(statement: statement, sap_version: used, ..) and stale(used))
     or (Statement(statement: statement, gas_day: gas_day, sap_version: used, smp_buy: buy, smp_sell: sell, ..) and SapDetermination(used, gas_day, sap, _) and default_smp_in_force_on(#nbp, gas_day, margin) and not (buy = marginal_buy_price(gas_day, sap + margin) and sell = marginal_sell_price(gas_day, sap - margin)))

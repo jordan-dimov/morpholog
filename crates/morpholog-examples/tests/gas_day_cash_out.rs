@@ -1762,6 +1762,35 @@ fn a_margin_recorded_late_flags_the_statement_it_reprices() {
     );
 }
 
+/// A statement shows both of the day's prices. A late buy action moves
+/// one that a shipper with a surplus is not charged at, so the statement
+/// is out of date, and its correction leaves the charge as it was.
+#[test]
+fn a_late_action_on_the_price_a_shipper_does_not_pay_still_flags_its_statement() {
+    let day = "2026-10-11";
+    let before = one_of_two_charged(1_000_000);
+    let original = statements(&before).pop().unwrap();
+    let mut s = accept(
+        before,
+        "report_buy_action",
+        "market_data",
+        vec![subj("ng_buy_late"), date(day), dec_str("3.5")],
+    );
+    assert_eq!(needs_review(&s)[0].args, vec![original.args[0].clone()]);
+
+    s = statement(s, "shipper_a", day, CHARGING);
+    let correction = statements(&s).into_iter().find(|r| *r != original).unwrap();
+    assert_eq!(
+        figures(&original),
+        ["3.0771", "2.9229", "2.9229", "2922900"].map(dec_str)
+    );
+    assert_eq!(
+        figures(&correction),
+        ["3.5", "2.9229", "2.9229", "2922900"].map(dec_str)
+    );
+    assert!(needs_review(&s).is_empty());
+}
+
 /// A late report that moves neither price of the day leaves its statements
 /// alone: an action inside the margin, one of another day, and a margin
 /// from the next day on.
