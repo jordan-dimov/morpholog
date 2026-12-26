@@ -466,7 +466,8 @@ predicate Posting(posting: Subject, account: Subject, amount: Decimal)
     append only
 
 -- The current one of a lineage, replaced through a lineage claim that
--- may not fork.
+-- may not fork. It may loop, so an act that names the replacement's id
+-- also needs a gate that the id is unused.
 predicate CurrentPrice(trade: Subject, price_id: Subject)
     current pointer by (trade)
     superseded via PriceSupersedes

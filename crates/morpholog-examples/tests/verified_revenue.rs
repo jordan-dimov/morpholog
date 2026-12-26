@@ -124,6 +124,20 @@ fn a_correction_extends_only_an_admitted_figure_not_yet_corrected() {
         );
         refused_by(&reason, "prior_figure_not_yet_superseded");
     }
+    // Nor does an old figure come back as its successor's correction, or a
+    // figure as its own: the chain would loop, and could never be corrected
+    // again.
+    for args in [
+        correct(91, "ver_001", "ver_002"),
+        correct(88, "ver_002", "ver_002"),
+    ] {
+        let reason = ex().must_reject(
+            &verified_revenue::correct_independent_verification(),
+            args,
+            &pre,
+        );
+        refused_by(&reason, "new_figure_id_unused");
+    }
 }
 
 #[test]
