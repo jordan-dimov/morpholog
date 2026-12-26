@@ -183,9 +183,10 @@ if [ -z "${DATABASE_URL:-}" ]; then
 fi
 ./scripts/test_lanes.sh
 
-TARGET_DIR=$(cargo metadata --format-version 1 --no-deps \
-    | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
-export TARGET_DIR
+# Built before the steps below start, since they run at once and share it.
+step 'the CLI the remaining checks run'
+cli=$(./scripts/shared/built_cli.sh)
+echo "  $cli"
 
 # ----------------------------------------------------------------
 # `morpholog check` on every .morph file in the tree.
@@ -196,11 +197,9 @@ export TARGET_DIR
 # catches a stale .morph file even when DATABASE_URL is unset (and
 # the cli test suite is therefore skipped). The `find` picks up
 # any .morph elsewhere in the tree too, such as the CLI's test
-# fixtures. Each file is checked by the binary the tests built, all
-# at once.
+# fixtures. All the files are checked at once.
 # ----------------------------------------------------------------
 morph_files() {
-    cargo build --quiet --locked -p morpholog-cli
     local files
     files=$(find . -name '*.morph' -not -path './target/*' | sort)
     if [ -z "$files" ]; then
@@ -208,7 +207,7 @@ morph_files() {
         return
     fi
     printf '%s\n' "$files" | xargs -P "$(nproc)" -I{} sh -c \
-        'echo "  $1"; "$2/debug/morpholog" check "$1"' _ {} "$TARGET_DIR"
+        'echo "  $1"; "$2" check "$1"' _ {} "$cli"
 }
 
 # ----------------------------------------------------------------
@@ -232,7 +231,7 @@ python_client() {
     elif ! command -v psql >/dev/null 2>&1; then
         echo '  psql not on PATH; skipping the worked-embedder run.'
     else
-        MORPHOLOG_BIN="$TARGET_DIR/debug/morpholog" \
+        MORPHOLOG_BIN="$cli" \
             DATABASE_URL="$DATABASE_URL" \
             python3 examples/etrm_embedder/etrm_lifecycle.py >/dev/null
         echo '  worked embedder lifecycle ran end to end.'

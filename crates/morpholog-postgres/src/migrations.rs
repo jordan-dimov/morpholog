@@ -13,7 +13,9 @@
 
 use crate::error::{PgError, classify, classify_checked_query};
 use crate::history::RespeltClaim;
-use crate::migration_lock::{LockPolicy, take_migration_lock, try_and_roll_back};
+use crate::migration_lock::{
+    LockPolicy, MIGRATION_LOCK_KEY, take_migration_lock, try_and_roll_back,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{Connection as _, PgPool};
 
@@ -117,6 +119,11 @@ pub(crate) const MIGRATIONS: &[(i32, &str, &str)] = &[
         44,
         "no_migration_progress",
         include_str!("../sql/migrations/044_no_migration_progress.sql"),
+    ),
+    (
+        45,
+        "audit_order_generation",
+        include_str!("../sql/migrations/045_audit_order_generation.sql"),
     ),
 ];
 
@@ -536,6 +543,41 @@ pub async fn apply_migrations_with(
     apply_migrations_paused(pool, policy, async {}).await
 }
 
+/// What a migration makes belongs to the login that ran it. When that is
+/// not the owner, a superuser most often, the owner could not use the new
+/// objects, and neither could a function of the owner's. So everything in
+/// the schema that belongs to this login goes to the owner.
+///
+/// It assumes two things: the `morpholog` schema holds Morpholog's objects
+/// alone, and its owner is the role that owns `morpholog.audit`, the one
+/// that ran `init`. An index and a table's own sequence follow the table.
+const HAND_TO_THE_OWNER: &str = "DO $$
+DECLARE
+    keeper regrole := (SELECT relowner FROM pg_class WHERE oid = 'morpholog.audit'::regclass);
+    runner oid := (SELECT oid FROM pg_roles WHERE rolname = current_user);
+    statement text;
+BEGIN
+    FOR statement IN
+        SELECT format('ALTER %s %s OWNER TO %s',
+                      CASE relkind WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'v' THEN 'VIEW'
+                                   WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END,
+                      c.oid::regclass, keeper)
+          FROM pg_class c
+         WHERE relnamespace = 'morpholog'::regnamespace AND relkind IN ('r', 'm', 'v', 'S')
+           AND relowner = runner AND relowner <> keeper
+           AND NOT EXISTS (SELECT FROM pg_depend
+                            WHERE classid = 'pg_class'::regclass AND objid = c.oid
+                              AND relkind = 'S' AND deptype IN ('a', 'i'))
+        UNION ALL
+        SELECT format('ALTER ROUTINE %s OWNER TO %s', oid::regprocedure, keeper)
+          FROM pg_proc
+         WHERE pronamespace = 'morpholog'::regnamespace
+           AND proowner = runner AND proowner <> keeper
+    LOOP
+        EXECUTE statement;
+    END LOOP;
+END $$";
+
 /// [`apply_migrations_with`] pausing between its first look at the
 /// database and the lock: the seam a test uses to let another runner
 /// finish in between.
@@ -574,6 +616,12 @@ pub async fn apply_migrations_paused(
             .execute(&mut *tx)
             .await
             .map_err(classify)?;
+        // Before the version is recorded, so an upgrade cut short never
+        // counts as done while the owner is locked out.
+        sqlx::raw_sql(HAND_TO_THE_OWNER)
+            .execute(&mut *tx)
+            .await
+            .map_err(classify)?;
         sqlx::query!(
             "INSERT INTO morpholog.schema_migrations (version, name)
              VALUES ($1, $2) ON CONFLICT (version) DO NOTHING",
@@ -589,6 +637,20 @@ pub async fn apply_migrations_paused(
             name: name.to_string(),
         });
     }
+    // Again with nothing to apply, which mends a database an earlier
+    // release left divided. The statements of one message are one
+    // transaction, so a lock taken here lasts until the end of it; a run
+    // about to finish elsewhere is waited for, not an error.
+    let alone = if lock.is_none() {
+        format!("SELECT pg_advisory_xact_lock({MIGRATION_LOCK_KEY}); ")
+    } else {
+        String::new()
+    };
+    // Audited for AssertSqlSafe: constants alone.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{alone}{HAND_TO_THE_OWNER}")))
+        .execute(pool)
+        .await
+        .map_err(classify)?;
     if let Some(conn) = lock {
         conn.close().await.map_err(classify)?;
     }

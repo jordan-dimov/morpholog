@@ -51,11 +51,14 @@ on the live database.
    unset UPGRADE_DIR
    attempt=$(mktemp -d "$PWD/upgrade.XXXXXXXX") &&
      morpholog audit checkpoint --database-url "$DATABASE_URL" > "$attempt/before-upgrade.json" &&
-     pg_dump "$DATABASE_URL" > "$attempt/before-upgrade.sql" &&
+     pg_dump --exclude-table-data=morpholog.audit_order_txn "$DATABASE_URL" \
+       > "$attempt/before-upgrade.sql" &&
      export UPGRADE_DIR="$attempt" &&
      printf '%s\n' "$UPGRADE_DIR"
    ```
 
+   The table left out holds notes about open transactions, of no use in a
+   backup ([why](install.md#restoring-onto-another-cluster)).
    Stop on failure. Keep the printed path and export it as `UPGRADE_DIR`
    again if you change shells. If you sign checkpoints, sign this one too.
    Keep a copy of the checkpoint away from the database's host. If the old
@@ -101,6 +104,11 @@ on the live database.
    of each as the role that reads it live. Drop the trial database before
    you go on
    ([why it warns about roles](install.md#upgrading-an-existing-database)).
+   Restore as a superuser if the database has an extension the schema's
+   owner does not own, such as TimescaleDB: the owner's restore stops at
+   `must be owner of extension`.
+   In the trial, `migrate` warns that your roles also hold privileges in
+   the live database. That is expected.
    Skip step 6 in the trial, and any `roles move`: a role belongs to the
    whole server, so one made there outlives the trial database, and the live
    step 6 then refuses it. To rehearse role creation as well, use a
@@ -121,8 +129,15 @@ on the live database.
    listed statements, if any. A refusal here leaves earlier migrations in
    place. To return to the original release, restore its backup.
    Step 12 brings the generated views back. Then
-   `morpholog migrate --database-url "$DATABASE_URL"`. It re-applies the
-   privilege floor, so a narrowed grant takes effect here. It always ends
+   `morpholog migrate --database-url "$DATABASE_URL"`, as the schema's
+   owner. A superuser can run it too: what it makes goes to the owner. If
+   the owner is refused with `permission denied`, someone else ran an
+   earlier upgrade. Run `migrate` once with that login, and the owner gets
+   what it made. It re-applies the
+   privilege floor, so a narrowed grant takes effect here. It may note that
+   the deployment is open: that is not new, and closing it is
+   [a separate decision](embedder-integration.md#closing-a-deployment), not
+   part of the upgrade. It always ends
    with a hint to run `provision indexes --check`: it cannot see the
    programmes, and a new binary can change what indexes they need with no
    migration at all. Step 10's exit code is the verdict.
@@ -151,16 +166,21 @@ on the live database.
    `migrate`: `morpholog provision baseline old.morph a.morph b.morph
    --database-url "$DATABASE_URL"`, with every programme file that
    admitted claims the database still holds, old versions included. A
-   database that only ever had one version of one programme can skip
-   this. Otherwise step 9's `check --database-url` fails and proposals
-   are refused until it is done. The refusal names the missing hashes, and
-   says when the record is older than the hashes and it takes
-   `--declare <reason>` as well
+   database that has only ever run one version of one programme can skip
+   this if the programme's hash is unchanged and all its remaining
+   claims were admitted under that hash. Otherwise ask step 9's
+   `check --database-url`: where it fails, that programme's proposals are
+   refused until this is done. The refusal names the missing hashes, and says when the record
+   is older than the hashes and it takes `--declare <reason>` as well.
+   It takes `--declare` too for a programme whose hash the release
+   moved, since no file gives the old one: run `morpholog hash a.morph`
+   with the old binary and the new, and compare
    ([a programme must fit to commit](embedder-integration.md#a-programme-must-fit-to-commit)).
 9. On every upgrade, `morpholog check` each programme you serve,
    unchanged, on the copy, and each one a receipt you keep was decided
    under. A release can refuse a programme the last one accepted without
-   moving the semantics version, and a programme it refuses cannot be
+   moving the semantics version (v0.0.25 refuses a `xor` with a side that
+   binds a name), and a programme it refuses cannot be
    prepared by it again: verify that programme's receipts with the
    release that accepted it. When the release notes say the semantics
    version moved, run the rest of the table too. Each check answers a
@@ -240,7 +260,11 @@ stays](embedder-integration.md#when-the-programme-changes-and-the-ledger-stays).
    committed proposal re-decided under the whole new programme, gates
    included. A `require` added since the commit is the usual finding,
    and `evaluate` does not see it. The exit code says a report was
-   produced; `totals` is the verdict.
+   produced; `totals` is the verdict. All `same` does not show that the
+   change is safe: a limit raised by mistake from 50 to 500 reads `same`,
+   because the orders it would now let in were refused and are not
+   replayed. So also `explain` an act that must still be refused, just
+   past each limit you changed.
 5. `morpholog hash new.morph`. The hash moves with the rules, and a
    generated client pinned to the old hash refuses the new programme:
    `morpholog generate python-client new.morph --out <package> --check`,
@@ -293,6 +317,12 @@ what is not pinned](embedder-integration.md#stability-and-what-is-not-pinned),
    so `passes` alone is not a trusted time. Keep the pack and a binary
    of the release that wrote it: only that release's verifiers read its
    format.
+
+`audit verify` keeps the claims held now in memory, so it needs more as
+they grow: about 730 MB at 1.3 million short claims, and 0.4 GB for each
+million more. Large acts add to that, since it reads the log 1,024 rows at
+a time. It can run on any machine that reaches the database.
+`audit verify-pack` reads one line at a time and stays small.
 
 ## Keeping as-of reads fast
 

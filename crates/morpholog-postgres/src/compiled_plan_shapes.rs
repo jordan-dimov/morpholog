@@ -1505,6 +1505,107 @@ transformation bill(invoice, customer, amount: Decimal):
     }
 }
 
+/// An `if` computed the totals of the branch it did not choose (#831), and
+/// a lookup those of a default it did not need. Each view here reads the
+/// notes of a line only where the line is over-allocated, or has no set
+/// figure.
+#[tokio::test]
+async fn a_branch_that_is_not_chosen_reads_nothing() {
+    const LINES: &str = "program lines
+predicate Line(line: Subject)
+predicate Alloc(line: Subject, q: Decimal)
+predicate Note(line: Subject, note: Subject, a: Decimal)
+predicate Fixed(line: Subject, a: Decimal)
+    unique by (line)
+define crowded(line):
+    Alloc(line, q) and q > 10
+predicate Whole(line: Subject, v: Decimal)
+predicate Second(line: Subject, v: Decimal)
+predicate Within(line: Subject, v: Decimal)
+predicate Nested(line: Subject, v: Decimal)
+predicate Most(line: Subject, v: Decimal)
+predicate Default(line: Subject, v: Decimal)
+derived Whole(line):
+    over Line(line)
+    value v = if(sum(q | Alloc(line, q)) > 10, sum(a | Note(line, _, a)), 0)
+derived Second(line):
+    over Line(line)
+    value v = if(not crowded(line), 0, sum(a | Note(line, _, a)))
+derived Within(line):
+    over Line(line)
+    value v = 1 + 2 * if(crowded(line), sum(a | Note(line, _, a)) / 3, 0)
+derived Nested(line):
+    over Line(line)
+    value v = if(crowded(line), if(sum(a | Note(line, _, a)) > 1, 1, 2), 0)
+derived Most(line):
+    over Line(line)
+    value v = if(crowded(line), max(a | Note(line, _, a)), 0)
+derived Default(line):
+    over Line(line)
+    value v = value Fixed(line, _) default sum(a | Note(line, _, a))
+transformation open(line):
+    admit Line(line)
+";
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let program = morpholog_surface::parse_program(LINES).expect("parses");
+    let subject = |v: String| json!({"type": "subject", "value": v});
+    let decimal = |v: i32| json!({"type": "decimal", "value": v.to_string()});
+    let mut rows = Vec::new();
+    for l in 0..20 {
+        let line = subject(format!("l{l}"));
+        rows.push(json!(["Line", [line]]));
+        rows.push(json!(["Alloc", [line, decimal(l + 1)]]));
+        if l < 10 {
+            rows.push(json!(["Fixed", [line, decimal(l)]]));
+        }
+        for n in 0..20 {
+            rows.push(json!([
+                "Note",
+                [line, subject(format!("n{l}-{n}")), decimal(n)]
+            ]));
+        }
+    }
+    sqlx::query(
+        "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+         SELECT r ->> 0, r -> 1, gen_random_uuid() FROM jsonb_array_elements($1) r",
+    )
+    .bind(serde_json::Value::from(rows))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let validated = program.validated().unwrap();
+    assert!(apply(&pool, &validated).await.is_some(), "renders live");
+    let mut wrong = Vec::new();
+    for view in ["whole", "second", "within", "nested", "most", "default"] {
+        // Lines 0 to 9 choose the other branch, 10 to 19 the notes.
+        for (line, chosen) in [("l3", false), ("l13", true)] {
+            let plan = analyzed_plan(
+                &pool,
+                &format!("SELECT * FROM {SCHEMA}.\"{view}\" WHERE line = '{line}'"),
+                &[],
+            )
+            .await;
+            let mut read = 0.0;
+            executed_nodes(&plan, &mut |node| {
+                let conditions = ["Filter", "Index Cond", "Recheck Cond"];
+                if conditions.iter().any(|c| {
+                    node.get(*c)
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|text| text.contains("'Note'"))
+                }) {
+                    read += node["Actual Rows"].as_f64().unwrap()
+                        * node["Actual Loops"].as_f64().unwrap();
+                }
+            });
+            if (read > 0.0) != chosen {
+                wrong.push(format!("{view} of {line}: {read} notes read"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A page of ten orders took a hundred times as long as two (#970). Each
 /// value's error test stood in the view twice, and past a few keys
 /// PostgreSQL answered each copy by reading every line there is. Asked

@@ -253,8 +253,8 @@ pub enum Prop {
     Pre(Box<Prop>),
     Not(Box<Prop>),
     /// Exclusive or: exactly one operand holds. Evaluated as
-    /// `(left or right) and not (left and right)`, with the same bindings;
-    /// just a clearer spelling. Binary, because `a xor b xor c` would be
+    /// `(left or right) and not (left and right)`, which says so only
+    /// because neither operand may bind a name. Binary, because `a xor b xor c` would be
     /// ambiguous (exactly one, or odd parity), so chains nest.
     Xor(Box<Prop>, Box<Prop>),
     /// Value equality and inequality over two [`ValueExpr`] operands.
@@ -286,6 +286,19 @@ pub enum Prop {
     /// the right side to those two shapes, since every walker takes it
     /// as something that reads nothing but its own arguments.
     In(Term, ValueExpr),
+}
+
+impl Prop {
+    /// The proposition inside any leading `exists`. It matches exactly
+    /// when the whole does, so where only that is asked, as under a rule's
+    /// `not`, the names an `exists` keeps to itself can be read.
+    pub fn inside_exists(&self) -> &Prop {
+        let mut inside = self;
+        while let Prop::Exists { body, .. } = inside {
+            inside = body;
+        }
+        inside
+    }
 }
 
 /// A value expression. It *computes exactly one value* from a binding

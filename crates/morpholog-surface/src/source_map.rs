@@ -146,6 +146,7 @@ impl SourceMap {
             | ValidationError::NestingTooDeep { context }
             | ValidationError::UnboundVariable { context, .. }
             | ValidationError::BoundInSomeBranches { context, .. }
+            | ValidationError::XorBindsName { context, .. }
             | ValidationError::QuantifierNameInUse { context, .. }
             | ValidationError::UnresolvedDefinitionCall { context, .. }
             | ValidationError::DefinitionYieldsValue { context, .. }
@@ -262,9 +263,11 @@ impl SourceMap {
             Lint::SharedWriter { transformation, .. } => {
                 self.place(DeclKind::Transformation, transformation)
             }
-            // On the rule that holds the sum or the grid.
+            // On the rule that holds the sum, the grid or the name.
             Lint::WildcardedCallUnderSum { owner, .. }
+            | Lint::HiddenNameUnderSum { owner, .. }
             | Lint::OverlappingOrUnderSum { owner, .. }
+            | Lint::NameNotShared { owner, .. }
             | Lint::LargeGrid { owner, .. } => {
                 let (kind, name) = owner.rsplit_once('`')?.0.rsplit_once('`')?;
                 let kind = if kind.contains("transformation") {

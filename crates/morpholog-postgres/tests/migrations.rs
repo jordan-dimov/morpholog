@@ -1511,7 +1511,7 @@ async fn migration_040_counts_leases_from_zero_on_a_row_with_attempts() {
     .execute(&pool)
     .await
     .unwrap();
-    common::run_sql(&pool, common::UNDO_42).await;
+    common::run_sql(&pool, common::UNDO_42_ON).await;
 
     morpholog_postgres::apply_migrations(&pool).await.unwrap();
     let rows: Vec<(i32, i32)> =
@@ -1578,8 +1578,16 @@ async fn a_second_runner_is_refused_while_one_holds_the_lock() {
     let refused = morpholog_postgres::apply_migrations(&pool).await;
     let after_refusal = newest_recorded(&pool).await;
     assert!(lock(&mut holder, "pg_advisory_unlock").await);
-    drop(holder);
     let alone = morpholog_postgres::apply_migrations(&pool).await;
+    // With nothing to apply, a run waits for the other and then succeeds.
+    assert!(lock(&mut holder, "pg_try_advisory_lock").await);
+    let other = pool.clone();
+    let waiting = tokio::spawn(async move { morpholog_postgres::apply_migrations(&other).await });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let waited = !waiting.is_finished();
+    assert!(lock(&mut holder, "pg_advisory_unlock").await);
+    drop(holder);
+    let after_waiting = waiting.await.unwrap();
     pool.close().await;
     drop_database(&admin, &name).await;
 
@@ -1589,6 +1597,7 @@ async fn a_second_runner_is_refused_while_one_holds_the_lock() {
     );
     assert_eq!(after_refusal, BASELINE_VERSION, "it changed nothing");
     assert!(alone.unwrap().is_current());
+    assert!(waited && after_waiting.unwrap().is_current());
 }
 
 /// Another runner finishes between this one's first look at the database

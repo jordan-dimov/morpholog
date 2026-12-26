@@ -11,8 +11,8 @@ use crate::disciplines::append_only_predicates;
 use crate::fold;
 use crate::impact::ImpactPlan;
 use crate::ir::{
-    DeclaredKind, DefinitionName, Discipline, Intent, Invariant, InvariantOrigin, PredicateName,
-    Program, Prop, Stmt, Term, Value, ValueExpr, Var,
+    DeclaredKind, DefinitionName, Discipline, Intent, Invariant, InvariantOrigin, PredicateArgKind,
+    PredicateName, Program, Prop, Stmt, Term, Value, ValueExpr, Var,
 };
 use crate::prepared::PreparedProgram;
 use crate::state::EvalValue;
@@ -45,6 +45,25 @@ pub fn client_refuses_name(name: &str) -> bool {
     PYTHON_KEYWORDS.contains(&name) || PYTHON_CLIENT_MEMBERS.contains(&name)
 }
 
+/// What joins the two parts of a [`Lint::NameNotShared`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Joined {
+    And,
+    Implies,
+    Or,
+}
+
+/// What to write in place of a [`Lint::NameNotShared`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Remedy {
+    /// A spelling that ties the name, and changes what no other name means.
+    Write(String),
+    /// Bind the name before any part uses it.
+    BindFirst,
+    /// Two names: no one kind fits every use. The kinds the uses have.
+    Rename(Vec<PredicateArgKind>),
+}
+
 /// One lint finding. See the module doc for the error-vs-lint line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lint {
@@ -63,6 +82,27 @@ pub enum Lint {
         parameters: Vec<String>,
     },
 
+    /// A `sum` that takes its figure from a definition which leaves out a
+    /// name able to tell two claims apart: the `line` of `define
+    /// charge(invoice, amount): Line(line, invoice, amount)`. The call
+    /// yields each answer once, so two lines of one amount count as one.
+    /// `definition` is the one the sum calls, `pattern` the claim or
+    /// condition that can match twice with one answer, `fields` what it
+    /// leaves out. A hint, because counting them once can be what the
+    /// author means.
+    ///
+    /// Silent where the declared keys, an equality or "no later version"
+    /// leave one match for each answer, where the figure comes from
+    /// elsewhere, and for matches that differ only by the branch of an
+    /// `or`, which are meant to count once. `owner` as in
+    /// [`Lint::WildcardedCallUnderSum`].
+    HiddenNameUnderSum {
+        owner: String,
+        definition: String,
+        pattern: String,
+        fields: Vec<String>,
+    },
+
     /// A `sum` whose body holds an `or` whose branches can hold together.
     /// A disjunction keeps every branch's matches, so a row that
     /// satisfies two branches counts twice, and the total is not the one
@@ -76,6 +116,32 @@ pub enum Lint {
     /// [`Lint::WildcardedCallUnderSum`]; `disjunction` is the `or` as
     /// written.
     OverlappingOrUnderSum { owner: String, disjunction: String },
+
+    /// A name that two parts of a rule seem to share and do not:
+    /// `not Paid(o) implies not Shipped(o)`. A part that only answers yes
+    /// or no, or gives a figure, keeps the names it binds, so where
+    /// nothing has bound `o` before it, it asks about every `o` at once,
+    /// and the other `o` is another one. A hint, because the reading is
+    /// valid; `exists` says it on purpose, with a name of its own.
+    ///
+    /// Raised where a later conjunct binds the name, where both sides of
+    /// an implication use it and the left does not bind it, and where
+    /// another branch of an `or` uses it. Silent for two parts of an `and`
+    /// that both keep the name: `not A(x) and not B(x)` means what it seems
+    /// to. Silent for a `xor`, neither side of which may bind a name.
+    ///
+    /// `effect` is what the rule asks instead. `free_in_a_call` marks a
+    /// definition's parameter, read this way only where a call leaves it
+    /// unbound. `owner` as in
+    /// [`Lint::WildcardedCallUnderSum`].
+    NameNotShared {
+        owner: String,
+        name: String,
+        joined: Joined,
+        free_in_a_call: bool,
+        effect: String,
+        remedy: Remedy,
+    },
 
     /// An invariant whose antecedent positively references an
     /// append-only predicate and whose consequent positively requires a
@@ -334,6 +400,22 @@ impl std::fmt::Display for Lint {
                     named.join(" and ")
                 )
             }
+            Lint::HiddenNameUnderSum {
+                owner,
+                definition,
+                pattern,
+                fields,
+            } => {
+                let named: Vec<String> = fields.iter().map(|p| format!("`{p}`")).collect();
+                write!(
+                    f,
+                    "{owner} sums over `{definition}`, which leaves out {} of `{pattern}`: a call \
+                     counts each different answer once, so two that differ only there count as \
+                     one and the sum can come out too low. Pass it on as a parameter when each \
+                     must count",
+                    named.join(" and ")
+                )
+            }
             Lint::OverlappingOrUnderSum { owner, disjunction } => write!(
                 f,
                 "{owner} sums over `{disjunction}`, an `or` whose branches can hold together: a \
@@ -342,6 +424,52 @@ impl std::fmt::Display for Lint {
                  exclusive, or \
                  test the `or` under `exists` when any branch holding is what counts"
             ),
+            Lint::NameNotShared {
+                owner,
+                name,
+                joined,
+                free_in_a_call,
+                effect,
+                remedy,
+            } => {
+                let place = match joined {
+                    Joined::And => "in every part of this `and`",
+                    Joined::Implies => "on both sides of this implication",
+                    Joined::Or => "in every branch of this `or`",
+                };
+                write!(
+                    f,
+                    "in {owner}, `{name}` does not mean the same `{name}` {place}"
+                )?;
+                if *free_in_a_call {
+                    write!(f, " when a call leaves `{name}` unbound")?;
+                }
+                write!(f, ". {effect}. ")?;
+                match remedy {
+                    Remedy::Write(instead) => write!(
+                        f,
+                        "To ask it of each `{name}`, write `{instead}`; to keep the two apart, \
+                         rename one"
+                    ),
+                    Remedy::BindFirst => write!(
+                        f,
+                        "If one `{name}` is meant, bind it before any part uses it, with a claim \
+                         pattern that binds no other name they use; if not, rename one"
+                    ),
+                    Remedy::Rename(kinds) => {
+                        write!(f, "Its uses are of different kinds")?;
+                        // An equality alone can rule a kind out unnamed.
+                        if kinds.len() > 1 {
+                            let kinds: Vec<_> = kinds.iter().map(|k| format!("`{k}`")).collect();
+                            write!(f, " ({})", kinds.join(", "))?;
+                        }
+                        write!(
+                            f,
+                            ", so no one `{name}` can be meant: give each its own name"
+                        )
+                    }
+                }
+            }
             Lint::LargeGrid {
                 owner,
                 bound,
@@ -703,6 +831,7 @@ pub fn lints(prepared: &PreparedProgram) -> Vec<Lint> {
     wildcarded_call_findings(program, &definitions, &mut out);
     large_grid_findings(program, &mut out);
     overlapping_or_findings(program, &mut out);
+    crate::split_names::findings(program, definitions, &mut out);
     out
 }
 
@@ -740,8 +869,9 @@ fn wildcarded_call_findings(
     definitions: &crate::definitions::DefinitionTable<'_>,
     out: &mut Vec<Lint>,
 ) {
+    let mut conditions = crate::hidden_names::Conditions::new(program, *definitions);
     for (owner, declared, nodes) in rules(program) {
-        wildcarded_calls_of(&owner, declared, &nodes, definitions, out);
+        calls_under_sums_of(&owner, declared, &nodes, definitions, &mut conditions, out);
     }
 }
 
@@ -917,21 +1047,23 @@ fn exclusive_literal_branches(branches: &[Prop]) -> bool {
 /// wildcard-free call, `in`, `let` and `for` in the rule, wherever it
 /// stands, except inside another sum this one is not part of, whose
 /// names never reach it.
-fn wildcarded_calls_of<'a>(
+fn calls_under_sums_of<'a>(
     owner: &str,
     declared: &'a [Var],
     nodes: &[fold::Node<'a>],
     definitions: &crate::definitions::DefinitionTable<'_>,
+    conditions: &mut crate::hidden_names::Conditions<'_>,
     out: &mut Vec<Lint>,
 ) {
     struct Sum<'a> {
+        value: &'a ValueExpr,
         body: &'a Prop,
         binds: Vec<&'a Var>,
         holds: Vec<&'a Prop>,
     }
-    fn sum_body<'a>(node: fold::Node<'a>) -> Option<&'a Prop> {
+    fn sum_of<'a>(node: fold::Node<'a>) -> Option<(&'a ValueExpr, &'a Prop)> {
         match node {
-            fold::Node::Value(ValueExpr::Sum { body, .. }) => Some(body),
+            fold::Node::Value(ValueExpr::Sum { value, body, .. }) => Some((value, body)),
             fold::Node::Stmt(_)
             | fold::Node::Prop(_)
             | fold::Node::Value(_)
@@ -941,15 +1073,20 @@ fn wildcarded_calls_of<'a>(
     }
     let sums: Vec<Sum<'a>> = nodes
         .iter()
-        .filter_map(|node| sum_body(*node))
-        .map(|body| {
+        .filter_map(|node| sum_of(*node))
+        .map(|(value, body)| {
             let mut binds = Vec::new();
             let mut holds = Vec::new();
             fold::walk_prop(body, &mut |node| {
                 binding_sites(node, &mut binds);
-                holds.extend(sum_body(node));
+                holds.extend(sum_of(node).map(|(_, body)| body));
             });
-            Sum { body, binds, holds }
+            Sum {
+                value,
+                body,
+                binds,
+                holds,
+            }
         })
         .collect();
     let mut rule_binds: Vec<&Var> = Vec::new();
@@ -969,7 +1106,7 @@ fn wildcarded_calls_of<'a>(
             })
             .flat_map(|other| other.binds.iter().map(|v| std::ptr::from_ref(*v)))
             .collect();
-        let bound: BTreeSet<&Var> = declared
+        let bound: Vec<&Var> = declared
             .iter()
             .chain(
                 rule_binds
@@ -978,6 +1115,8 @@ fn wildcarded_calls_of<'a>(
                     .filter(|v| !hidden.contains(&std::ptr::from_ref(*v))),
             )
             .collect();
+        let mut amounts = BTreeSet::new();
+        crate::hidden_names::amounts(sum.value, &mut amounts);
         let mut calls = Vec::new();
         witness_calls(sum.body, &mut calls);
         for (name, args) in calls {
@@ -991,10 +1130,36 @@ fn wildcarded_calls_of<'a>(
                 .filter(|(_, arg)| matches!(arg, Term::Wildcard))
                 .map(|(param, _)| param.to_string())
                 .collect();
+            // What the call itself binds is not bound elsewhere.
+            let brings = |v: &Var| {
+                !bound.iter().any(|other| {
+                    *other == v
+                        && !args
+                            .iter()
+                            .any(|arg| matches!(arg, Term::Var(own) if std::ptr::eq(own, *other)))
+                })
+            };
+            if parameters.is_empty() {
+                let brings_the_amount = args
+                    .iter()
+                    .any(|arg| matches!(arg, Term::Var(v) if amounts.contains(v) && brings(v)));
+                if brings_the_amount
+                    && let Some(open) = conditions.hides(name)
+                    && seen.insert((name.as_str(), parameters))
+                {
+                    out.push(Lint::HiddenNameUnderSum {
+                        owner: owner.to_string(),
+                        definition: name.to_string(),
+                        pattern: open.pattern,
+                        fields: open.fields,
+                    });
+                }
+                continue;
+            }
             let brings_a_variable = args
                 .iter()
-                .any(|arg| matches!(arg, Term::Var(v) if !bound.contains(v)));
-            if parameters.is_empty() || !brings_a_variable {
+                .any(|arg| matches!(arg, Term::Var(v) if brings(v)));
+            if !brings_a_variable {
                 continue;
             }
             if seen.insert((name.as_str(), parameters.clone())) {

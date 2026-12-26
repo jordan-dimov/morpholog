@@ -320,6 +320,65 @@ transformation guard(line, floor: Decimal):
     admit LineGuard(line, floor)
 ";
 
+/// Totals and extremes of a value their own body does not bind (#1086).
+const OUTSIDE: &str = "program outside
+predicate Order(order: Subject, price: Decimal, fee: Decimal[EUR])
+predicate Line(order: Subject, line: Subject)
+predicate Plain(order: Subject, price: Decimal, total: Decimal)
+predicate Fees(order: Subject, fee: Decimal[EUR], total: Decimal[EUR])
+predicate Doubled(order: Subject, price: Decimal, total: Decimal)
+predicate Third(order: Subject, price: Decimal, total: Decimal)
+predicate Named(order: Subject, price: Decimal, total: Decimal)
+predicate Highest(order: Subject, price: Decimal, highest: Decimal)
+predicate Lowest(order: Subject, price: Decimal, lowest: Decimal)
+define twice(p) = (p * 2)
+derived Plain(order, price):
+    over Order(order, price, _)
+    value total = sum(price | Line(order, _))
+derived Fees(order, fee):
+    over Order(order, _, fee)
+    value total = sum(fee | Line(order, _))
+derived Doubled(order, price):
+    over Order(order, price, _)
+    value total = sum(price * 2 | Line(order, _))
+derived Third(order, price):
+    over Order(order, price, _)
+    value total = round(sum(price / 3 | Line(order, _)), 0.01)
+derived Named(order, price):
+    over Order(order, price, _)
+    value total = sum(twice(price) | Line(order, _))
+derived Highest(order, price):
+    over Order(order, price, _)
+    value highest = max(price | Line(order, _))
+derived Lowest(order, price):
+    over Order(order, price, _)
+    value lowest = min(price | Line(order, _))
+transformation open(order, price: Decimal, fee: Decimal[EUR]):
+    admit Order(order, price, fee)
+transformation line(order, line):
+    admit Line(order, line)
+";
+
+/// A figure chosen by a named condition, one branch of which compares a
+/// sum.
+const WAIVED: &str = "program waived
+predicate Order(order: Subject)
+predicate Line(order: Subject, amount: Decimal)
+predicate Waived(order: Subject)
+predicate Fee(order: Subject, fee: Decimal)
+define free(o):
+    Waived(o) or sum(a | Line(o, a)) < 100
+derived Fee(order):
+    over Order(order)
+    value fee = if(free(order), 0, 5)
+transformation open(order):
+    admit Order(order)
+transformation line(order, amount):
+    admit Line(order, amount)
+transformation waive(order):
+    admit Waived(order)
+";
+
 /// CTENEX's order status and InvenTree's line figures (#895): views a
 /// host reads one key at a time, and a decimal key that two claims spell
 /// with different scales.
@@ -613,6 +672,7 @@ pub(crate) fn programs() -> Vec<Program> {
         NAMED,
         DATED,
         TESTS,
+        WAIVED,
     ]
     .iter()
     .map(|s| morpholog_surface::parse_program(s).expect("fragment parses"))
@@ -2336,6 +2396,67 @@ async fn a_computed_target_is_the_kernels_figure() {
         let live: rust_decimal::Decimal = text.unwrap().parse().unwrap();
         assert_eq!(live.normalize().to_string(), expected, "{predicate}");
     }
+}
+
+/// No line, one line and three, for each figure of a value from outside
+/// the lines.
+#[tokio::test]
+async fn a_figure_of_a_value_from_outside_its_body_is_the_kernels() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(OUTSIDE).unwrap();
+    let validated = program.validated().unwrap();
+    for lines in [0, 1, 3] {
+        let mut claims = vec![claim_instance(
+            "Order",
+            &[subj("o"), dec(10), held_in("4", "EUR")],
+        )];
+        claims.extend(
+            (0..lines).map(|l| claim_instance("Line", &[subj("o"), subj(&format!("l{l}"))])),
+        );
+        let state = State::from_claims(claims);
+        assert_eq!(
+            agree(&pool, &validated, &state, &format!("{lines} lines")).await,
+            7
+        );
+    }
+    let total = |predicate| live_rows(&pool, &validated, predicate);
+    assert_eq!(total("Plain").await[0].0, ["o", "10", "30"]);
+    assert_eq!(total("Doubled").await[0].0, ["o", "10", "60"]);
+}
+
+/// The figure is the kernel's whichever branch frees the order, or none.
+#[tokio::test]
+async fn a_figure_chosen_by_an_or_that_compares_a_sum_is_the_kernels() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(WAIVED).unwrap();
+    let validated = program.validated().unwrap();
+    let mut claims = vec![claim_instance("Waived", &[subj("waived")])];
+    for (order, amount) in [
+        ("empty", None),
+        ("small", Some(99)),
+        ("large", Some(100)),
+        ("waived", Some(100)),
+    ] {
+        claims.push(claim_instance("Order", &[subj(order)]));
+        claims.extend(amount.map(|a| claim_instance("Line", &[subj(order), dec(a)])));
+    }
+    let state = State::from_claims(claims);
+    assert_eq!(agree(&pool, &validated, &state, "fees").await, 1);
+    let mut fees: Vec<Vec<String>> = live_rows(&pool, &validated, "Fee")
+        .await
+        .into_iter()
+        .map(|row| row.0)
+        .collect();
+    fees.sort();
+    assert_eq!(
+        fees,
+        [
+            ["empty", "0"],
+            ["large", "5"],
+            ["small", "0"],
+            ["waived", "0"]
+        ]
+    );
 }
 
 /// Where the kernel cannot compute a row's target, the view names

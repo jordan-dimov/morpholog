@@ -64,6 +64,7 @@ pub mod execution;
 mod explain;
 pub mod fold;
 mod guarantees;
+mod hidden_names;
 mod impact;
 mod ir;
 mod lint;
@@ -74,6 +75,7 @@ mod recursion;
 pub mod rehearse;
 pub mod schema;
 mod score;
+mod split_names;
 mod state;
 mod sums;
 mod validate;
@@ -116,8 +118,8 @@ pub use ir::{
     Subject, SumSeed, Term, Transformation, TransformationName, Unit, Value, ValueExpr, Var,
 };
 pub use lint::{
-    Lint, PYTHON_CLIENT_MEMBERS, PYTHON_KEYWORDS, SharedWriterPeer, client_refuses_name, lints,
-    shared_writer_lints,
+    Joined, Lint, PYTHON_CLIENT_MEMBERS, PYTHON_KEYWORDS, Remedy, SharedWriterPeer,
+    client_refuses_name, lints, shared_writer_lints,
 };
 pub use prepared::PreparedProgram;
 pub use propose::{
@@ -161,7 +163,7 @@ pub use validate::{ValidatedProgram, ValidationContext, ValidationError, Vocabul
 /// Version 1 is the first semantics recorded, not the semantics of
 /// everything before it. `runtime-semantics.md` lists what each version
 /// changed.
-pub const SEMANTICS_VERSION: u32 = 12;
+pub const SEMANTICS_VERSION: u32 = 13;
 
 #[cfg(test)]
 #[expect(

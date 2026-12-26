@@ -333,11 +333,6 @@ fn an_amendment_must_extend_a_clean_chain_of_distinct_versions() {
         &amend_refused(&pre, "tv1", "tv2", 120, "2026-01-15"),
         "trade_terms_unique_by_trade_effective_from",
     );
-    // tv1 reused as the new id would name a second, conflicting record.
-    refused_by_invariant(
-        &amend_refused(&pre, "tv1", "tv1", 120, "2026-02-01"),
-        "trade_terms_unique_by_version_id",
-    );
     // A terms quantity is positive.
     for qty in [-10, 0] {
         refused_by_invariant(
@@ -353,6 +348,14 @@ fn an_amendment_must_extend_a_clean_chain_of_distinct_versions() {
         refused_by_gate(
             &amend_refused(&amended, "tv1", new, qty, eff),
             "prior_version_not_yet_amended",
+        );
+    }
+    // Nor does it loop: tv1 cannot come back as an amendment of tv2, even
+    // with the very terms it was recorded with.
+    for (qty, eff) in [(100, "2026-01-15"), (130, "2026-03-01")] {
+        refused_by_gate(
+            &amend_refused(&amended, "tv2", "tv1", qty, eff),
+            "new_version_id_unused",
         );
     }
 }
@@ -412,6 +415,16 @@ fn correction_moves_the_pointer_and_leaves_history_and_settlements_standing() {
         &[subj("op2"), subj("op1")],
     ));
     assert!(settled(&post, 100, "s1", "op1", "2026-01-20"));
+
+    // op1 cannot come back as the correction of op2: the chain would loop,
+    // and the price could never be corrected again.
+    let reason = ex().must_reject_as(
+        &trade_lifecycle::correct_official_price(),
+        vec![subj("t1"), subj("op2"), subj("op1"), dec(52)],
+        "mo",
+        &post,
+    );
+    refused_by_gate(&reason, "new_price_id_unused");
 }
 
 #[test]

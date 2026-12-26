@@ -10,7 +10,7 @@
 
 ## Plan review
 
-<!-- For anything touching a pinned envelope, a migration, or a verifier verdict: what the plan review changed before code, or why none was needed. -->
+<!-- For anything touching a pinned envelope, a migration, or a verifier verdict: what the plan review changed before code, or why none was needed. For a new construct or builtin, or a change to what one means: the page written before the code (CONTRIBUTING.md, "Adding code"). -->
 
 ## Proof
 

@@ -261,6 +261,14 @@ pub(super) fn once(test: &str, alias: &str) -> String {
     format!("LATERAL (SELECT {test} AS e OFFSET 0) {alias}")
 }
 
+/// `test` computed once for the row: the item that computes it, and where
+/// to read it.
+pub(super) fn once_per_row(test: &str, ctx: &mut Ctx<'_>) -> (String, String) {
+    let alias = format!("l{}", ctx.counter);
+    ctx.counter += 1;
+    (once(test, &alias), format!("{alias}.e"))
+}
+
 /// The class of the first condition that holds, or NULL.
 fn first_of(failures: &[(String, &'static str)]) -> String {
     let arms: Vec<String> = failures
@@ -372,8 +380,14 @@ fn live_value(
                 (probe.condition, class)
             })
             .collect();
-        let chosen = live_value(then, kind, env, ctx, laterals)?;
-        let other = live_value(otherwise, kind, env, ctx, laterals)?;
+        let (once, holds) = once_per_row(&holds, ctx);
+        laterals.push(once);
+        let chosen = ctx.read_only_where(holds.clone(), |ctx| {
+            live_value(then, kind, env, ctx, laterals)
+        })?;
+        let other = ctx.read_only_where(format!("NOT {holds}"), |ctx| {
+            live_value(otherwise, kind, env, ctx, laterals)
+        })?;
         for (condition, class) in chosen.failures {
             failures.push((format!("({holds} AND {condition})"), class));
         }
@@ -406,7 +420,9 @@ fn live_value(
             let Some(default) = default else {
                 return Ok(lookup.or_nothing());
             };
-            let default = live_value(default, kind, env, ctx, laterals)?;
+            let default = ctx.read_only_where(lookup.none(), |ctx| {
+                live_value(default, kind, env, ctx, laterals)
+            })?;
             Ok(lookup.or(default))
         }
         ValueExpr::Extremum { op, value, body } => {
@@ -503,10 +519,14 @@ impl Lookup {
         ]
     }
 
+    fn none(&self) -> String {
+        format!("{}.n = 0", self.alias)
+    }
+
     /// With no default, no claim is a failure.
     fn or_nothing(self) -> LiveValue {
         let mut failures = self.found();
-        failures.push((format!("{}.n = 0", self.alias), "lookup_none"));
+        failures.push((self.none(), "lookup_none"));
         LiveValue {
             sql: format!("{}.v", self.alias),
             failures,
@@ -515,7 +535,7 @@ impl Lookup {
 
     /// The default is computed, and can fail, only where no claim matches.
     fn or(self, default: LiveValue) -> LiveValue {
-        let none = format!("{}.n = 0", self.alias);
+        let none = self.none();
         let mut failures = self.found();
         failures.extend(
             default
@@ -564,7 +584,7 @@ fn lookup_value(
     laterals.push(format!(
         "LATERAL (SELECT (array_agg({value}))[1] AS v, count(*) AS n, COALESCE(bool_or({foreign}), false) AS f FROM {} WHERE {}) {alias}",
         from_list(claim),
-        claim.conjunction()
+        ctx.where_read(claim.conjunction())
     ));
     Ok(Lookup { alias })
 }
@@ -665,11 +685,19 @@ fn extremum_value(
             detail: "an extremum body raising before it binds a claim".to_string(),
         });
     }
+    let mut rows = format!(
+        "{} WHERE {}",
+        from_list(&r),
+        ctx.where_read(r.conjunction())
+    );
     let (target, kind_test) = match value {
         Term::Var(v) => match r.env.get(v) {
+            // As for a sum: over outer columns alone, PostgreSQL gives the
+            // aggregate to the outer query.
             Some(Bound::Col(col)) => {
                 let (target, foreign) = column_value(col, kind)?;
-                (target, format!("bool_or({foreign})"))
+                rows = format!("(SELECT {target} AS v, {foreign} AS f FROM {rows}) v");
+                ("v.v".to_string(), "bool_or(v.f)".to_string())
             }
             Some(Bound::Lit(value)) => (literal_value(value, kind)?.sql, "false".to_string()),
             None => {
@@ -692,9 +720,7 @@ fn extremum_value(
         ExtremumOp::Min => "min",
     };
     laterals.push(format!(
-        "LATERAL (SELECT {aggregate}({target}) AS m, count(*) AS n, COALESCE({kind_test}, false) AS f FROM {} WHERE {}) {alias}",
-        from_list(&r),
-        r.conjunction()
+        "LATERAL (SELECT {aggregate}({target}) AS m, count(*) AS n, COALESCE({kind_test}, false) AS f FROM {rows}) {alias}"
     ));
     let mut failures: Vec<(String, &'static str)> = lifted
         .probes

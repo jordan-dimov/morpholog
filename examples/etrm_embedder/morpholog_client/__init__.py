@@ -15,8 +15,8 @@ if sys.version_info < (3, 12):
     )
 
 PROGRAM = "trade_lifecycle"
-MODEL_HASH = "sha256:7b63dc6b0e8f297af212deede33ac714cda6418f67b0691320a5ae569496dbb5"
-MORPHOLOG_VERSION = "0.0.24"
+MODEL_HASH = "sha256:955bd8d27ec354afb30fa434d7ae2bbab0d941ee612d6516b43c9bcbe41bab81"
+MORPHOLOG_VERSION = "0.0.25"
 PYTHON_FLOOR = (3, 12)
 
 from . import envelopes, models, values  # noqa: E402

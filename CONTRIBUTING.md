@@ -70,8 +70,8 @@ The script is the list of what runs, and `.github/workflows/ci.yml` runs the sam
 `morpholog serve` keeps an untrusted caller from the record only when the caller is a different OS user from the service. The suites run as one user, so they cannot show that. `scripts/serve_acceptance.sh` does: it creates three OS users and a throwaway PostgreSQL 18 cluster on :55433, bootstraps the closed-loop execution example, and has the agent attack the real binary. It needs root, removes everything it made on exit, and is not in CI. Run it after a change to `serve`, its socket handling, or the actor-assertion path:
 
 ```bash
-cargo build -p morpholog-cli
-sudo bash scripts/serve_acceptance.sh
+cli=$(scripts/shared/built_cli.sh)
+sudo bash scripts/serve_acceptance.sh "$cli"
 ```
 
 ### Public Rust API
@@ -128,13 +128,13 @@ Comments and docs earn their place by the same subtraction test as code. This is
 - **rustdoc is the exception** - precise and complete on every public item, since it is the API contract. The WHY-not-WHAT bar is for inline `//` comments, not `///` docs.
 - **One concept, one home.** Each doc has a single role (see [Reference](#reference)); explain a thing where it belongs and link to it rather than restating it - duplicated prose drifts out of sync.
 - **Audience prose evokes the why** (README, `docs/`, example READMEs): lead with the question Morpholog answers, not the feature list.
-- **History compresses as it ages.** `design-history.md` entries distil to Forced-by/Landed stubs once the work settles; git holds the per-PR detail. The cadence is the release: at each one, every entry that landed before the previous release and still runs past roughly 350 words is cut to its stub - keep the decisions and the refutations (what was tried and why it was wrong), drop the blow-by-blow.
+- **Design history holds reasons, not a log.** [`design-history.md`](docs/design-history.md) is arranged by subject. A change adds a few sentences under its subject - what forced it, the decision, and any alternative a reader might propose again - or edits what it overturns. How it works belongs in the page that documents it; measurements belong with the benchmark or on the issue.
 
 ## Adding code
 
 - **Smallest possible increment that produces a working artefact.** Three lines compiling beat a sketch of the whole subsystem.
 - **Kernel primitives land alongside the worked example that forces them.** Speculative IR primitives are explicitly discouraged - see [`docs/design-history.md`](docs/design-history.md) for the pattern.
-- **A change to what the language can express answers the computational model first.** A new construct or builtin, or a change to what one means, says how it keeps each guarantee in [`docs/computational-model.md`](docs/computational-model.md) (termination, determinism, purity and the rest) and joins the construct census in `crates/morpholog-examples/tests/computational_model.rs`, which will not compile until it does.
+- **A change to what the language can express answers the computational model first.** A new construct or builtin, or a change to what one means, says how it keeps each guarantee in [`docs/computational-model.md`](docs/computational-model.md) (termination, determinism, purity and the rest) and joins the construct census in `crates/morpholog-examples/tests/computational_model.rs`, which will not compile until it does. Before the code, write at most one page: what must be refused and what must still be allowed, each with its smallest example, and a plausible wrong version that would pass the obvious tests, with the case that tells it apart. Those cases become the tests, and the page goes in the pull request under "Plan review". A bug fix, a hint or a refactoring needs none.
 - **A change to what a programme means moves `SEMANTICS_VERSION`.** If `semantics_fingerprint` reports a different answer to an unchanged question, the change is semantic: move the version, add its row to the table in [`docs/runtime-semantics.md`](docs/runtime-semantics.md#semantics-versions), and generate the new version's golden with `UPDATE_GOLDENS=1`. A deliberate semantic change the corpus does not see still moves it.
 - **A change to what an evidence pack carries moves `PACK_FORMAT`.** A field a verifier of the current format would drop or misread, on the manifest or on a row, is a new format: move the one number in `crates/morpholog-postgres/src/pack/mod.rs`, and the goldens and Python client with it. There is no mechanism that moves it for you.
 - **A CLI option on a command the generated client wraps is decided for the client in the same PR.** The client method takes it, or the PR says why not. A missing one leaves an embedder with a refusal from the binary that the client gives no way to act on.

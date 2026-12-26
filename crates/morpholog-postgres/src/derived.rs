@@ -148,12 +148,12 @@ fn derived_footprint(program: &ValidatedProgram<'_>, predicate: &str) -> Option<
             .collect(),
     )
 }
-/// Enumerate a derived claim's extension against the state that
-/// existed immediately after `transition_id` committed.
+/// Enumerate a derived claim's extension against the state the audit log
+/// builds up to and including `transition_id`.
 ///
 /// [`list_derived`] over historical state: the audit log is replayed up to
 /// `transition_id`, keeping only the footprint's predicates. Output is
-/// byte-identical to what [`list_derived`] returned at that moment. An
+/// byte-identical to what [`list_derived`] returns over that state. An
 /// unknown id is [`PgError::TransitionNotFound`], never current state.
 pub async fn list_derived_at(
     pool: &PgPool,

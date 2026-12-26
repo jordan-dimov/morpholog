@@ -11,7 +11,7 @@
     reason = "helper functions here fail fast on a broken fixture, and clippy exempts only `#[test]` functions"
 )]
 
-use morpholog_core::{ClaimInstance, EvalValue, Lint, Outcome, State, Transition, lints};
+use morpholog_core::{ClaimInstance, EvalValue, Lint, Outcome, Remedy, State, Transition, lints};
 use morpholog_surface::parse_program;
 
 fn lints_of(source: &str) -> Vec<Lint> {
@@ -41,7 +41,9 @@ fn unsupplied_missing(found: &[Lint]) -> Vec<&str> {
             | Lint::RowsChangeOneFigure { .. }
             | Lint::LargeGrid { .. }
             | Lint::WildcardedCallUnderSum { .. }
+            | Lint::HiddenNameUnderSum { .. }
             | Lint::OverlappingOrUnderSum { .. }
+            | Lint::NameNotShared { .. }
             | Lint::BindOnlyToRetract { .. } => None,
         })
         .unwrap_or_default()
@@ -70,7 +72,9 @@ fn governing_finding(found: &[Lint]) -> Option<(&str, Vec<&str>)> {
         | Lint::RowsChangeOneFigure { .. }
         | Lint::LargeGrid { .. }
         | Lint::WildcardedCallUnderSum { .. }
+        | Lint::HiddenNameUnderSum { .. }
         | Lint::OverlappingOrUnderSum { .. }
+        | Lint::NameNotShared { .. }
         | Lint::BindOnlyToRetract { .. } => None,
     })
 }
@@ -406,8 +410,8 @@ predicate Settled(settlement: Subject, trade: Subject)
 transformation capture(t):
     admit Trade(t)
 
-invariant settled_trades_are_captured:
-    (exists s: Settled(s, t)) implies Trade(t)
+invariant a_settlement_needs_some_trade:
+    (exists s: Settled(s, _)) implies Trade(_)
 "#,
     );
     assert_eq!(found.len(), 1, "got {found:?}");
@@ -1879,6 +1883,288 @@ transformation mark(item):
     );
 }
 
+/// An invoice's total through the condition `charge`, with `key` declared
+/// on its lines.
+fn invoice_total(key: &str, declarations: &str, condition: &str, sum: &str) -> String {
+    format!(
+        "program invoice_total
+predicate Line(line: Subject, invoice: Subject, version: Decimal, amount: Decimal)
+    unique by ({key})
+predicate Total(invoice: Subject, amount: Decimal)
+{declarations}define charge({condition}
+transformation close(invoice):
+    let total = {sum}
+    admit Total(invoice, total)
+"
+    )
+}
+
+/// What the hint says the condition under a sum leaves out, as
+/// `Pattern.field`.
+fn left_out(programme: &str) -> Vec<String> {
+    lints_of(programme)
+        .into_iter()
+        .filter_map(|l| match l {
+            Lint::HiddenNameUnderSum {
+                pattern, fields, ..
+            } => Some(format!("{pattern}.{}", fields.join("+"))),
+            _ => None,
+        })
+        .collect()
+}
+
+const HIDES_THE_LINE: &str = "invoice, amount): Line(line, invoice, _, amount)";
+const SUM_OF_CHARGES: &str = "sum(a | charge(invoice, a))";
+
+/// A condition that leaves out the name telling two claims apart makes a
+/// sum through it too small, and the hint names what it leaves out.
+#[test]
+fn a_name_hidden_in_a_condition_under_a_sum_is_hinted() {
+    use morpholog_test_support::{Example, claim_instance, dec, subj};
+    let two_lines = State::from_claims(vec![
+        claim_instance("Line", &[subj("l1"), subj("i"), dec(1), dec(10)]),
+        claim_instance("Line", &[subj("l2"), subj("i"), dec(1), dec(10)]),
+    ]);
+    let total = |programme: &str| {
+        let program = parse_program(programme).unwrap();
+        let ex = Example::new(&program);
+        match ex
+            .propose(&program.transformations[0], vec![subj("i")], &two_lines)
+            .unwrap()
+        {
+            Outcome::Accepted {
+                asserted_claims, ..
+            } => asserted_claims[0].args[1].clone(),
+            Outcome::Rejected { reason } => panic!("{reason:?}"),
+        }
+    };
+
+    let hidden = invoice_total("line", "", HIDES_THE_LINE, SUM_OF_CHARGES);
+    assert_eq!(left_out(&hidden), ["Line.line"]);
+    assert_eq!(total(&hidden), dec(10), "two lines of 10, counted once");
+    let shown = lints_of(&hidden)[0].to_string();
+    assert!(
+        shown.contains("sums over `charge`, which leaves out `line` of `Line`"),
+        "{shown}"
+    );
+
+    let passed_on = invoice_total(
+        "line",
+        "",
+        "line, invoice, amount): Line(line, invoice, _, amount)",
+        "sum(a | charge(l, invoice, a))",
+    );
+    assert_eq!(left_out(&passed_on), [""; 0]);
+    assert_eq!(total(&passed_on), dec(20));
+}
+
+const THE_LAST_VERSION: &str = "invoice, amount): Line(_, invoice, v, amount) and not (exists later: Line(_, invoice, later, _) and later > v)";
+const ONE_LINE_EACH: &str =
+    "predicate Only(invoice: Subject, line: Subject)\n    unique by (invoice)\n";
+const THE_ONLY_LINE: &str =
+    "invoice, amount): Only(invoice, line) and Line(line, invoice, _, amount)";
+
+/// Where the rules leave one match for each answer, or the sum does not
+/// take its figure from the call, nothing is lost and nothing is said.
+#[test]
+fn the_hidden_name_hint_is_silent_where_nothing_collapses() {
+    for (why, key, declarations, condition, sum) in [
+        (
+            "the call names the key",
+            "invoice",
+            "",
+            HIDES_THE_LINE,
+            SUM_OF_CHARGES,
+        ),
+        (
+            "one line for each version, and only the last",
+            "invoice, version",
+            "",
+            THE_LAST_VERSION,
+            SUM_OF_CHARGES,
+        ),
+        (
+            "another claim gives the one line",
+            "line",
+            ONE_LINE_EACH,
+            THE_ONLY_LINE,
+            SUM_OF_CHARGES,
+        ),
+        (
+            "the call tests a line the sum already has",
+            "line",
+            "",
+            HIDES_THE_LINE,
+            "sum(a | Line(_, invoice, _, a) and charge(invoice, a))",
+        ),
+        (
+            "different amounts are what is counted",
+            "line",
+            "",
+            HIDES_THE_LINE,
+            "sum(1 | charge(invoice, a))",
+        ),
+        (
+            "each branch gives one line",
+            "line",
+            "predicate Only(invoice: Subject, line: Subject)\n    unique by (invoice)
+predicate Spare(invoice: Subject, line: Subject)\n    unique by (invoice)
+define either(invoice, line): Only(invoice, line) or Spare(invoice, line)\n",
+            "invoice, amount): either(invoice, line) and Line(line, invoice, _, amount)",
+            SUM_OF_CHARGES,
+        ),
+        (
+            "two branches say the same",
+            "invoice",
+            ONE_LINE_EACH,
+            "invoice, amount): Line(_, invoice, _, amount) or (Only(invoice, _) and Line(_, invoice, amount, _))",
+            SUM_OF_CHARGES,
+        ),
+    ] {
+        let programme = invoice_total(key, declarations, condition, sum);
+        assert_eq!(left_out(&programme), [""; 0], "{why}\n{programme}");
+    }
+}
+
+/// Each silent case above speaks once the thing that settled it is gone.
+#[test]
+fn the_hidden_name_hint_speaks_when_the_rules_leave_two_matches() {
+    let many_lines = ONE_LINE_EACH.replace("    unique by (invoice)\n", "");
+    let inner = "define of_invoice(invoice, amount): Line(line, invoice, _, amount)\n";
+    for (why, key, declarations, condition, expected) in [
+        (
+            "two lines can share the last version",
+            "line",
+            "",
+            THE_LAST_VERSION,
+            "Line.line",
+        ),
+        (
+            "the last version of some other invoice",
+            "invoice, version",
+            "",
+            "invoice, amount): Line(_, invoice, v, amount) and not (exists later: Line(_, #other, later, _) and later > v)",
+            "Line.version",
+        ),
+        (
+            "later versions past a point still stand",
+            "invoice, version",
+            "",
+            "invoice, amount): Line(_, invoice, v, amount) and not (exists later: Line(_, invoice, later, _) and later > v and later < 9)",
+            "Line.version",
+        ),
+        (
+            "the other claim can give several lines",
+            "line",
+            &many_lines,
+            THE_ONLY_LINE,
+            "Only.line",
+        ),
+        (
+            "one branch leaves the line out",
+            "line",
+            "",
+            "invoice, amount): Line(line, invoice, _, amount) or Total(invoice, amount)",
+            "Line.line",
+        ),
+        (
+            "hidden one condition further in",
+            "line",
+            inner,
+            "invoice, amount): of_invoice(invoice, amount)",
+            "Line.line",
+        ),
+    ] {
+        let programme = invoice_total(key, declarations, condition, SUM_OF_CHARGES);
+        assert_eq!(left_out(&programme), [expected], "{why}\n{programme}");
+    }
+}
+
+/// Past sixty-four ways to hold, a condition is not judged, whether they
+/// come from one `or` or from several joined by `and`.
+#[test]
+fn a_condition_with_too_many_ways_to_hold_is_not_judged() {
+    let or = |ways: usize| {
+        let branch = |way| format!("Line(line, invoice, {way}, amount)");
+        (0..ways).map(branch).collect::<Vec<_>>().join(" or ")
+    };
+    for (body, expected) in [
+        (or(64), &["Line.line"][..]),
+        (or(65), &[]),
+        (format!("({}) and ({})", or(8), or(8)), &["Line.line"]),
+        (format!("({}) and ({})", or(8), or(9)), &[]),
+    ] {
+        let condition = format!("invoice, amount): {body}");
+        let programme = invoice_total("line", "", &condition, SUM_OF_CHARGES);
+        assert_eq!(left_out(&programme), *expected, "{body}");
+    }
+}
+
+/// `current_quantity` leaves out the version and the date it reads, and
+/// is right to: it keeps the last, and there is one for each date.
+#[test]
+fn the_trade_lifecycles_position_limit_is_not_hinted() {
+    let source = include_str!("../../../examples/10_trade_lifecycle/trade_lifecycle.morph");
+    assert_eq!(left_out(source), [""; 0]);
+}
+
+const LIBRARY: &str = "program library
+predicate Loan(loan: Subject, member: Subject)
+    unique by (loan)
+predicate Happened(about: Subject, event: Subject, by: Subject)
+    unique by (about, event)
+invariant nobody_suspended_borrows:
+    Loan(l, m) and not Happened(l, #returned, _) implies not Happened(m, #suspended, _)
+invariant events_are_known:
+    Happened(about, event, _) implies event = #returned or event = #suspended
+transformation lend(loan, member):
+    admit Loan(loan, member)
+transformation suspend(member):
+    admit Happened(member, #suspended, actor)
+transformation give_back(loan):
+    admit Happened(loan, #returned, actor)
+";
+
+/// What `check` does not see: a symbol misspelt in a rule. The rule then
+/// asks about a value nothing records, and a suspended member borrows. A
+/// misspelt claim is refused. A hint that tells the two apart changes
+/// this test.
+#[test]
+fn a_symbol_misspelt_in_a_rule_passes_check_and_the_rule_stops_holding() {
+    use morpholog_test_support::{Example, claim_instance, subj};
+    let lends = |programme: &str| {
+        let program = parse_program(programme).unwrap();
+        let suspended = State::from_claims(vec![claim_instance(
+            "Happened",
+            &[subj("bob"), subj("suspended"), subj("desk")],
+        )]);
+        let lend = &program.transformations[0];
+        let outcome = Example::new(&program)
+            .propose(lend, vec![subj("loan"), subj("bob")], &suspended)
+            .unwrap();
+        matches!(outcome, Outcome::Accepted { .. })
+    };
+    assert_eq!(lints_of(LIBRARY), []);
+    assert!(!lends(LIBRARY), "the rule holds as written");
+
+    let slip = LIBRARY.replace(
+        "not Happened(m, #suspended, _)",
+        "not Happened(m, #suspnded, _)",
+    );
+    assert_ne!(slip, LIBRARY);
+    assert_eq!(lints_of(&slip), []);
+    assert!(lends(&slip), "one letter, and the rule stops nobody");
+
+    let own_claim = LIBRARY
+        .replace("not Happened(m, #suspended, _)", "not Suspnded(m)")
+        .replace(
+            "invariant nobody",
+            "predicate Suspended(member: Subject)\ninvariant nobody",
+        );
+    let refused = morpholog_core::PreparedProgram::new(parse_program(&own_claim).unwrap());
+    assert!(refused.is_err(), "a misspelt claim is an error");
+}
+
 const CALLS_IN_SUMS: &str = "program calls_in_sums
 predicate Alloc(allocation: Subject, item: Subject, q: Decimal)
 predicate Perm(grant: Subject, item: Subject, who: Subject)
@@ -2454,4 +2740,353 @@ fn a_name_used_twice_or_for_a_reason_is_not_a_hint() {
          transformation pay(invoice, amount):\n    admit Paid(invoice, amount)\n",
     );
     assert!(!rule.iter().any(|l| matches!(l, Lint::NameUsedOnce { .. })));
+}
+
+const ORDERS: &str = "program p
+
+predicate Order(order: Subject)
+predicate Paid(order: Subject)
+predicate Shipped(order: Subject)
+predicate Line(line: Subject, order: Subject, amount: Decimal)
+predicate Billed(order: Subject, amount: Decimal)
+
+transformation place(o, line, amount: Decimal):
+    admit Order(o)
+    admit Line(line, o, amount)
+    admit Billed(o, amount)
+
+transformation settle(o):
+    admit Paid(o)
+
+transformation ship(o):
+    admit Shipped(o)
+";
+
+/// Each split name in `rest`, added to [`ORDERS`]: the rule it is in, the
+/// name, and the suggested spelling.
+fn split_names(rest: &str) -> Vec<(String, String, Option<String>)> {
+    lints_of(&format!("{ORDERS}\n{rest}\n"))
+        .into_iter()
+        .filter_map(|l| match l {
+            Lint::NameNotShared {
+                owner,
+                name,
+                remedy,
+                ..
+            } => Some((
+                owner,
+                name,
+                match remedy {
+                    Remedy::Write(instead) => Some(instead),
+                    Remedy::BindFirst | Remedy::Rename(_) => None,
+                },
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn rule(body: &str) -> String {
+    format!("invariant rule:\n    {body}")
+}
+
+/// Three ways to write "a shipped order is paid for" that say something
+/// else: with one order paid for, another ships unpaid. Each is hinted,
+/// and the spelling the hint offers refuses that record.
+#[test]
+fn a_name_two_parts_only_seem_to_share_is_hinted_with_a_spelling_that_ties_it() {
+    let claim = |predicate, order| {
+        morpholog_test_support::claim_instance(predicate, &[morpholog_test_support::subj(order)])
+    };
+    let one_paid_two_shipped = State::from_claims(vec![
+        claim("Paid", "o1"),
+        claim("Shipped", "o1"),
+        claim("Shipped", "o2"),
+    ]);
+    let holds = |body: &str| {
+        let program = parse_program(&format!("{ORDERS}\n{}\n", rule(body))).unwrap();
+        morpholog_test_support::eval_invariant(
+            &program,
+            program.invariant("rule").unwrap(),
+            &one_paid_two_shipped,
+            None,
+        )
+        .unwrap()
+    };
+    for (written, part, says) in [
+        (
+            "not (not Paid(o) and Shipped(o))",
+            "not Paid(o) and Shipped(o)",
+            "As soon as one `o` satisfies `Paid(o)`, the whole `and` is false, whatever `o` \
+             satisfies `Shipped(o)`",
+        ),
+        (
+            "not Paid(o) implies not Shipped(o)",
+            "not Paid(o) implies not Shipped(o)",
+            "As soon as one `o` satisfies `Paid(o)`, the implication asks nothing of any other",
+        ),
+        (
+            "not Shipped(o) or Paid(o)",
+            "not Shipped(o) or Paid(o)",
+            "As soon as one `o` satisfies `Paid(o)`, the whole holds for every other",
+        ),
+    ] {
+        let found = split_names(&rule(written));
+        let [(owner, name, Some(instead))] = found.as_slice() else {
+            panic!("one hint with a spelling for `{written}`: {found:?}");
+        };
+        assert_eq!((owner.as_str(), name.as_str()), ("invariant `rule`", "o"));
+        let shown: Vec<String> = lints_of(&format!("{ORDERS}\n{}\n", rule(written)))
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            shown.iter().any(|s| s.contains(says)),
+            "{written}: {shown:?}"
+        );
+        assert!(holds(written), "`{written}` lets the unpaid order ship");
+        let tied = written.replace(part, instead);
+        assert!(!holds(&tied), "`{tied}` refuses it");
+        assert_eq!(split_names(&rule(&tied)), [], "{tied}");
+    }
+}
+
+/// The name is split whatever closes it off: an `exists`, a figure, an
+/// implication, a part of a larger condition, or a definition's own body
+/// where its call leaves the parameter unbound.
+#[test]
+fn a_split_name_is_hinted_whatever_part_keeps_it() {
+    for body in [
+        "(exists l: Line(l, o, _)) implies Paid(o)",
+        "sum(q | Line(_, o, q)) > 5 implies Paid(o)",
+        "not (sum(q | Line(_, o, q)) > 5 and Order(o))",
+        "not Paid(o) implies Shipped(o)",
+        "not Paid(o) or not Shipped(o)",
+        "(Order(o) implies Paid(o)) or Shipped(o)",
+        "Order(p) implies (not Shipped(o) or Paid(o))",
+    ] {
+        let found = split_names(&rule(body));
+        assert!(
+            matches!(found.as_slice(), [(_, name, _)] if name == "o"),
+            "{body}: {found:?}"
+        );
+    }
+    let gate = "transformation close(p):
+    require settled: not Paid(o) and Shipped(o) and Order(p)";
+    assert_eq!(split_names(gate).len(), 1);
+    let odd = "define unpaid_order(o):
+    not Paid(o) and Order(o)
+";
+    let owners = |rest: &str| -> Vec<String> {
+        split_names(&format!("{odd}{rest}"))
+            .into_iter()
+            .map(|f| f.0)
+            .collect()
+    };
+    assert_eq!(
+        owners(&rule("unpaid_order(o) implies not Shipped(o)")),
+        ["definition `unpaid_order`"],
+        "the call leaves `o` for the body to bind"
+    );
+    assert_eq!(
+        owners(&rule("Order(o) implies not unpaid_order(o)")),
+        [""; 0],
+        "every call hands it a bound `o`"
+    );
+}
+
+/// No spelling is offered where it would tie something else: another name
+/// both parts use, or a sum's or a quantifier's own `o`. Nor where the name
+/// is split again further out. The hint then says to bind the name first.
+#[test]
+fn a_split_name_hint_offers_no_spelling_that_ties_something_else() {
+    for (body, own) in [
+        ("not (sum(q | Line(_, o, q)) > 5 and Billed(o, q))", false),
+        (
+            "not (exists q: Line(_, o, q)) implies not Billed(o, q)",
+            false,
+        ),
+        ("not Line(l, o, _) implies not Line(l, o, _)", false),
+        ("(not Paid(o) implies not Shipped(o)) or Order(o)", false),
+        (
+            "not (Paid(o) or (exists o: Order(o))) implies not Shipped(o)",
+            true,
+        ),
+        (
+            "not (max(q | Line(_, _, q)) > 5 and Billed(_, q)) implies not Billed(_, q)",
+            true,
+        ),
+    ] {
+        let source = format!("{ORDERS}\n{}\n", rule(body));
+        let found: Vec<Lint> = lints_of(&source)
+            .into_iter()
+            .filter(|l| matches!(l, Lint::NameNotShared { .. }))
+            .collect();
+        assert!(!found.is_empty(), "{body}");
+        for lint in found {
+            let shown = lint.to_string();
+            assert!(!shown.contains(", write `"), "{shown}");
+            assert!(shown.contains("bind it before any part uses it"), "{shown}");
+            assert_eq!(shown.contains("rename that one first"), own, "{shown}");
+        }
+    }
+}
+
+/// Where the uses are of different kinds or units, no one name can be
+/// meant: the spelling would not validate, nor would binding it first.
+#[test]
+fn a_split_name_of_two_kinds_is_told_to_be_two_names() {
+    let source = |kind: &str, body: &str| {
+        format!(
+            "program p\npredicate Paid(order: Subject)\npredicate Fee(fee: Subject, amount: \
+             Decimal[EUR])\npredicate All(it: Subject)\npredicate Line(order: Subject, amount: \
+             {kind})\ndefine either(it):\n    Paid(it) or Fee(_, it)\ninvariant r:\n    {body}\n"
+        )
+    };
+    for kind in ["Decimal", "Decimal[EUR]", "Decimal[MW]", "Date"] {
+        for body in [
+            "not Paid(x) implies not Line(_, x)",
+            "not Line(_, x) or Paid(x)",
+            "not (not Paid(x) and Line(_, x))",
+            "not Paid(x) implies Line(_, x)",
+            "not Paid(x) implies not (Line(_, x) or Paid(x))",
+            "(not Paid(x) implies not Paid(x)) or Line(_, x)",
+        ] {
+            let shown: Vec<String> = lints_of(&source(kind, body))
+                .iter()
+                .filter(|l| matches!(l, Lint::NameNotShared { .. }))
+                .map(ToString::to_string)
+                .collect();
+            let [shown] = shown.as_slice() else {
+                panic!("one hint for `{body}`: {shown:?}");
+            };
+            assert!(
+                !shown.contains("write `") && !shown.contains("bind it"),
+                "{shown}"
+            );
+            assert!(shown.contains("give each its own name"), "{shown}");
+            assert!(
+                shown.contains("`Subject`") && shown.contains(&format!("`{kind}`")),
+                "{shown}"
+            );
+        }
+    }
+    let units = "not Fee(_, x) implies not Line(_, x)";
+    let shown = lints_of(&source("Decimal[MW]", units))[0].to_string();
+    assert!(shown.contains("(`Decimal[EUR]`, `Decimal[MW]`)"), "{shown}");
+    // A condition that takes either kind takes the one the other part has.
+    let either = lints_of(&source("Decimal", "not either(x) implies not Paid(x)"));
+    assert!(
+        either
+            .iter()
+            .any(|l| l.to_string().contains("write `Paid(x) implies either(x)`")),
+        "{either:?}"
+    );
+}
+
+/// Why the first of those gets no spelling. Lines of 4 and 6, billed at 4:
+/// with `Billed` first the sum adds one line, and the order passes.
+#[test]
+fn binding_only_the_split_name_keeps_the_figure_whole() {
+    use morpholog_test_support::{claim_instance, dec, eval_invariant, subj};
+    let state = State::from_claims(vec![
+        claim_instance("Order", &[subj("o1")]),
+        claim_instance("Line", &[subj("l1"), subj("o1"), dec(4)]),
+        claim_instance("Line", &[subj("l2"), subj("o1"), dec(6)]),
+        claim_instance("Billed", &[subj("o1"), dec(4)]),
+    ]);
+    for (body, holds) in [
+        ("not (Billed(o, q) and sum(q | Line(_, o, q)) > 5)", true),
+        (
+            "not (Order(o) and sum(q | Line(_, o, q)) > 5 and Billed(o, q))",
+            false,
+        ),
+    ] {
+        let program = parse_program(&format!("{ORDERS}\n{}\n", rule(body))).unwrap();
+        let rule = program.invariant("rule").unwrap();
+        assert_eq!(
+            eval_invariant(&program, rule, &state, None),
+            Ok(holds),
+            "{body}"
+        );
+        assert_eq!(
+            split_names(&format!("invariant rule:\n    {body}")),
+            [],
+            "{body}"
+        );
+    }
+}
+
+/// A spelling is source: a lookup still reads the field it read.
+#[test]
+fn a_split_name_hint_prints_its_spelling_as_source() {
+    let lookup = "value Line(order: p, amount: _, ..) default 0";
+    let written = format!("not (Paid(o) and {lookup} > 5) implies not Shipped(o)");
+    let found = split_names(&rule(&format!("Order(p) implies ({written})")));
+    let [(_, _, Some(instead))] = found.as_slice() else {
+        panic!("one spelling: {found:?}");
+    };
+    let body = |text: &str| {
+        let source = format!(
+            "{ORDERS}\n{}\n",
+            rule(&format!("Order(p) implies ({text})"))
+        );
+        parse_program(&source)
+            .unwrap()
+            .invariant("rule")
+            .unwrap()
+            .body
+            .clone()
+    };
+    assert_eq!(
+        body(instead),
+        body(&format!("Shipped(o) implies (Paid(o) and {lookup} > 5)"))
+    );
+}
+
+/// The hint says one match settles the whole only where it does: here
+/// `Order(p)` still has a say, or it settles it for one line alone.
+#[test]
+fn a_split_name_hint_does_not_overstate_what_one_match_settles() {
+    for body in [
+        "not Shipped(o) or (Paid(o) and Order(p))",
+        "(not Paid(o) or Order(p)) implies not Shipped(o)",
+        "not ((not Paid(o) or Order(p)) and Shipped(o))",
+        "(Line(l, p, _) and not Line(l, o, _)) implies not Shipped(o)",
+    ] {
+        let shown: Vec<String> = lints_of(&format!("{ORDERS}\n{}\n", rule(body)))
+            .iter()
+            .filter(|l| matches!(l, Lint::NameNotShared { .. }))
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            shown.len() == 1 && !shown[0].contains("As soon as one"),
+            "{body}: {shown:?}"
+        );
+    }
+}
+
+/// Silent where the name is bound first, where the two parts say the same
+/// tied or not, where a scope names its own, and over a list.
+#[test]
+fn a_name_that_is_shared_or_meant_to_be_separate_is_no_hint() {
+    for body in [
+        "Shipped(o) implies Paid(o)",
+        "not (Shipped(o) and not Paid(o))",
+        "Order(o) implies (not Shipped(o) or Paid(o))",
+        "not (Order(o) and not Paid(o) and Shipped(o))",
+        "not Paid(o) and not Shipped(o)",
+        "Paid(o) or Shipped(o)",
+        "(exists x: Paid(x)) implies (exists x: Shipped(x))",
+        "sum(q | Line(_, _, q)) > 5 implies sum(q | Line(_, _, q)) < 9",
+        "sum(q | Line(_, o, q)) = sum(1 | Line(_, o, _))",
+        "not Paid(o) implies not Shipped(p)",
+    ] {
+        assert_eq!(split_names(&rule(body)), [], "{body}");
+    }
+    let list = "transformation ship_lines(o, lines: Collection):
+    require few: sum(q | l in lines and Line(l, o, q)) <= 100
+    require unpaid: not Paid(o) and Order(o)
+    admit Shipped(o)";
+    assert_eq!(split_names(list), []);
 }

@@ -4,7 +4,9 @@
 //! block boundaries so the lexer stays ignorant of lines and the parser sees blocks as tokens.
 //!
 //! - **No `Newline` tokens.** Every statement and declaration starts with a keyword, which marks
-//!   the boundary.
+//!   the boundary. The one exception is an `if` on the line after a number: `if` is not reserved,
+//!   and a number takes the next word as its unit, so a [`Token::NumberEnd`] goes between them.
+//!   A unit named `if` must therefore stand on its number's line.
 //! - **Spaces only.** A tab in indentation is an error, rather than a guess at its width.
 //! - **Parentheses switch layout off.** Inside open parens, line breaks never open or close a
 //!   block, so a long expression can span lines:
@@ -100,6 +102,12 @@ pub fn apply_layout(
                         line_start_in_source..span.start,
                     ));
                 }
+            } else if i > 0
+                && matches!(&tokens[i - 1].0, Token::DecimalLit(_))
+                && matches!(token, Token::Ident(word) if word == "if")
+            {
+                // Otherwise the number would take this `if` as its unit.
+                out.push((Token::NumberEnd, prev_end..prev_end));
             }
         } else if i == 0 && span.start > 0 {
             // The file's first token is indented; top-level declarations start at column 0.

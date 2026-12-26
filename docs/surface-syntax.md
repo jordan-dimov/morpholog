@@ -161,9 +161,23 @@ body`, `pre(...)` for the state before the change,
 written out, and the comparators. `exists` names one
 variable: in `exists r: Report(r, t, o) and ...` the pattern binds `t`
 and `o` as well, because a claim pattern binds every free variable it
-meets, so `exists r, t, o:` is not a form. After an `or`, a name
+meets, so `exists r, t, o:` is not a form. A side of a `xor` may
+not bind a name: bind it before, as in
+`Order(o) implies (Paid(o) xor Shipped(o))`, or write `exists` or `_`
+in the side. After an `or`, a name
 bound in every branch is bound; one that only some branches bind may
 not be matched again, so bind it in every branch or before the `or`.
+
+A name means one thing across a rule only once a claim pattern has bound
+it. `not`, `exists`, `forall`, `implies` and a `sum` keep the names they
+bind to themselves. So `Shipped(o) implies Paid(o)` asks each shipped
+order for its payment, and `not Paid(o) implies not Shipped(o)` does not:
+its left side asks whether no order at all is paid for, and one payment
+satisfies the rule for every order. `not (not Paid(o) and Shipped(o))`
+and `not Shipped(o) or Paid(o)` go wrong the same way. Bind the name
+first, on the left of the `implies`. `check` hints where two parts of a
+rule only seem to share a name.
+
 A rule may open with
 `let` lines naming a figure, as `invoices_follow_signing` does under
 dates below.
@@ -452,7 +466,8 @@ predicate Posting(posting: Subject, account: Subject, amount: Decimal)
     append only
 
 -- The current one of a lineage, replaced through a lineage claim that
--- may not fork.
+-- may not fork. It may loop, so an act that names the replacement's id
+-- also needs a gate that the id is unused.
 predicate CurrentPrice(trade: Subject, price_id: Subject)
     current pointer by (trade)
     superseded via PriceSupersedes
@@ -631,7 +646,7 @@ acts write the tree, or the record was imported, state it as a rule:
 stronger promise and the dearer one. Any change to the tree checks it
 for every part, one walk each, where the gate walks once.
 
-A call yields each distinct projection of its named arguments once. So a `sum` over a call with `_` for an argument counts claims that differ only there as one: `sum(q | alloc(_, item, q))` counts two allocations of the same quantity on one item once. Name the argument when each claim must count; `check` hints when a sum takes a variable from such a call. A call that only tests rows a claim pattern supplies collapses nothing and is not hinted: `sum(q | Alloc(a, item, q) and permitted(_, item))` counts every allocation of a permitted item. The other way round, an `or` keeps every branch's matches, so a sum over `q > 0 or q < 10` counts an amount of 5 twice; `check` hints when a sum holds an `or` whose branches can hold together, and is silent for equalities of one variable against distinct literals, the `in (a, b)` form.
+A call yields each distinct projection of its named arguments once. So a `sum` over a call with `_` for an argument counts claims that differ only there as one: `sum(q | alloc(_, item, q))` counts two allocations of the same quantity on one item once. Name the argument when each claim must count; `check` hints when a sum takes a variable from such a call. A condition can leave the name out itself, as `define charge(invoice, amount): Line(line, invoice, amount)` does with `line`: two lines of 10 then count as one. `check` hints at that too, where the declared keys do not settle it; pass the name on when each claim must count. A call that only tests rows a claim pattern supplies collapses nothing and is not hinted: `sum(q | Alloc(a, item, q) and permitted(_, item))` counts every allocation of a permitted item. The other way round, an `or` keeps every branch's matches, so a sum over `q > 0 or q < 10` counts an amount of 5 twice; `check` hints when a sum holds an `or` whose branches can hold together, and is silent for equalities of one variable against distinct literals, the `in (a, b)` form.
 
 ## Three things to know before the second week
 

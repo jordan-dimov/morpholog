@@ -227,6 +227,19 @@ impl Table {
         rows
     }
 
+    /// Every row, in the order [`Table::lacking`] gives them.
+    pub(crate) fn rows(&self) -> Vec<ClaimRead> {
+        self.lacking(&Table::default())
+    }
+
+    /// Take out the row written exactly as `claim` is, from a table that
+    /// keeps one row for each claim, and say who admitted it.
+    pub(crate) fn remove_row(&mut self, claim: &ClaimInstance) -> Option<Uuid> {
+        let by = self.admitter(claim)?;
+        self.claims.remove(claim);
+        Some(by)
+    }
+
     /// Keep one row for each claim, the spelling held first: what
     /// migration 038 did to the table, and what the key has held to since.
     pub(crate) fn merge(&mut self) {

@@ -12,8 +12,9 @@ use morpholog_core::{ClaimInstance, State};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
-/// Reconstruct the full [`State`] that existed immediately after
-/// `transition_id` committed.
+/// Reconstruct the full [`State`] the audit log builds up to and
+/// including `transition_id`. The log is in the order of effects, so the
+/// state can hold a change that the transition's own decision never saw.
 ///
 /// Replays every audit row up to and including the target's place in
 /// the log order ([`AuditPosition`]). Within a transition, retractions

@@ -58,6 +58,7 @@ codes!(ValidationError {
     NestingTooDeep => "nesting_too_deep",
     UnboundVariable => "unbound_variable",
     BoundInSomeBranches => "bound_in_some_branches",
+    XorBindsName => "xor_binds_name",
     QuantifierNameInUse => "quantifier_name_in_use",
     DerivedValueNotAKey => "derived_value_not_a_key",
     DerivedValueOutOfPlace => "derived_value_out_of_place",
@@ -93,7 +94,9 @@ codes!(ValidationError {
 
 codes!(Lint {
     WildcardedCallUnderSum => "wildcarded_call_under_sum",
+    HiddenNameUnderSum => "hidden_name_under_sum",
     OverlappingOrUnderSum => "overlapping_or_under_sum",
+    NameNotShared => "name_not_shared",
     GateVsInvariant => "gate_vs_invariant",
     UnsuppliedAntecedent => "unsupplied_antecedent",
     GoverningSelectionWithoutTotality => "governing_selection_without_totality",
