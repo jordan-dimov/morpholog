@@ -168,9 +168,9 @@ on the live database.
    admitted claims the database still holds, old versions included. A
    database that has only ever run one version of one programme can skip
    this if the programme's hash is unchanged and all its remaining
-   claims were admitted under that hash. Otherwise step 9's
-   `check --database-url` fails and proposals are refused until it is
-   done. The refusal names the missing hashes, and says when the record
+   claims were admitted under that hash. Otherwise ask step 9's
+   `check --database-url`: where it fails, that programme's proposals are
+   refused until this is done. The refusal names the missing hashes, and says when the record
    is older than the hashes and it takes `--declare <reason>` as well.
    It takes `--declare` too for a programme whose hash the release
    moved, since no file gives the old one: run `morpholog hash a.morph`
