@@ -58,6 +58,7 @@ codes!(ValidationError {
     NestingTooDeep => "nesting_too_deep",
     UnboundVariable => "unbound_variable",
     BoundInSomeBranches => "bound_in_some_branches",
+    XorBindsName => "xor_binds_name",
     QuantifierNameInUse => "quantifier_name_in_use",
     DerivedValueNotAKey => "derived_value_not_a_key",
     DerivedValueOutOfPlace => "derived_value_out_of_place",

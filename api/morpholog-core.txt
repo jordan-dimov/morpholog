@@ -2165,6 +2165,10 @@ pub morpholog_core::ValidationError::VariableKindConflict::previous: morpholog_c
 pub morpholog_core::ValidationError::VariableKindConflict::variable: alloc::string::String
 pub morpholog_core::ValidationError::WildcardAsValue
 pub morpholog_core::ValidationError::WildcardAsValue::context: morpholog_core::ValidationContext
+pub morpholog_core::ValidationError::XorBindsName
+pub morpholog_core::ValidationError::XorBindsName::context: morpholog_core::ValidationContext
+pub morpholog_core::ValidationError::XorBindsName::through: core::option::Option<alloc::string::String>
+pub morpholog_core::ValidationError::XorBindsName::variable: alloc::string::String
 impl morpholog_core::ValidationError
 pub const morpholog_core::ValidationError::CODES: &'static [&'static str]
 pub fn morpholog_core::ValidationError::code(&self) -> &'static str

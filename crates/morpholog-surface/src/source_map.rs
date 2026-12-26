@@ -146,6 +146,7 @@ impl SourceMap {
             | ValidationError::NestingTooDeep { context }
             | ValidationError::UnboundVariable { context, .. }
             | ValidationError::BoundInSomeBranches { context, .. }
+            | ValidationError::XorBindsName { context, .. }
             | ValidationError::QuantifierNameInUse { context, .. }
             | ValidationError::UnresolvedDefinitionCall { context, .. }
             | ValidationError::DefinitionYieldsValue { context, .. }

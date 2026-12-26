@@ -609,15 +609,8 @@ fn params_flow_to_admit_without_a_binding_statement() {
 // Branch binding export, for an invariant
 // `A(x, n) implies (B(x, m) <op> C(...)) and n <= m`: `m` reaches the
 // comparator only if every branch binds it, since the runtime may
-// carry forward a witness from a branch that did not. Checked for `or`
-// and `xor` and both binding shapes.
-#[derive(Clone, Copy)]
-enum BranchOp {
-    Or,
-    Xor,
-}
-
-fn branch_export_program(op: BranchOp, both_branches_bind_m: bool) -> Program {
+// carry forward a witness from a branch that did not.
+fn branch_export_program(both_branches_bind_m: bool) -> Program {
     let mut p = empty_program();
     let (c_decl, c_args) = if both_branches_bind_m {
         (
@@ -655,15 +648,11 @@ fn branch_export_program(op: BranchOp, both_branches_bind_m: bool) -> Program {
     ];
     let b = claim("B", vec![var("x"), var("m")]);
     let c = claim("C", c_args);
-    let branches = match op {
-        BranchOp::Or => or(vec![b, c]),
-        BranchOp::Xor => xor(b, c),
-    };
     p.invariants = vec![invariant(
         "inv",
         implies(
             claim("A", vec![var("x"), var("n")]),
-            and(vec![branches, le(term(var("n")), term(var("m")))]),
+            and(vec![or(vec![b, c]), le(term(var("n")), term(var("m")))]),
         ),
     )];
     p
@@ -671,33 +660,11 @@ fn branch_export_program(op: BranchOp, both_branches_bind_m: bool) -> Program {
 
 #[test]
 fn branch_binding_exports_only_when_every_branch_binds() {
-    for (op, both_bind, expect_ok, label) in [
-        (
-            BranchOp::Or,
-            true,
-            true,
-            "or: both branches bind m -> exports",
-        ),
-        (
-            BranchOp::Or,
-            false,
-            false,
-            "or: one branch binds m -> no export",
-        ),
-        (
-            BranchOp::Xor,
-            true,
-            true,
-            "xor: both operands bind m -> exports",
-        ),
-        (
-            BranchOp::Xor,
-            false,
-            false,
-            "xor: one operand binds m -> no export",
-        ),
+    for (both_bind, expect_ok, label) in [
+        (true, true, "both branches bind m -> exports"),
+        (false, false, "one branch binds m -> no export"),
     ] {
-        let errs = check_program(&branch_export_program(op, both_bind)).errors;
+        let errs = check_program(&branch_export_program(both_bind)).errors;
         if expect_ok {
             assert!(errs.is_empty(), "{label}: expected no errors; got {errs:?}");
         } else {

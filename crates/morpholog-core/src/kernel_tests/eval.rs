@@ -641,6 +641,44 @@ fn xor_holds_for_exactly_one_operand() {
     assert!(!holds(vec![]), "neither: xor fails");
 }
 
+/// In a sum a `xor` that holds is one match for each claim its true side
+/// matches, not one for holding: `sum(1 | Paid(_) xor Shipped(_))`.
+/// `exists` makes it one.
+#[test]
+fn a_sum_over_a_xor_counts_the_claims_of_the_side_that_holds() {
+    use crate::ir_builder::{claim, dec, eq, exists, sum, term, var, wildcard, xor};
+    let of = |predicate: &str, subjects: &[&str]| -> Vec<ClaimInstance> {
+        let one = |s: &&str| ClaimInstance {
+            predicate: predicate.into(),
+            args: vec![EvalValue::Subject((*s).into())],
+        };
+        subjects.iter().map(one).collect()
+    };
+    let any = |predicate: &str| claim(predicate, vec![wildcard()]);
+    let some = |predicate: &str| exists("o", claim(predicate, vec![var("o")]));
+    for (paid, shipped, matches, holds) in [
+        (&["a", "b", "c"][..], &[][..], "3", "1"),
+        (&[], &["a", "b"], "2", "1"),
+        (&["a", "b"], &["c"], "0", "0"),
+        (&[], &[], "0", "0"),
+    ] {
+        let state = State::from_claims([of("Paid", paid), of("Shipped", shipped)].concat());
+        for (body, expected) in [
+            (xor(any("Paid"), any("Shipped")), matches),
+            (xor(some("Paid"), some("Shipped")), holds),
+        ] {
+            let counted = eq(sum(term(dec("1")), body), term(dec(expected)));
+            assert_eq!(
+                find_matches(&counted, &ctx(&state, &Bindings::new()))
+                    .unwrap()
+                    .len(),
+                1,
+                "{paid:?} {shipped:?} {counted:?}"
+            );
+        }
+    }
+}
+
 // ============================================================
 // Prop::Pre - pre-state opt-in
 // ============================================================
