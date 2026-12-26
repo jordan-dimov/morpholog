@@ -80,17 +80,17 @@ invariant pieces_stand_on_the_board:
   PieceAt(file: file, rank: rank, ..)
   implies (1 <= file <= 8 and 1 <= rank <= 8 and file % 1 = 0 and rank % 1 = 0)
 
--- Exactly one king of each colour - always. `sum(1 | PieceAt(_, _,
+-- Exactly one king of each colour - always. `count(PieceAt(_, _,
 -- #king, #white))` counts how many white-king claims are on the board
 -- (it adds 1 for every match), and we insist that count is 1. This is
 -- stronger than "at most one king": it also forbids the count dropping
 -- to zero, so a king can never be captured. We state it once per colour,
 -- since chess has exactly two.
 invariant exactly_one_white_king:
-  sum(1 | PieceAt(_, _, #king, #white)) = 1
+  count(PieceAt(_, _, #king, #white)) = 1
 
 invariant exactly_one_black_king:
-  sum(1 | PieceAt(_, _, #king, #black)) = 1
+  count(PieceAt(_, _, #king, #black)) = 1
 
 -- The two bishops of a colour stand on opposite-coloured squares. A
 -- square's colour is `(file + rank) % 2` - 0 for dark, 1 for light - so
@@ -122,7 +122,7 @@ invariant bishops_on_opposite_square_colors:
 -- the bound is never really threatened - it is here to show counting
 -- inside a comparison.)
 invariant at_most_eight_pawns_per_color:
-  PieceAt(_, _, #pawn, c) implies (sum(1 | PieceAt(_, _, #pawn, c)) <= 8)
+  PieceAt(_, _, #pawn, c) implies (count(PieceAt(_, _, #pawn, c)) <= 8)
 
 -- Rules about how the board changes from one move to the next. These
 -- compare the board after the move (the plain reading) with the board
@@ -145,7 +145,7 @@ invariant turn_alternates:
 -- the pieces after the move, and count them again on the board as it
 -- was before: the first count is the same as the second (a quiet move)
 -- or one less (a capture). `pre(...)` works inside a count too:
--- `sum(1 | pre(PieceAt(..)))` counts the pieces before the move. The
+-- `count(pre(PieceAt(..)))` counts the pieces before the move. The
 -- rule starts once a game is under way, so setting up the 32 pieces is
 -- not a "move".
 --
@@ -154,8 +154,8 @@ invariant turn_alternates:
 -- below, which removes only two squares' pieces: its own, and whatever
 -- stood on the destination.
 invariant piece_count_drops_by_at_most_one:
-  let after = (sum(1 | PieceAt(..)))
-  let before = (sum(1 | pre(PieceAt(..))))
+  let after = (count(PieceAt(..)))
+  let before = (count(pre(PieceAt(..))))
   pre(MoveCount(_)) implies (before - 1 <= after <= before)
 
 -- The ways the board may change. A move proposes a set of changes; the

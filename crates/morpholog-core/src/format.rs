@@ -112,8 +112,8 @@ struct Naming<'a> {
 /// What every formatting call carries. `naming` supplies field and
 /// parameter names; it is `None` for diagnostic display text (rejection
 /// reasons, witnesses). `named_canonical` turns on the human-facing form,
-/// where wildcard runs print named and a subtraction from the literal
-/// `0` prints as `-x`; off, the rendering is the stable positional one
+/// where wildcard runs print named, a subtraction from the literal `0`
+/// prints as `-x`, and a count or an average as `count` or `avg`; off, the rendering is the stable positional one
 /// the hash uses. In either mode, a `value` lookup whose
 /// hole is not its first wildcard prints named when it can, because the
 /// positional text would reparse differently.
@@ -605,12 +605,48 @@ fn is_literal_zero(e: &ValueExpr) -> bool {
     )
 }
 
+/// The decimal literal `1` itself, by scale: a sum of `1.0` is no `count`.
+fn is_literal_one(e: &ValueExpr) -> bool {
+    matches!(
+        e,
+        ValueExpr::Term(Term::Literal(Value::Decimal(d))) if *d == LiteralDecimal::ONE
+    )
+}
+
+/// The target and body of a quotient that `avg(target | body)` expands
+/// to: a sum over the count of the very same body. Bodies that only mean
+/// the same, such as a name against `_`, would reparse to other IR.
+fn as_average(e: &ValueExpr) -> Option<(&ValueExpr, &Prop)> {
+    let ValueExpr::Arith {
+        op: ArithOp::Div,
+        left,
+        right,
+    } = e
+    else {
+        return None;
+    };
+    match (&**left, &**right) {
+        (
+            ValueExpr::Sum { value, body, .. },
+            ValueExpr::Sum {
+                value: one,
+                body: counted,
+                ..
+            },
+        ) if is_literal_one(one) && body == counted => Some((value, body)),
+        _ => None,
+    }
+}
+
 /// Render a value expression for an operand position. Infix arithmetic
 /// is parenthesised; everything else ends where it is seen to end, but
 /// for a lookup with a `default`, which arithmetic brackets on its left.
 fn value_primary(e: &ValueExpr, ctx: FormatContext) -> String {
     match e {
         ValueExpr::Term(t) => format_term(t),
+        ValueExpr::Arith { .. } if ctx.named_canonical && as_average(e).is_some() => {
+            fmt_value(e, ctx)
+        }
         ValueExpr::Arith { .. } => {
             format!("({})", fmt_value(e, ctx))
         }
@@ -671,6 +707,9 @@ pub(crate) fn fmt_value(e: &ValueExpr, ctx: FormatContext) -> String {
             body,
             seed: _,
         } => {
+            if ctx.named_canonical && is_literal_one(value) {
+                return format!("count({})", fmt_prop(body, ctx));
+            }
             format!("sum({} | {})", fmt_value(value, ctx), fmt_prop(body, ctx))
         }
         ValueExpr::Extremum { op, value, body } => {
@@ -710,6 +749,11 @@ pub(crate) fn fmt_value(e: &ValueExpr, ctx: FormatContext) -> String {
             }
         }
         ValueExpr::Arith { op, left, right } => {
+            if ctx.named_canonical
+                && let Some((target, body)) = as_average(e)
+            {
+                return format!("avg({} | {})", fmt_value(target, ctx), fmt_prop(body, ctx));
+            }
             if ctx.named_canonical && *op == ArithOp::Sub && is_literal_zero(left) {
                 return format!("-{}", value_primary(right, ctx));
             }

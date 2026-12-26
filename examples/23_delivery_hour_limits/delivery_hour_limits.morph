@@ -181,7 +181,7 @@ transformation capture(book, trade, mw, starts_at, ends_at):
     require starts_at strictly_before ends_at
     require ends_at - starts_at no_longer_than duration(PT744H)
     let hours = periods(starts_at, ends_at, duration(PT1H))
-    require whole_hours: (ends_at - starts_at) / duration(PT1H) = sum(1 | h in hours)
+    require whole_hours: (ends_at - starts_at) / duration(PT1H) = count(h in hours)
     require hour_within_limit: forall h in hours: abs(sum(m | Trade(book, _, m, s, e) and s at_or_before h and h strictly_before e) + mw) <= cap_mw
     admit Trade(book, trade, mw, starts_at, ends_at)
 
@@ -196,7 +196,7 @@ transformation capture_day(book, trade, mw, calendar, local_date):
     require not Trade(trade: trade, ..)
     require ends_at - starts_at no_longer_than duration(PT25H)
     let hours = periods(starts_at, ends_at, duration(PT1H))
-    require whole_hours: (ends_at - starts_at) / duration(PT1H) = sum(1 | h in hours)
+    require whole_hours: (ends_at - starts_at) / duration(PT1H) = count(h in hours)
     require hour_within_limit: forall h in hours: abs(sum(m | Trade(book, _, m, s, e) and s at_or_before h and h strictly_before e) + mw) <= cap_mw
     admit Trade(book, trade, mw, starts_at, ends_at)
 

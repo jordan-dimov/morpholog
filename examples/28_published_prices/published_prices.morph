@@ -72,7 +72,7 @@ intent PriceCorrected(day: Date, slot: Decimal, price: Decimal[GBP])
 -- refuse, whichever row it left out.
 invariant a_published_day_is_whole:
     Published(day) and DayLength(day, slots)
-    implies sum(1 | PriceInForce(day, _, _, _)) = slots
+    implies count(PriceInForce(day, _, _, _)) = slots
 
 -- And a day is published only once its length is known.
 invariant a_published_day_has_a_length:
@@ -87,7 +87,7 @@ invariant the_price_in_force_was_published:
 predicate DayAverage(day: Date, price: Decimal[GBP])
 derived DayAverage(day):
     over Published(day)
-    value price = sum(p | PriceInForce(day, _, _, p)) / sum(1 | PriceInForce(day, _, _, _))
+    value price = sum(p | PriceInForce(day, _, _, p)) / count(PriceInForce(day, _, _, _))
 
 transformation appoint(publisher):
     admit Publisher(publisher)

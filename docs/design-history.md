@@ -65,7 +65,7 @@ Some ideas were left out early and have not been forced since: lifting a revocat
 - **`round` has one mode**: to the nearest multiple of a stated quantum, halves away from zero. Written by hand, it is easy to get wrong for negatives.
 - **A supplied decimal is held as written or refused.** The wire used to round a long one, so the record held a figure nobody had proposed (#759).
 - **A unit is a label, not a dimension.** `Decimal[USD]` must match before arithmetic. There is no registry and no conversion: a rate has a source and a date, so it enters as a claim.
-- **Counting is `sum(1 | ...)`.** A `Count` node was turned down, since it would mean the same thing. A shorter spelling needs no node (#1018).
+- **Counting is `sum(1 | ...)`.** A `Count` node was turned down, since it would mean the same thing. `count(...)` and `avg(... | ...)` are spellings the parser writes out (#1018).
 - **An empty sum is a typed zero; an empty `max` is an error.** There is no honest "latest version" of nothing.
 - **A timestamp is an instant in UTC, and the runtime reads no time zone.** A rule that depends on which zone file was installed cannot be replayed. Local days are generated outside as claims that name the zone release (#602, #834).
 - **Months are not durations.** `span(P3M)` shifts a date and clamps to the month's end. Adding one to a timestamp is refused, since it needs a zone. `period_index` answers which period a date is in without repeated steps, which would drift.
