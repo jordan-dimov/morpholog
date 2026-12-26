@@ -63,8 +63,11 @@ predicate SlotPrice(day: Date, slot: Decimal, revision: Decimal, price: Decimal[
 predicate PriceInForce(day: Date, slot: Decimal, revision: Decimal, price: Decimal[GBP])
     current pointer by (day, slot)
 
--- Tells whoever used the old price that it has changed.
-intent PriceCorrected(day: Date, slot: Decimal, price: Decimal[GBP])
+-- Tells whoever used the old price that it has changed. Messages can
+-- arrive late, and a retried one can arrive after a newer one, so this
+-- one carries its revision. A receiver keeps the highest revision it has
+-- seen for a slot and ignores anything lower.
+intent PriceCorrected(day: Date, slot: Decimal, revision: Decimal, price: Decimal[GBP])
 
 -- A published day is whole: as many slots have a price as the day has
 -- slots. This is a rule about the set of rows together, and no look at
@@ -134,4 +137,4 @@ transformation correct(document, day, prices: Collection(slot: Decimal, price: D
             admit SlotPrice(day, slot, next, price, document)
             retract PriceInForce(day, slot, _, _)
             admit PriceInForce(day, slot, next, price)
-            emit PriceCorrected(day, slot, price)
+            emit PriceCorrected(day, slot, next, price)
