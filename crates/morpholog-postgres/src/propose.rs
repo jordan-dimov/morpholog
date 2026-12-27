@@ -1247,6 +1247,10 @@ impl Seeks<'_> {
             Key::OneOf(values) | Key::Place { values, .. } => Some(values.len()),
             _ => None,
         });
+        // No key, so nothing to bind: a statement binds only what it names.
+        if rows == Some(0) {
+            return Ok("FALSE".to_string());
+        }
         // A field every key shares is bound once.
         let mut shared: Vec<Option<String>> = Vec::with_capacity(fields.len());
         for field in &fields {

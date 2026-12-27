@@ -213,6 +213,33 @@ fn pairs(of: &[(usize, usize)]) -> BTreeSet<(String, String)> {
         .collect()
 }
 
+/// An empty collection names no key, so its load binds nothing, whatever
+/// else the key takes. Both acts' loads are then the same text, and a
+/// connection keeps one statement for it: a value bound for one and not
+/// the other would make whichever comes second fail.
+#[tokio::test]
+async fn an_empty_collection_binds_nothing_beside_a_fixed_field() {
+    use sqlx::Connection as _;
+
+    let desk = Desk::new().await;
+    desk.fill(0, 1, 1).await;
+    let rows = desk.scope("release_rows", vec![coll(vec![])]);
+    let on_a_day = desk.scope("release_day", vec![coll(vec![]), day(0)]);
+    let (sql, binds) = load_sql(&on_a_day).unwrap();
+    assert_eq!(sql, load_sql(&rows).unwrap().0);
+    for order in [[&rows, &on_a_day], [&on_a_day, &rows]] {
+        let options = desk.pool.connect_options();
+        let mut one = sqlx::PgConnection::connect_with(&options).await.unwrap();
+        for scope in order {
+            let mut tx = one.begin().await.unwrap();
+            let state = load_state(&mut tx, scope).await.unwrap();
+            assert_eq!(state.claims_for("Delivery").count(), 0);
+            tx.rollback().await.unwrap();
+        }
+    }
+    assert!(binds.is_empty(), "{binds:?}");
+}
+
 /// The act's own reads and each rule's check read the claims their keys
 /// name, with the statistics from when one contract was on record and
 /// indexes on the contract and on the day beside the key's. The release
