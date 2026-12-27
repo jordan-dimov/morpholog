@@ -57,8 +57,8 @@ impl ExecutionPlan {
     }
 
     /// What to load: the body's reads, and what the invariants the
-    /// interpreter keeps read. The compiled checks read the claims table,
-    /// which also says what the delta changed.
+    /// interpreter keeps read, where the body can touch them. The compiled
+    /// checks read the claims table, which also says what the delta changed.
     pub(crate) fn reads(&self) -> Reads<'_> {
         Reads::BodyAnd(&self.interpreted)
     }
@@ -146,8 +146,14 @@ impl PgProgram {
         transition: &Transition,
         reads: Reads<'_>,
     ) -> LoadScope {
-        let (program, keys) = (self.prepared.program(), &self.execution.keys);
-        load_scope(program, keys, transformation, transition, reads)
+        load_scope(
+            self.prepared.program(),
+            self.prepared.impact_plans(),
+            &self.execution.keys,
+            transformation,
+            transition,
+            reads,
+        )
     }
 
     /// The specifications of [`Self::index_needs`], in order.

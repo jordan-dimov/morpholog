@@ -45,7 +45,9 @@ pub async fn list_derived(
         None => State::from_claims(list_claims_for_predicates(pool, &footprint).await?),
         Some((act, transition)) => {
             let keys = UniqueKeys::of(program.as_program());
-            let scope = load_scope(program.as_program(), &keys, &act, &transition, Reads::BODY);
+            // A read checks no invariant, so it needs none of their plans.
+            let (program, impact) = (program.as_program(), &[]);
+            let scope = load_scope(program, impact, &keys, &act, &transition, Reads::BODY);
             let mut tx = pool.begin().await.map_err(classify)?;
             let state = load_state_as_asserted(&mut tx, &scope).await?;
             tx.commit().await.map_err(classify)?;

@@ -252,10 +252,13 @@ pub async fn explain_acts_against_pg(
         .await
         .map_err(classify_checked_query)?;
     crate::fit::require_program_fits(&mut *tx, program.prepared()).await?;
-    let (declared, reads) = (program.prepared().program(), Reads::BodyAndInvariants);
-    let keys = &program.execution().keys;
+    let (declared, impact) = (
+        program.prepared().program(),
+        program.prepared().impact_plans(),
+    );
+    let (keys, reads) = (&program.execution().keys, Reads::BodyAndInvariants);
     let scope = batch_scope(&acts, |t, transition| {
-        describing_scope(declared, keys, t, transition, reads)
+        describing_scope(declared, impact, keys, t, transition, reads)
     });
     let state = load_state(&mut tx, &scope).await?;
     tx.rollback().await.map_err(classify)?;

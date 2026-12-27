@@ -9,12 +9,14 @@
 //! generated states and arguments. It proves nothing was dropped, not that
 //! the scope is tight.
 //!
-//! Two checks. A scope of body and invariant reads must leave the
+//! Three checks. A scope of body and invariant reads must leave the
 //! kernel's decision unchanged. A proposal may load only
 //! the body's reads, so staging over that projection must match
 //! staging over full state. The first check cannot replace the second: a
 //! dropped body read is hidden whenever an invariant reads the same
-//! predicate.
+//! predicate. And the scope an interpreted rule is checked over leaves out
+//! the rules the act cannot touch, so its verdict, witness or error must be
+//! full state's, given the delta the claims table reports.
 //!
 //! The projection is keyed as the loader keys it: a predicate a body
 //! reads only through patterns with known coordinates keeps only the
@@ -31,7 +33,7 @@
 //! `let` replaces, a call whose body is an `or`, calls nesting a key
 //! deeper than the loader may send).
 //!
-//! A third check is of what a refusal says. The load an act is decided on
+//! A fourth check is of what a refusal says. The load an act is decided on
 //! may leave out rows the reason names, so a refusal is described over
 //! the wider `describing_scope`, which must give the whole reason and
 //! explanation full state gives.
@@ -891,6 +893,57 @@ transformation t(x):
     admit Out(y)
 ",
     ),
+    // Each act reaches a rule another way: by a retraction alone, through
+    // a condition the rule names, from inside a branch or a loop. `aside`
+    // reaches none, and `reads_backing` reads what a rule reads and
+    // writes nothing the rule does.
+    (
+        "rules_reached_by_writes",
+        "program rules_reached_by_writes
+predicate Held(x: Subject)
+predicate Backing(x: Subject, by: Subject)
+predicate Share(x: Subject, n: Decimal)
+predicate Aside(x: Subject)
+define backed(x):
+    Backing(x, by)
+invariant held_is_backed:
+    Held(x) implies backed(x)
+invariant a_share_divides:
+    Share(x, n) implies 10 / n >= 1
+transformation drop_backing(x, by):
+    retract Backing(x, by)
+transformation hold_if(x):
+    if not Aside(x):
+        admit Held(x)
+transformation hold_each(xs):
+    for x in xs:
+        admit Held(x)
+transformation share(x, n):
+    admit Share(x, n)
+transformation aside(x):
+    admit Aside(x)
+transformation reads_backing(x):
+    require Backing(x, _)
+    admit Aside(x)
+",
+    ),
+    // A rule over `pre` asks what the act changed, so every act that
+    // writes anything reaches it.
+    (
+        "every_write_reaches_a_pre_rule",
+        "program every_write_reaches_a_pre_rule
+predicate Count(n: Decimal)
+predicate Aside(x: Subject)
+invariant the_count_stays:
+    pre(Count(n)) implies Count(n)
+transformation aside(x):
+    admit Aside(x)
+transformation count(n):
+    admit Count(n)
+transformation uncount(n):
+    retract Count(n)
+",
+    ),
 ];
 
 pub(crate) fn hostile_program(name: &str) -> Program {
@@ -1043,7 +1096,14 @@ fn a_refusal_is_described_as_over_full_state() {
                 let reads = Reads::BODY;
                 let wider = project(
                     &full,
-                    &describing_scope(program, &UniqueKeys::of(program), t, &transition, reads),
+                    &describing_scope(
+                        program,
+                        prepared.impact_plans(),
+                        &UniqueKeys::of(program),
+                        t,
+                        &transition,
+                        reads,
+                    ),
                 );
                 let decided = project(&full, &compute_load_scope(program, t, &transition, reads));
                 let case = format!("programme `{name}`, `{}`, salt {salt}, {rows} rows", t.name);
@@ -1112,6 +1172,7 @@ fn scoped_loading_is_observationally_equivalent_to_full_state() {
                     &full,
                     &describing_scope(
                         program,
+                        prepared.impact_plans(),
                         &UniqueKeys::of(program),
                         t,
                         &transition,
@@ -1138,6 +1199,123 @@ fn scoped_loading_is_observationally_equivalent_to_full_state() {
     assert!(
         minted,
         "no case committed a minted subject, so the shared subject sequence is untested"
+    );
+}
+
+/// What an act loads for the rules the interpreter keeps: every claim a
+/// rule reads where the act writes one of them, and nothing for a rule it
+/// cannot touch. What the body reads is loaded whatever the rules say.
+#[test]
+fn a_rule_is_loaded_only_where_the_act_can_touch_it() {
+    let loads = |fragment: &str, act: &str| -> Vec<String> {
+        let program = hostile_program(fragment);
+        let t = program
+            .transformations
+            .iter()
+            .find(|t| t.name.as_str() == act)
+            .unwrap();
+        let transition = morpholog_core::Transition {
+            transformation_name: t.name.clone(),
+            args: sample_args(&program, t, 0).unwrap(),
+            actor: morpholog_test_support::test_actor(),
+            decided_at: None,
+        };
+        let every: Vec<usize> = (0..program.invariants.len()).collect();
+        compute_load_scope(&program, t, &transition, Reads::BodyAnd(&every))
+            .filters
+            .iter()
+            .map(|(predicate, filter)| match filter {
+                crate::propose::LoadFilter::Whole => predicate.to_string(),
+                crate::propose::LoadFilter::Keyed(_) => format!("{predicate} by key"),
+            })
+            .collect()
+    };
+    let reached = "rules_reached_by_writes";
+    for (act, expected) in [
+        ("drop_backing", &["Backing", "Held"][..]),
+        ("hold_if", &["Aside by key", "Backing", "Held"]),
+        ("hold_each", &["Backing", "Held"]),
+        ("share", &["Share"]),
+        ("aside", &[]),
+        ("reads_backing", &["Backing by key"]),
+    ] {
+        assert_eq!(loads(reached, act), expected, "{act}");
+    }
+    for act in ["aside", "count", "uncount"] {
+        assert_eq!(
+            loads("every_write_reaches_a_pre_rule", act),
+            ["Count"],
+            "{act}"
+        );
+    }
+}
+
+/// The rules the interpreter keeps, checked over what the act loaded and
+/// over the whole record, given the delta the claims table reports: one
+/// verdict, one witness, one error.
+#[test]
+fn an_interpreted_check_is_the_same_over_its_load_and_over_full_state() {
+    use morpholog_core::{effective_delta, execution};
+    let (mut held, mut refused, mut raised, mut spared) = (0usize, 0usize, 0usize, 0usize);
+    for (name, program) in &corpus() {
+        let prepared = morpholog_test_support::prepare(program);
+        let every: Vec<usize> = (0..program.invariants.len()).collect();
+        for t in &program.transformations {
+            for (salt, rows) in (0..12u64).flat_map(|salt| [(salt, 1), (salt, 2)]) {
+                let Some(args) = sample_args(program, t, salt) else {
+                    continue;
+                };
+                let full = sample_state(program, rows, salt);
+                let transition = morpholog_core::Transition {
+                    transformation_name: t.name.clone(),
+                    args,
+                    actor: morpholog_test_support::test_actor(),
+                    decided_at: None,
+                };
+                let Ok(Some(StagedDelta::Staged {
+                    asserted,
+                    retracted,
+                    ..
+                })) = prepared.stage_delta(&transition, &full, &mut same_subjects())
+                else {
+                    continue;
+                };
+                let effective = effective_delta(&full, &asserted, &retracted);
+                let check = |state: &State| {
+                    execution::refusal_under_effective_delta(
+                        &asserted,
+                        &retracted,
+                        state,
+                        &prepared.admission(),
+                        &effective,
+                    )
+                };
+                let scope = compute_load_scope(program, t, &transition, Reads::BodyAnd(&every));
+                let on_full = check(&full);
+                assert_eq!(
+                    format!("{on_full:?}"),
+                    format!("{:?}", check(&project(&full, &scope))),
+                    "programme `{name}`, `{}`, salt {salt}, {rows} rows (scope: {scope:?})",
+                    t.name
+                );
+                match on_full {
+                    Ok(None) => held += 1,
+                    Ok(Some(_)) => refused += 1,
+                    Err(_) => raised += 1,
+                }
+                let written = morpholog_core::predicates_written_by(t);
+                spared += usize::from(
+                    prepared
+                        .impact_plans()
+                        .iter()
+                        .any(|plan| !written.iter().any(|p| plan.may_read(p))),
+                );
+            }
+        }
+    }
+    assert!(
+        held > 100 && refused > 100 && raised > 0 && spared > 100,
+        "{held} held, {refused} refused, {raised} raised, {spared} spared a rule"
     );
 }
 
