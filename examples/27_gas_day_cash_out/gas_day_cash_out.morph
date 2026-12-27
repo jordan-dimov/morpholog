@@ -190,7 +190,9 @@ predicate DefaultSmp(market: Subject, gas_year: Date, p_per_kwh: Decimal)
 -- a quiet day's mean of seven figures, each carried to every digit a
 -- decimal holds, adds up to more digits than one can hold. So each
 -- determination is rounded to a stated quantum, halves away from zero,
--- under a named policy: the example's choice, not the code's.
+-- under a named policy: the example's choice, not the code's. A day's
+-- determination that replaces another keeps its policy: only evidence
+-- may move the figure (`example_same_policy_v1`).
 predicate SapPrecision(policy: Subject, quantum_p_per_kwh: Decimal)
     unique by (policy)
     append only
@@ -281,7 +283,8 @@ define marginal_sell_price(gas_day, sap_less_margin) = (if(NgSellAction(_, gas_d
 -- out again. Evidence that moves neither price leaves the statement
 -- alone. A statement shows both prices, so it is out of date when
 -- either has moved, even the one its shipper does not pay: the
--- correction then shows the new price and the same charge. The code
+-- correction then shows the new price and the same charge, because it
+-- keeps the charging policy of the statement it corrects. The code
 -- does not say what late evidence does to a charge already made: this
 -- is the example's own reading (`example_late_evidence_v1`).
 define out_of_date(statement):
@@ -691,6 +694,7 @@ transformation determine_sap(gas_day: Date, precision):
     require agent: SettlementAgent(actor)
     require traded: OcmTrade(gas_day: gas_day, ..)
     require first_or_stale: not CurrentSap(gas_day, _) or (CurrentSap(gas_day, current) and stale(current))
+    require correction_keeps_its_precision: not (CurrentSap(gas_day, corrected) and SapDetermination(corrected, gas_day, _, kept) and kept != precision)
     bind SapPrecision(precision, quantum)
     let sap = round(sum(q * p | OcmTrade(_, gas_day, q, p)) / sum(q | OcmTrade(_, gas_day, q, _)), quantum)
     let version = new Subject()
@@ -714,6 +718,7 @@ transformation determine_fallback_sap(gas_day: Date, precision):
     let start = gas_day - span(P7D)
     require seven_preceding_days: sum(1 | CurrentSap(d, _) and start on_or_before d and d before gas_day) = 7
     require inputs_current: not (CurrentSap(d, v) and start on_or_before d and d before gas_day and stale(v))
+    require correction_keeps_its_precision: not (CurrentSap(gas_day, corrected) and SapDetermination(corrected, gas_day, _, kept) and kept != precision)
     bind SapPrecision(precision, quantum)
     let sap = round(sum(p | CurrentSap(d, v) and SapDetermination(v, d, p, _) and start on_or_before d and d before gas_day) / 7, quantum)
     let version = new Subject()
@@ -738,6 +743,14 @@ transformation determine_fallback_sap(gas_day: Date, precision):
 -- not use a SAP the record already knows is stale, and waits for the
 -- margin of its own gas year: both prices need one, and the code gives no
 -- other to use in its place (`example_missing_margin_v1`).
+--
+-- A correction is charged under the policy of the statement it corrects
+-- (`example_same_policy_v1`). Late evidence is a reason to work the
+-- figures out again, not to round them another way: a new policy could
+-- move a charge that the evidence never touched. The code states no
+-- rounding, so this is the example's own reading. To change the policy
+-- of a day already charged would be another decision, and no act here
+-- makes it.
 transformation issue_statement(shipper, gas_day: Date, policy):
     require agent: SettlementAgent(actor)
     require actions_complete: ActionsComplete(gas_day)
@@ -747,6 +760,7 @@ transformation issue_statement(shipper, gas_day: Date, policy):
     bind SapDetermination(version, gas_day, sap, _)
     bind margin_for_the_gas_year: default_margin(gas_day, margin)
     bind Imbalance(imbalance_id, shipper, gas_day, imbalance)
+    require correction_keeps_its_policy: not (CurrentStatement(shipper, gas_day, corrected) and Statement(statement: corrected, policy: kept, ..) and kept != policy)
     bind ChargingPolicy(policy, quantum)
     let smp_buy = marginal_buy_price(gas_day, sap + margin)
     let smp_sell = marginal_sell_price(gas_day, sap - margin)
