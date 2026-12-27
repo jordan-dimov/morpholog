@@ -85,9 +85,11 @@ predicate DocumentAmount(doc_id: Subject, amount: Decimal)
 -- Messages can arrive late and out of order. If one said "granted" and
 -- the next "revoked", a receiver that got them the wrong way round would
 -- give back an authority the record has taken away. So these say only
--- WHOSE authority changed and for what, never how. The receiver then
--- reads what the record holds now, and the order of the messages cannot
--- matter. An approval needs no such care: it is never taken back.
+-- WHOSE authority changed and for what, never how. The receiver locks its
+-- own copy, reads what the record holds now and writes that down, so the
+-- order of the messages does not matter. The lock comes before the read:
+-- otherwise one worker could write an old answer over a newer one. An
+-- approval needs no such care: it is never taken back.
 intent ApprovalAuthorityChanged(principal: Subject, doc_type: Subject)
 intent DocumentApproved(doc_id: Subject, actor: Subject)
 intent ApprovalLimitChanged(principal: Subject, doc_type: Subject)

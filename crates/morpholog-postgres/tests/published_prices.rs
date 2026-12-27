@@ -19,11 +19,12 @@ use common::{
     attested, coll, date, dec, dec_str, expect_committed, refused_by, reset_db, subj, test_pool,
 };
 use jiff::{SignedDuration, Timestamp};
+use jiff_sqlx::ToSqlx;
 use morpholog_core::{ClaimInstance, EvalValue, PreparedProgram, Transformation};
 use morpholog_examples::published_prices::{appoint, correct, declare_day, program, publish};
 use morpholog_postgres::{
-    OutboxUpdate, PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome, VerifyOutcome,
-    claim_pending_outbox_row, list_audit_rows, list_claims, mark_outbox_delivered,
+    OutboxRow, OutboxUpdate, PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome,
+    VerifyOutcome, claim_pending_outbox_row, list_audit_rows, list_claims, mark_outbox_delivered,
     mark_outbox_transient_attempt, propose_against_pg, propose_all_against_pg,
     reconstruct_state_at, rehearse_candidate, verify_replay,
 };
@@ -294,27 +295,64 @@ async fn a_retried_message_cannot_undo_a_newer_price() {
         "the older came last"
     );
 
-    let revision = |args: &[EvalValue]| match &args[2] {
-        EvalValue::Decimal(n) => *n,
-        other => panic!("not a revision: {other:?}"),
+    // The receiver's statement is the one on the example's page. Both
+    // messages are handled at once, and the older waits for the newer.
+    let page = include_str!("../../../examples/28_published_prices/README.md");
+    let keep_highest = page
+        .split("```sql\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("the page shows the statement");
+    sqlx::raw_sql(
+        "DROP TABLE IF EXISTS held;
+         CREATE TABLE held (day date, slot numeric, revision numeric, price numeric,
+                            PRIMARY KEY (day, slot))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let receive = |row: &OutboxRow| {
+        let [EvalValue::Date(day), slot, revision, price] = &row.arguments[..] else {
+            panic!("day, slot, revision, price: {:?}", row.arguments);
+        };
+        let [slot, revision, price] = [slot, revision, price].map(|v| match v {
+            EvalValue::Decimal(n) => *n,
+            EvalValue::Quantity { amount, .. } => *amount,
+            other => panic!("not a number: {other:?}"),
+        });
+        sqlx::query(keep_highest)
+            .bind(day.to_sqlx())
+            .bind(slot)
+            .bind(revision)
+            .bind(price)
     };
-    let mut held: Option<Vec<EvalValue>> = None;
-    for row in &arrived {
-        if held
-            .as_ref()
-            .is_none_or(|h| revision(h) < revision(&row.arguments))
-        {
-            held = Some(row.arguments.clone());
-        }
-    }
+    let (newer, older) = (&arrived[0], &arrived[1]);
+    let mut first = pool.begin().await.unwrap();
+    receive(newer).execute(&mut *first).await.unwrap();
+    let (second, ()) = tokio::join!(receive(older).execute(&pool), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        first.commit().await.unwrap();
+    });
+    second.unwrap();
+
+    let agrees: bool = sqlx::query_scalar(
+        "SELECT count(*) = 1 AND bool_and(h.revision = 3 AND h.price = 61) FROM held h",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("DROP TABLE held")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(agrees, "the older message was written over the newer");
+    let in_force = [date(DAY), dec(1), dec(3), qty("61", "GBP")];
     let claims = list_claims(&pool).await.unwrap();
-    let in_force = |args: &[EvalValue]| {
+    assert!(
         claims
             .iter()
-            .any(|c| c.predicate == "PriceInForce" && c.args == args)
-    };
-    assert!(in_force(&held.unwrap()));
-    assert!(!in_force(&arrived[1].arguments));
+            .any(|c| c.predicate == "PriceInForce" && c.args == in_force)
+    );
 }
 
 /// Two whole-day corrections at once. Whatever the overlap, the record

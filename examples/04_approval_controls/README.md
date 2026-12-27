@@ -54,9 +54,16 @@ Approval authority is different. It is checked when an approval is proposed. Tyi
 
 `ApprovalAuthorityChanged` and `ApprovalLimitChanged` say whose authority changed and for which kind of document. They do not say whether it was granted or revoked. Messages can arrive late or out of order, and a receiver that took "revoked" first and "granted" second would give back an authority the record has taken away.
 
-So a receiver treats each one as a reason to look. It reads `MayApprove` or `ApprovalLimit` for that person after the message arrives, replaces its own copy with the answer, and handles one person's messages one at a time. Whatever the order, the last message it handles leaves it agreeing with the record.
+So a receiver treats each one as a reason to look. For the person and the kind of document in the message, it does four things in this order:
 
-Until that message arrives, the copy can be out of date. It is fit for showing who may approve what, and not for deciding whether an approval may go ahead. Proposing the approval decides that, against the authority held at that moment.
+1. lock its own copy;
+2. read `MayApprove` or `ApprovalLimit` from the record;
+3. replace the copy with the answer;
+4. release the lock.
+
+The lock comes before the read. Two workers can hold two messages about one person at the same moment. If both read first, the one that read before a revocation could write after the other, and the revoked authority would be back. With the lock first, whoever writes last also read last, so the copy agrees with the record once every message is handled.
+
+Until then the copy can be out of date. It is fit for showing who may approve what, and not for deciding whether an approval may go ahead. Proposing the approval decides that, against the authority held at that moment.
 
 ## How to run it
 
