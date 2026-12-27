@@ -33,7 +33,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use morpholog_core::format::canonical_hash;
 use serde::Serialize;
 use sqlx::Row as _;
 
@@ -348,7 +347,7 @@ async fn normalise(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE INDEX morpholog_index_probe_ix ON morpholog_index_probe USING btree ({}) WHERE {}",
             spec.key_list_sql(),
-            spec.partial_predicate_sql
+            spec.partial_predicate_sql()
         )))
         .execute(&mut *conn)
         .await
@@ -569,7 +568,7 @@ async fn reconcile(
         .iter()
         .map(|program| Named {
             identity: program.prepared().program().name.clone(),
-            hash: canonical_hash(program.prepared().program()),
+            hash: program.prepared().model_hash().to_string(),
             needs: program.index_needs(),
         })
         .collect();
@@ -843,8 +842,8 @@ async fn reconcile_locked(
             predicate: spec.predicate.to_string(),
             positions: spec.positions.clone(),
             representation: crate::compiled::SEEK_REPRESENTATION,
-            expression_sql: spec.expression_sql.clone(),
-            partial_predicate_sql: spec.partial_predicate_sql.clone(),
+            expression_sql: spec.expression_sql(),
+            partial_predicate_sql: spec.partial_predicate_sql(),
             detail,
             required_by: required_by(&spec.digest()),
             needed_by: needed_by(named, spec),
@@ -961,8 +960,8 @@ async fn reconcile_locked(
                     .map(|p| *p as i32)
                     .collect::<Vec<i32>>(),
                 crate::compiled::SEEK_REPRESENTATION,
-                spec.expression_sql,
-                spec.partial_predicate_sql,
+                spec.expression_sql(),
+                spec.partial_predicate_sql(),
             )
             .execute(&mut *tx)
             .await

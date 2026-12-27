@@ -623,11 +623,11 @@ fn ledger_required_indexes_are_pinned() {
     );
     let first = &specs[0];
     assert_eq!(
-        first.expression_sql,
+        first.expression_sql(),
         "morpholog.claim_digest(morpholog.value_key_v1(arguments -> 0))"
     );
     assert_eq!(
-        first.partial_predicate_sql,
+        first.partial_predicate_sql(),
         "predicate_name = 'JournalEntry'"
     );
     assert_eq!(

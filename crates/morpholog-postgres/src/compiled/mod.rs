@@ -42,17 +42,15 @@
 //! one probe scope per stage of a conjunction, and one scope of the
 //! enclosing row for whatever the kernel evaluates whole per row (an
 //! implication's consequent, a `forall` body, `exists`, `not`, a nested
-//! implication), asked in the kernel's order, first hit wins. Sums keep
-//! a narrower fragment: a sum-closing comparison is last in its scope and
-//! never under a nested one.
+//! implication), asked in the kernel's order, first hit wins.
 //!
 //! A defined call joins its body into the caller's chain under the call's
 //! frame: a parameter bound to a caller column becomes a correlated
 //! equality, one bound to a literal a filter, a free one binds from the
 //! body, and only parameters come back to the caller. The error plan
 //! renders the body a second time and asks it whole per caller row, as
-//! the kernel does. A call under a sum is refused: a sum sees how many
-//! witnesses a call has, and the kernel counts each projection once.
+//! the kernel does. Under a sum, a call must count each distinct projection
+//! once; joining all its internal witnesses would count too many.
 //!
 //! Witness contract: rule name, version and witness match the kernel's,
 //! values included. Once a rejection is established, the diagnosis
@@ -785,12 +783,6 @@ pub(crate) struct IndexSpec {
     pub(crate) predicate: PredicateName,
     /// Never empty, no position twice.
     pub(crate) positions: Vec<usize>,
-    /// The indexed expressions, unqualified and comma-separated, as they
-    /// appear inside the parentheses of `CREATE INDEX` and as PostgreSQL's
-    /// `pg_get_expr` lists them.
-    pub(crate) expression_sql: String,
-    /// The partial-index predicate.
-    pub(crate) partial_predicate_sql: String,
 }
 
 /// What the registry records the seek expression as. Named for the key
@@ -806,19 +798,24 @@ impl IndexSpec {
     /// An index over `positions`, in that order.
     pub(crate) fn over(predicate: PredicateName, positions: Vec<usize>) -> Self {
         debug_assert!(!positions.is_empty(), "an index over no position");
-        let expression_sql = positions
-            .iter()
-            .map(|p| seek_expression("", *p))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let partial_predicate_sql =
-            format!("predicate_name = {}", quote_literal(predicate.as_str()));
         Self {
             predicate,
             positions,
-            expression_sql,
-            partial_predicate_sql,
         }
+    }
+
+    /// The indexed expressions, unqualified and comma-separated, as
+    /// PostgreSQL's `pg_get_expr` lists them.
+    pub(crate) fn expression_sql(&self) -> String {
+        self.seek_expressions("").join(", ")
+    }
+
+    /// The partial-index predicate.
+    pub(crate) fn partial_predicate_sql(&self) -> String {
+        format!(
+            "predicate_name = {}",
+            quote_literal(self.predicate.as_str())
+        )
     }
 
     /// The positions joined by `sep`: one position is written as it was
@@ -833,7 +830,6 @@ impl IndexSpec {
 
     /// The seek expressions over a query alias (`qualifier` is the alias
     /// followed by a dot), spelled as the compiled SQL spells them.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the differentials use it"))]
     pub(crate) fn seek_expressions(&self, qualifier: &str) -> Vec<String> {
         self.positions
             .iter()
@@ -850,8 +846,8 @@ impl IndexSpec {
             self.predicate,
             self.positions_joined(","),
             SEEK_REPRESENTATION,
-            self.expression_sql,
-            self.partial_predicate_sql
+            self.expression_sql(),
+            self.partial_predicate_sql()
         );
         hex::encode(Sha256::digest(canonical.as_bytes()))
     }
@@ -893,7 +889,7 @@ impl IndexSpec {
             "CREATE INDEX CONCURRENTLY {} ON morpholog.claims USING btree ({}) WHERE {}",
             quote_ident(&self.index_name()),
             self.key_list_sql(),
-            self.partial_predicate_sql
+            self.partial_predicate_sql()
         )
     }
 
@@ -1229,23 +1225,23 @@ enum Side {
     },
 }
 
-/// The variables a computed value reads outside its sums.
-fn computed_vars(expr: &ValueExpr, env: &Env, out: &mut Vec<(Var, Bound)>) {
+/// The variables the diagnostic re-evaluates, in first-occurrence order.
+/// Sums have their own recorded results; the other stopped constructs
+/// are not re-evaluated by this diagnostic.
+fn computed_vars<'a>(expr: &'a ValueExpr, out: &mut Vec<&'a Var>) {
     match expr {
         ValueExpr::Term(Term::Var(v)) => {
-            if !out.iter().any(|(seen, _)| seen == v)
-                && let Some(bound) = env.get(v)
-            {
-                out.push((v.clone(), bound.clone()));
+            if !out.contains(&v) {
+                out.push(v);
             }
         }
         ValueExpr::Arith { left, right, .. } => {
-            computed_vars(left, env, out);
-            computed_vars(right, env, out);
+            computed_vars(left, out);
+            computed_vars(right, out);
         }
         ValueExpr::Call { args, .. } => {
             for arg in args {
-                computed_vars(arg, env, out);
+                computed_vars(arg, out);
             }
         }
         ValueExpr::Term(_)
@@ -1293,10 +1289,13 @@ fn leaf_side(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Option<Side> {
                 Pending::Sum(_) | Pending::Covered(_) | Pending::Value(_) => None,
             })?;
             let mut vars = Vec::new();
-            computed_vars(expr, env, &mut vars);
+            computed_vars(expr, &mut vars);
             Some(Side::Computed {
                 expr: expr.clone(),
-                vars,
+                vars: vars
+                    .into_iter()
+                    .filter_map(|v| env.get(v).map(|bound| (v.clone(), bound.clone())))
+                    .collect(),
                 sums,
             })
         }
