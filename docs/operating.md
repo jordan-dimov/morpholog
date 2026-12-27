@@ -93,15 +93,19 @@ on the live database.
      psql -X -v ON_ERROR_STOP=1 -f "$UPGRADE_DIR/before-upgrade.sql" "$DATABASE_URL" &&
        old-morpholog audit verify --anchor-file "$UPGRADE_DIR/before-upgrade.json" \
          --database-url "$DATABASE_URL" &&
-       bash --norc   # steps 5 to 12 but 6, with the new binary, then `exit`
+       bash --norc   # steps 5 to 12 but 6, and the acts, then `exit`
    )
    ```
 
    `--norc` keeps your shell's start-up file from setting the live URL
-   again. `old-morpholog` is the binary you are leaving. That it verifies the
+   again. Use the new binary for the steps, and `old-morpholog`, the
+   binary you are leaving, for the first check. That it verifies the
    restored backup is your way back, so see it work. Under `drop_first` the
    trial includes your own views, recreated with their grants, and a read
-   of each as the role that reads it live. Drop the trial database before
+   of each as the role that reads it live. After step 12, propose one act
+   of each kind you depend on, and one that must be refused. Run no outbox
+   worker on the trial: the backup's undelivered intents, and any these
+   acts add, would be delivered for real. Drop the trial database before
    you go on
    ([why it warns about roles](install.md#upgrading-an-existing-database)).
    Restore as a superuser if the database has an extension the schema's
@@ -236,8 +240,10 @@ on the live database.
     ([derived views](embedder-integration.md#derived-views)). Then
     recreate your own views over the generated ones, and give again every
     grant on a view that was dropped.
-13. Start every process on the new binary. Propose one act of each kind
-    you depend on, and one that must be refused.
+13. Start every process on the new binary. To see one decide without
+    adding to the record, ask `morpholog explain` about an act you depend
+    on: it judges the act against the live record and writes nothing. Test
+    acts belong on the trial in step 4.
 14. Once you will not go back to the old binary:
     `morpholog provision indexes --prune a.morph b.morph --database-url "$DATABASE_URL"`,
     then `morpholog provision indexes --check` with the same files, which
@@ -260,13 +266,15 @@ each binary's own, beside the other's. So let the start check pass on
 `stale`, and on nothing else that is outstanding:
 
 ```sh
-morpholog provision indexes --check --json a.morph b.morph --database-url "$DATABASE_URL" |
+morpholog provision indexes --dry-run --json a.morph b.morph --database-url "$DATABASE_URL" |
   jq -e '[.indexes[], .statistics[], (.history // empty)] | all(.action | IN("keep", "satisfied_externally", "stale"))'
 ```
 
 `jq` decides the exit code: zero when every index the named programmes need
 under this binary is in place. A run that prints no report, because it
-could not reach the database, say, is not zero either. It reads the same
+could not reach the database, say, is not zero either. It asks for
+`--dry-run` because `--check` itself fails on `stale`, and a shell with
+`pipefail` set would take that for the answer. The command is the same
 under v0.0.25, so put it in place before you upgrade, and leave it there:
 
 | When | The old binary's start check | The new binary's |

@@ -179,7 +179,8 @@ impl Deployment {
     }
 
     /// Whether a service started by this binary passes the start check
-    /// docs/operating.md gives, run as it is written there.
+    /// docs/operating.md gives, run as it is written there: in a plain
+    /// shell, and in one where any command of a pipe can fail it.
     fn starts(&self, binary: &Path) -> bool {
         const GUIDE: &str = include_str!("../../../docs/operating.md");
         let (_, after) = GUIDE
@@ -190,21 +191,29 @@ impl Deployment {
         let command = command
             .replace("morpholog provision", "\"$MORPHOLOG\" provision")
             .replace("a.morph b.morph", "\"$A\" \"$B\"");
-        let done = Command::new("sh")
-            .args(["-c", &command])
-            .env("MORPHOLOG", binary)
-            .env("A", &*self.deliveries)
-            .env("B", &*self.prices)
-            .env("DATABASE_URL", &self.url)
-            .output()
-            .expect("spawn sh");
-        let verdict = String::from_utf8_lossy(&done.stdout);
-        assert_eq!(
-            verdict.trim(),
-            done.status.success().to_string(),
-            "the check ran: {done:?}"
-        );
-        done.status.success()
+        let [plain, pipefail] = [
+            ["sh", "-c", &command].as_slice(),
+            &["bash", "-o", "pipefail", "-c", &command],
+        ]
+        .map(|shell| {
+            let done = Command::new(shell[0])
+                .args(&shell[1..])
+                .env("MORPHOLOG", binary)
+                .env("A", &*self.deliveries)
+                .env("B", &*self.prices)
+                .env("DATABASE_URL", &self.url)
+                .output()
+                .expect("spawn a shell");
+            let verdict = String::from_utf8_lossy(&done.stdout);
+            assert_eq!(
+                verdict.trim(),
+                done.status.success().to_string(),
+                "{shell:?}: {done:?}"
+            );
+            done.status.success()
+        });
+        assert_eq!(plain, pipefail);
+        plain
     }
 
     async fn drop(self) {
