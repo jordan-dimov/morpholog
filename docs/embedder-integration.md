@@ -1456,48 +1456,65 @@ The caller chooses `payment` once, stores it with its own order before the first
 import random
 import time
 
-from morpholog_client import MorphologOutcomeUnknown, MorphologRequestError
+from morpholog_client import MorphologError, MorphologOutcomeUnknown
 from morpholog_client.envelopes import Committed
 from morpholog_client.models import PaymentClaim
 
-def pay(client, request, actor, attempts=8):
-    """The payment as recorded, or None if it was refused."""
-    lost = False
+class PaymentUnverified(Exception):
+    """The identifier is in the record. What it paid could not be read."""
+
+def pay(client, request, actor, lost=False, attempts=8):
+    """True if this payment is in the record, False if a rule refused it.
+
+    Pass lost=True if an earlier call may have been sent and not answered."""
     for attempt in range(attempts):
         try:
             answer = client.submit(request, actor)
         except MorphologOutcomeUnknown:
             lost = True
-        except MorphologRequestError as err:
-            if not lost and (not err.retriable or attempt == attempts - 1):
+        except MorphologError as err:
+            if not err.retriable or attempt == attempts - 1:
+                if lost:
+                    break
                 raise
-            if not err.retriable:
-                break
         else:
-            if isinstance(answer, Committed) or answer.rule == "payment_is_new":
-                return recorded(client, request)
-            if not lost:
-                return None
-            break
+            if isinstance(answer, Committed):
+                return True
+            if answer.rule == "payment_is_new":
+                verify(client, request)
+                return True
+            if lost:
+                break
+            return False
         time.sleep(random.uniform(0, 0.02 * 2**attempt))
     raise MorphologOutcomeUnknown(f"payment {request.payment} may be in the record")
 
-def recorded(client, request):
-    [found] = client.claims_named("Payment", where={"payment": request.payment})
-    payment = PaymentClaim.from_named(found.args)
+def verify(client, request):
+    """Raise unless the identifier names the payment that was asked for."""
+    try:
+        [found] = client.claims_named("Payment", where={"payment": request.payment})
+        payment = PaymentClaim.from_named(found.args)
+    except Exception as err:
+        raise PaymentUnverified(request.payment) from err
     if (payment.account, payment.amount) != (request.account, request.amount):
         raise ValueError(f"{request.payment} already names another payment")
-    return payment
 ```
 
 **A later failed attempt cannot show that an earlier attempt failed.** That is why the code remembers `lost`. After a lost answer, only two answers settle the matter:
 
 - The new attempt commits. The payment is in the record once, because the act would have refused a second.
-- The act refuses with `payment_is_new`. The payment is in the record already.
+- The act refuses with `payment_is_new`. The identifier is in the record already.
 
-Anything else says something about the new attempt only. A `serialization_failure` means that attempt recorded nothing. A refusal by another rule, or a database that cannot be reached, does too. The first attempt may have committed, or may still be running and commit a moment later. For the same reason, finding no `Payment` in the record straight after a lost answer does not show that there will be none. Keep the identifier, report the outcome as unknown, and ask again later with the same one.
+Anything else says something about the new attempt only. A `serialization_failure` means that attempt recorded nothing. A refusal by another rule, a database that cannot be reached, or a binary that does not start, does too. The first attempt may have committed, or may still be running and commit a moment later. For the same reason, finding no `Payment` in the record straight after a lost answer does not show that there will be none.
 
-**Preventing a second payment is not the same as getting the first answer back.** The refusal says that the identifier is used. It does not repeat the first answer. So the code reads the claim, and checks that it holds what was asked: the identifier may have been used for something else by mistake. The claim's `asserted_in` is the id of the transition that admitted it. A subject the act draws for itself was in the lost answer, so admit it in the same claim as the identifier if the caller needs it.
+So keep the identifier, report the outcome as unknown, and ask again later with the same one and `lost=True`. Do the same after a restart, if an attempt may have been under way.
+
+**Knowing that a payment is in the record is not the same as reading it back.** They can fail separately, so the code keeps them apart:
+
+- A commit settles it. The payment is recorded as it was asked for, and there is nothing to look up. If your application reads something back after a commit, and that read fails, the payment still stands.
+- A `payment_is_new` refusal says only that the identifier is used. It does not repeat the first answer, and the identifier may have been used for something else by mistake. So the code reads the claim and compares. If the read fails, it raises `PaymentUnverified`: do not pay again under a new identifier, read again later.
+
+The claim's `asserted_in` is the id of the transition that admitted it. A subject the act draws for itself was in the lost answer, so admit it in the same claim as the identifier if the caller needs it.
 
 An act with no such identifier cannot be sent again safely. Read the record and let someone decide.
 

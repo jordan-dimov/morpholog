@@ -5985,9 +5985,10 @@ print(before.is_current, before.history.action, built.applied, built.history.act
 }
 
 /// The guide's retry after a lost answer, run as printed against a real
-/// record. The stand-in loses answers on either side of the commit. A
-/// payment lands once whichever way its answer was lost, and a later
-/// refusal or error never reads as "the first attempt failed".
+/// record. The stand-in loses answers on either side of the commit, and
+/// can take the binary away for one attempt or for every read. A payment
+/// lands once whichever way its answer was lost. No later failure reads as
+/// "the first attempt failed", or as doubt about what a commit settled.
 #[tokio::test(flavor = "current_thread")]
 async fn the_guides_retry_after_a_lost_answer_pays_once_and_never_guesses() {
     reset_db().await;
@@ -6023,12 +6024,14 @@ from morpholog_client.models import PayRequest
 
 class Losing:
     """Each fault is taken by one attempt: the answer is lost before or
-    after the commit, or the attempt meets a database error."""
-    def __init__(self, *faults):
+    after the commit, the binary does not start, or the attempt meets a
+    database error."""
+    def __init__(self, *faults, readable=True):
         self.real = mc.open_client(sys.argv[2], sys.argv[3], binary=sys.argv[4])
+        self.absent = mc.open_client(sys.argv[2], sys.argv[3], binary="/no/such/binary")
         self.faults = list(faults)
         self.sent = 0
-        self.claims_named = self.real.claims_named
+        self.claims_named = (self.real if readable else self.absent).claims_named
     def submit(self, request, actor):
         self.sent += 1
         fault = self.faults.pop(0) if self.faults else None
@@ -6036,18 +6039,20 @@ class Losing:
             assert isinstance(self.real.submit(request, actor), Committed)
         if fault in ("lost after", "lost before"):
             raise MorphologOutcomeUnknown("no answer")
+        if fault == "not started":
+            return self.absent.submit(request, actor)
         if fault:
-            raise MorphologRequestError(fault, fault)
+            raise mc.MorphologRequestError(fault, fault)
         return self.real.submit(request, actor)
 
-def case(name, amount, *faults, account="acct"):
-    client = Losing(*faults)
+def case(name, amount, *faults, readable=True, lost=False):
+    client = Losing(*faults, readable=readable)
     try:
-        paid = pay(client, PayRequest(name, account, Decimal(amount)), "clerk")
-        out = "refused" if paid is None else f"paid {paid.amount}"
-    except (MorphologOutcomeUnknown, MorphologRequestError, ValueError) as err:
+        paid = pay(client, PayRequest(name, "acct", Decimal(amount)), "clerk", lost)
+        out = "paid" if paid else "refused"
+    except (MorphologError, PaymentUnverified, ValueError) as err:
         out = type(err).__name__
-    held = len(client.claims_named("Payment", where={"payment": name}))
+    held = len(client.real.claims_named("Payment", where={"payment": name}))
     print(f"{name}: {out}, sent {client.sent}, recorded {held}")
 
 case("plain", "10")
@@ -6057,7 +6062,12 @@ case("busy", "10", "lost after", "serialization_failure")
 case("down", "10", "lost after", "not_committed")
 case("refused", "-1")
 case("unsure", "-1", "lost before")
+case("unsure", "-1", lost=True)
 case("down_first", "10", "not_committed")
+case("absent", "10", "lost after", "not started")
+case("absent_first", "10", "not started")
+case("unread", "10", readable=False)
+case("unread_late", "10", "lost after", readable=False)
 case("plain", "11")
 case("plain", "10.00")
 "#;
@@ -6075,16 +6085,21 @@ case("plain", "10.00")
         .expect("python3 runs the client");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "plain: paid 10, sent 1, recorded 1
-late: paid 10, sent 2, recorded 1
-early: paid 10, sent 2, recorded 1
-busy: paid 10, sent 3, recorded 1
+        "plain: paid, sent 1, recorded 1
+late: paid, sent 2, recorded 1
+early: paid, sent 2, recorded 1
+busy: paid, sent 3, recorded 1
 down: MorphologOutcomeUnknown, sent 2, recorded 1
 refused: refused, sent 1, recorded 0
 unsure: MorphologOutcomeUnknown, sent 2, recorded 0
+unsure: MorphologOutcomeUnknown, sent 1, recorded 0
 down_first: MorphologRequestError, sent 1, recorded 0
+absent: MorphologOutcomeUnknown, sent 2, recorded 1
+absent_first: MorphologError, sent 1, recorded 0
+unread: paid, sent 1, recorded 1
+unread_late: PaymentUnverified, sent 2, recorded 1
 plain: ValueError, sent 1, recorded 1
-plain: paid 10, sent 1, recorded 1
+plain: paid, sent 1, recorded 1
 ",
         "{}",
         String::from_utf8_lossy(&output.stderr)
