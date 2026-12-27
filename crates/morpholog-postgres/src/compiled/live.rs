@@ -24,6 +24,7 @@ use super::{
     ScopeDraft, from_list, joined, lift, nested_scope, or_all, outside_consequent, quote_literal,
     render_claim, render_prop, seek_sql, tagged_sql, value_call_frame, value_sql, violated,
 };
+use crate::sql_quote::quote_ident;
 use crate::sql_views::{column_sql_at, shown_test};
 
 /// One live view's body: the `SELECT` that computes the derived claim's
@@ -733,10 +734,6 @@ fn extremum_value(
         sql: format!("{alias}.m"),
         failures,
     })
-}
-
-fn quote_ident(name: &str) -> String {
-    crate::sql_quote::quote_ident(name)
 }
 
 /// The class a live row names for a way of raising.

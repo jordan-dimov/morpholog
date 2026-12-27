@@ -453,42 +453,62 @@ pub(crate) fn one_name(program: &Program, at: &Prop, name: &Var) -> OneName {
     }
 }
 
-/// Inferred call signature of a definition: each parameter's kind,
-/// every kind the body used it as, and whether the body binds it. A
-/// parameter the body binds may arrive unbound. One the body only uses
-/// (a date in a comparator, say), or uses before it binds it, must arrive
-/// bound at every call, as the runtime requires.
+/// Inferred call signature, in the definition's parameter order.
 struct DefinitionSig {
-    param_kinds: Vec<InferredKind>,
-    param_observed: Vec<BTreeSet<PredicateArgKind>>,
-    /// Per parameter, the kinds the body used it as where another kind
-    /// raises: see `Cells::strict`.
-    param_strict: Vec<BTreeSet<PredicateArgKind>>,
-    generator: Vec<bool>,
-    /// Per parameter, whether the body uses it, when it arrives free,
-    /// before anything in the body binds it.
-    read_first: Vec<bool>,
-    /// Per parameter, whether the body leaves it ambiguous when it arrives
-    /// free: some branches of an `or` bind it and a later match reads it.
-    ambiguous_free: Vec<bool>,
-    /// Per parameter, whether a `xor` in the body binds it when it arrives
-    /// free.
-    xor_free: Vec<bool>,
+    parameters: Vec<ParameterSig>,
     /// The kind of the figure a value body yields; `None` for a
     /// condition.
     result: Option<InferredKind>,
 }
 
-/// An `or` keeps no kind for what its branches refine. A parameter every
-/// use in the body observed as one kind has that kind.
-fn agreed_kinds(observed: &[BTreeSet<PredicateArgKind>]) -> Vec<InferredKind> {
-    observed
-        .iter()
-        .map(|kinds| match kinds.iter().next() {
-            Some(kind) if kinds.len() == 1 => InferredKind::Known(kind.clone()),
-            _ => InferredKind::UnknownOrAny,
-        })
-        .collect()
+/// How a definition uses one parameter. A parameter the body binds may
+/// arrive unbound; one it only uses, or reads before binding it, may not.
+#[derive(Clone)]
+struct ParameterSig {
+    kind: InferredKind,
+    observed: BTreeSet<PredicateArgKind>,
+    /// The kinds the body used it as where another kind
+    /// raises: see `Cells::strict`.
+    strict: BTreeSet<PredicateArgKind>,
+    generator: bool,
+    /// Whether the body uses it, when it arrives free,
+    /// before anything in the body binds it.
+    read_first: bool,
+    /// Whether the body leaves it ambiguous when it arrives
+    /// free: some branches of an `or` bind it and a later match reads it.
+    ambiguous_free: bool,
+    /// Whether a `xor` in the body binds it when it arrives free.
+    xor_free: bool,
+}
+
+impl ParameterSig {
+    fn new(generator: bool) -> Self {
+        Self {
+            kind: InferredKind::UnknownOrAny,
+            observed: BTreeSet::new(),
+            strict: BTreeSet::new(),
+            generator,
+            read_first: false,
+            ambiguous_free: false,
+            xor_free: false,
+        }
+    }
+
+    fn read_kinds(&mut self, name: &Var, scope: &Scope, cells: &Cells, recursive: bool) {
+        let cell = scope.kinds.cell(name);
+        self.observed = cell.map(|c| cells.observed(c).clone()).unwrap_or_default();
+        self.kind = if recursive {
+            // A recursive condition is an `or`, which keeps no refined
+            // kind. Its uses must agree for a caller to inherit one.
+            match self.observed.iter().next() {
+                Some(kind) if self.observed.len() == 1 => InferredKind::Known(kind.clone()),
+                _ => InferredKind::UnknownOrAny,
+            }
+        } else {
+            scope.kinds.lookup(name)
+        };
+        self.strict = cell.map(|c| cells.strict(c)).unwrap_or_default();
+    }
 }
 
 /// What one checker run found.
@@ -614,18 +634,12 @@ fn check_supposing<'a>(
         // to that. Its shape rules already make every branch bind every
         // parameter, and the call to itself binds what it is passed.
         let recursive = crate::recursion::calls_itself(def);
+        let mut parameters = vec![ParameterSig::new(recursive); def.parameters.len()];
         if recursive && let crate::ir::DefinitionBody::Prop(body) = &def.body {
-            let arity = def.parameters.len();
             cx.definition_sigs.insert(
                 def.name.to_string(),
                 DefinitionSig {
-                    param_kinds: vec![InferredKind::UnknownOrAny; arity],
-                    param_observed: vec![BTreeSet::new(); arity],
-                    param_strict: vec![BTreeSet::new(); arity],
-                    generator: vec![true; arity],
-                    read_first: vec![false; arity],
-                    ambiguous_free: vec![false; arity],
-                    xor_free: vec![false; arity],
+                    parameters: parameters.clone(),
                     result: None,
                 },
             );
@@ -639,39 +653,13 @@ fn check_supposing<'a>(
             let kept = std::mem::take(&mut cx.errors);
             cx.walk_prop(body, &mut first);
             cx.errors = kept;
-            let param_observed: Vec<BTreeSet<PredicateArgKind>> = def
-                .parameters
-                .iter()
-                .map(|p| {
-                    first
-                        .kinds
-                        .cell(p)
-                        .map(|c| cx.cells.observed(c).clone())
-                        .unwrap_or_default()
-                })
-                .collect();
-            let param_kinds = agreed_kinds(&param_observed);
-            let param_strict = def
-                .parameters
-                .iter()
-                .map(|p| {
-                    first
-                        .kinds
-                        .cell(p)
-                        .map(|c| cx.cells.strict(c))
-                        .unwrap_or_default()
-                })
-                .collect();
+            for (name, parameter) in def.parameters.iter().zip(&mut parameters) {
+                parameter.read_kinds(name, &first, &cx.cells, true);
+            }
             cx.definition_sigs.insert(
                 def.name.to_string(),
                 DefinitionSig {
-                    param_kinds,
-                    param_observed,
-                    param_strict,
-                    generator: vec![true; arity],
-                    read_first: vec![false; arity],
-                    ambiguous_free: vec![false; arity],
-                    xor_free: vec![false; arity],
+                    parameters: parameters.clone(),
                     result: None,
                 },
             );
@@ -679,20 +667,19 @@ fn check_supposing<'a>(
         // Probe walk: which parameters does the body bind? Parameters
         // start unbound and the probe's errors are discarded. A figure's
         // parameters are inputs only, so none is a generator.
-        let generator: Vec<bool> = match &def.body {
-            crate::ir::DefinitionBody::Prop(_) if recursive => vec![true; def.parameters.len()],
+        match &def.body {
+            crate::ir::DefinitionBody::Prop(_) if recursive => {}
             crate::ir::DefinitionBody::Prop(body) => {
                 let mut probe = Scope::new();
                 let kept = std::mem::take(&mut cx.errors);
                 cx.walk_prop(body, &mut probe);
                 cx.errors = kept;
-                def.parameters
-                    .iter()
-                    .map(|p| probe.bound.is_bound(p))
-                    .collect()
+                for (name, parameter) in def.parameters.iter().zip(&mut parameters) {
+                    parameter.generator = probe.bound.is_bound(name);
+                }
             }
-            crate::ir::DefinitionBody::Value(_) => vec![false; def.parameters.len()],
-        };
+            crate::ir::DefinitionBody::Value(_) => {}
+        }
         // Which branches bind a parameter, and whether the body uses it
         // first, depend on the body alone and not on whether the others
         // are bound, so one probe per parameter, with only that one free,
@@ -700,17 +687,14 @@ fn check_supposing<'a>(
         // calls itself binds every parameter in every branch, so none is
         // ambiguous; its call to itself is held to what the last round
         // found, until a round finds nothing more.
-        let arity = def.parameters.len();
-        let mut read_first = vec![false; arity];
-        let mut ambiguous_free = vec![false; arity];
-        let mut xor_free = vec![false; arity];
         if let crate::ir::DefinitionBody::Prop(body) = &def.body {
             loop {
-                let before = (read_first.clone(), xor_free.clone());
-                for (free, name) in def.parameters.iter().enumerate() {
-                    if !generator[free] {
+                let mut changed = false;
+                for (name, parameter) in def.parameters.iter().zip(&mut parameters) {
+                    if !parameter.generator {
                         continue;
                     }
+                    let before = (parameter.read_first, parameter.xor_free);
                     let mut probe = Scope::new();
                     for param in def.parameters.iter().filter(|p| *p != name) {
                         probe.bound.bind(param);
@@ -718,25 +702,28 @@ fn check_supposing<'a>(
                     let kept = std::mem::take(&mut cx.errors);
                     cx.walk_prop(body, &mut probe);
                     let probed = std::mem::replace(&mut cx.errors, kept);
-                    read_first[free] = probed.iter().any(|e| {
+                    parameter.read_first = probed.iter().any(|e| {
                         matches!(e, ValidationError::UnboundVariable { variable, .. }
                             if variable == name.as_str())
                     });
-                    ambiguous_free[free] = !recursive
+                    parameter.ambiguous_free = !recursive
                         && probed
                             .iter()
                             .any(|e| matches!(e, ValidationError::BoundInSomeBranches { .. }));
-                    xor_free[free] = probed.iter().any(|e| {
+                    parameter.xor_free = probed.iter().any(|e| {
                         matches!(e, ValidationError::XorBindsName { variable, .. }
                             if variable == name.as_str())
                     });
+                    changed |= (parameter.read_first, parameter.xor_free) != before;
                 }
-                if !recursive || (&read_first, &xor_free) == (&before.0, &before.1) {
+                if !recursive || !changed {
                     break;
                 }
                 if let Some(sig) = cx.definition_sigs.get_mut(def.name.as_str()) {
-                    sig.read_first.clone_from(&read_first);
-                    sig.xor_free.clone_from(&xor_free);
+                    for (known, parameter) in sig.parameters.iter_mut().zip(&parameters) {
+                        known.read_first = parameter.read_first;
+                        known.xor_free = parameter.xor_free;
+                    }
                 }
             }
         }
@@ -772,51 +759,11 @@ fn check_supposing<'a>(
                 });
             }
         }
-        let param_observed: Vec<BTreeSet<PredicateArgKind>> = def
-            .parameters
-            .iter()
-            .map(|p| {
-                scope
-                    .kinds
-                    .cell(p)
-                    .map(|c| cx.cells.observed(c).clone())
-                    .unwrap_or_default()
-            })
-            .collect();
-        // A condition that calls itself is an `or` at its root, so its
-        // callers are held to the same kinds its call to itself is.
-        let param_kinds = if recursive {
-            agreed_kinds(&param_observed)
-        } else {
-            def.parameters
-                .iter()
-                .map(|p| scope.kinds.lookup(p))
-                .collect()
-        };
-        let param_strict = def
-            .parameters
-            .iter()
-            .map(|p| {
-                scope
-                    .kinds
-                    .cell(p)
-                    .map(|c| cx.cells.strict(c))
-                    .unwrap_or_default()
-            })
-            .collect();
-        cx.definition_sigs.insert(
-            def.name.to_string(),
-            DefinitionSig {
-                param_kinds,
-                param_observed,
-                param_strict,
-                generator,
-                read_first,
-                ambiguous_free,
-                xor_free,
-                result,
-            },
-        );
+        for (name, parameter) in def.parameters.iter().zip(&mut parameters) {
+            parameter.read_kinds(name, &scope, &cx.cells, recursive);
+        }
+        cx.definition_sigs
+            .insert(def.name.to_string(), DefinitionSig { parameters, result });
     }
 
     for inv in &program.invariants {
@@ -1411,7 +1358,7 @@ impl CheckCtx<'_> {
         match stmt {
             Stmt::Require { prop, .. } => {
                 self.walk_closed(scope, |cx, scoped| cx.walk_prop(prop, scoped));
-                for conjunct in grid::conjuncts(prop) {
+                for conjunct in fold::conjuncts(prop) {
                     if let Some(bound) = grid::window_bound(conjunct)
                         && let (Some(until), Some(from)) =
                             (scope.kinds.cell(bound.until), scope.kinds.cell(bound.from))
@@ -2184,38 +2131,20 @@ impl CheckCtx<'_> {
         let Some(sig) = self.definition_sigs.get(name) else {
             return InferredKind::UnknownOrAny;
         };
-        let param_kinds = sig.param_kinds.clone();
-        let param_observed = sig.param_observed.clone();
-        let param_strict = sig.param_strict.clone();
+        let parameters = sig.parameters.clone();
         let result = sig.result.clone();
-        let n = args.len().min(param_kinds.len());
-        for (position, arg) in args.iter().take(n).enumerate() {
-            let expected = param_kinds[position].clone();
-            match (arg, expected) {
-                (ValueExpr::Term(Term::Var(var_name)), expected) => {
-                    self.use_var(scope, var_name);
-                    let open = matches!(expected, InferredKind::UnknownOrAny);
-                    self.observe_or_report(scope, var_name, expected);
-                    if open {
-                        self.check_raising_uses(scope, var_name, &param_strict[position]);
+        for (arg, parameter) in args.iter().zip(&parameters) {
+            if let ValueExpr::Term(Term::Var(var_name)) = arg {
+                self.use_var(scope, var_name);
+                self.observe_parameter(scope, var_name, parameter);
+            } else {
+                match &parameter.kind {
+                    InferredKind::Known(kind) => {
+                        self.check_operand_kind(arg, kind.clone(), "a call", scope);
                     }
-                    let cell = scope.kinds.slot_mut(var_name, &mut self.cells).cell;
-                    for kind in &param_observed[position] {
-                        self.cells.record(cell, kind.clone());
+                    InferredKind::UnknownOrAny => {
+                        let _ = self.infer_value(arg, scope);
                     }
-                    if !param_strict[position].is_empty() {
-                        self.cells
-                            .strict
-                            .entry(cell)
-                            .or_default()
-                            .extend(param_strict[position].iter().cloned());
-                    }
-                }
-                (arg, InferredKind::Known(kind)) => {
-                    self.check_operand_kind(arg, kind, "a call", scope);
-                }
-                (arg, InferredKind::UnknownOrAny) => {
-                    let _ = self.infer_value(arg, scope);
                 }
             }
         }
@@ -2566,25 +2495,17 @@ impl CheckCtx<'_> {
         let Some(sig) = self.definition_sigs.get(name) else {
             return;
         };
-        let param_kinds = sig.param_kinds.clone();
-        let param_observed = sig.param_observed.clone();
-        let param_strict = sig.param_strict.clone();
-        let generator = sig.generator.clone();
-        let read_first = sig.read_first.clone();
-        let ambiguous_free = sig.ambiguous_free.clone();
-        let xor_free = sig.xor_free.clone();
-        let n = args.len().min(param_kinds.len());
+        let parameters = sig.parameters.clone();
         // The runtime builds the whole frame from the caller's bindings,
         // so an argument an earlier one binds still arrives free.
         let free_on_entry: Vec<bool> = args
             .iter()
             .map(|arg| matches!(arg, Term::Var(v) if !scope.bound.is_bound(v)))
             .collect();
-        for (position, arg) in args.iter().take(n).enumerate() {
-            let expected = param_kinds[position].clone();
+        for (position, (arg, parameter)) in args.iter().zip(&parameters).enumerate() {
             match arg {
                 Term::Var(var_name) => {
-                    if ambiguous_free[position] && free_on_entry[position] {
+                    if parameter.ambiguous_free && free_on_entry[position] {
                         self.report(|context| ValidationError::BoundInSomeBranches {
                             variable: var_name.to_string(),
                             context,
@@ -2594,7 +2515,7 @@ impl CheckCtx<'_> {
                             )),
                         });
                     }
-                    if xor_free[position] && free_on_entry[position] {
+                    if parameter.xor_free && free_on_entry[position] {
                         self.report(|context| ValidationError::XorBindsName {
                             variable: var_name.to_string(),
                             context,
@@ -2604,36 +2525,19 @@ impl CheckCtx<'_> {
                             )),
                         });
                     }
-                    if generator[position] {
+                    if parameter.generator {
                         self.bind_match(scope, var_name);
                     }
-                    if free_on_entry[position] && (!generator[position] || read_first[position]) {
+                    if free_on_entry[position] && (!parameter.generator || parameter.read_first) {
                         self.report(|context| ValidationError::UnboundVariable {
                             variable: var_name.to_string(),
                             context,
                         });
                     }
-                    let open = matches!(expected, InferredKind::UnknownOrAny);
-                    self.observe_or_report(scope, var_name, expected);
-                    if open {
-                        self.check_raising_uses(scope, var_name, &param_strict[position]);
-                    }
-                    // The argument is used as everything the body used
-                    // the parameter as, branches included.
-                    let cell = scope.kinds.slot_mut(var_name, &mut self.cells).cell;
-                    for kind in &param_observed[position] {
-                        self.cells.record(cell, kind.clone());
-                    }
-                    if !param_strict[position].is_empty() {
-                        self.cells
-                            .strict
-                            .entry(cell)
-                            .or_default()
-                            .extend(param_strict[position].iter().cloned());
-                    }
+                    self.observe_parameter(scope, var_name, parameter);
                 }
                 Term::Wildcard => {
-                    if ambiguous_free[position] {
+                    if parameter.ambiguous_free {
                         self.report(|context| ValidationError::BoundInSomeBranches {
                             variable: "_".into(),
                             context,
@@ -2643,7 +2547,7 @@ impl CheckCtx<'_> {
                             )),
                         });
                     }
-                    if xor_free[position] {
+                    if parameter.xor_free {
                         self.report(|context| ValidationError::XorBindsName {
                             variable: "_".into(),
                             context,
@@ -2653,7 +2557,7 @@ impl CheckCtx<'_> {
                             )),
                         });
                     }
-                    if !generator[position] || read_first[position] {
+                    if !parameter.generator || parameter.read_first {
                         // The body needs a value here and a wildcard
                         // supplies none, as the runtime would report.
                         self.report(|context| ValidationError::UnboundVariable {
@@ -2664,7 +2568,7 @@ impl CheckCtx<'_> {
                 }
                 other @ (Term::Literal(_) | Term::Actor | Term::DecidedAt) => {
                     if let (InferredKind::Known(expected_kind), InferredKind::Known(actual_kind)) =
-                        (expected, term_kind(other))
+                        (parameter.kind.clone(), term_kind(other))
                         && !kinds_compatible(&expected_kind, &actual_kind)
                     {
                         self.report(|context| ValidationError::ArgKindMismatch {
@@ -2678,6 +2582,27 @@ impl CheckCtx<'_> {
                     }
                 }
             }
+        }
+    }
+
+    /// A call's argument inherits every use of its parameter, branches
+    /// included, after its binding requirements have been checked.
+    fn observe_parameter(&mut self, scope: &mut Scope, name: &Var, parameter: &ParameterSig) {
+        let open = matches!(parameter.kind, InferredKind::UnknownOrAny);
+        self.observe_or_report(scope, name, parameter.kind.clone());
+        if open {
+            self.check_raising_uses(scope, name, &parameter.strict);
+        }
+        let cell = scope.kinds.slot_mut(name, &mut self.cells).cell;
+        for kind in &parameter.observed {
+            self.cells.record(cell, kind.clone());
+        }
+        if !parameter.strict.is_empty() {
+            self.cells
+                .strict
+                .entry(cell)
+                .or_default()
+                .extend(parameter.strict.iter().cloned());
         }
     }
 

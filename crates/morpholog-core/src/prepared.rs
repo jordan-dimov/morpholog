@@ -149,12 +149,13 @@ impl PreparedProgram {
         let Some(transformation) = self.transformation(&transition.transformation_name) else {
             return Ok(None);
         };
-        crate::propose::propose_with(
+        crate::propose::propose_inner(
             crate::propose::Vocabulary::of(self),
             transformation,
             transition,
             pre_state,
             &self.admission(),
+            &mut crate::propose::TraceSink::Off,
             subjects,
         )
         .map(Some)
@@ -171,20 +172,16 @@ impl PreparedProgram {
         pre_state: &State,
         subjects: &mut dyn SubjectSource,
     ) -> Result<Option<crate::propose::Decided>, EvalError> {
-        let Some(transformation) = self.transformation(&transition.transformation_name) else {
+        let Some(staged) = self.stage_delta(transition, pre_state, subjects)? else {
             return Ok(None);
         };
-        let mut trace = crate::propose::TraceSink::Off;
-        let staged = crate::propose::stage_delta_inner(
-            crate::propose::Vocabulary::of(self),
-            transformation,
-            transition,
+        crate::propose::decide_staged(
+            staged,
             pre_state,
-            self.program.definitions.as_slice(),
-            &mut trace,
-            subjects,
-        )?;
-        crate::propose::decide_staged(staged, pre_state, &self.admission(), &mut trace).map(Some)
+            &self.admission(),
+            &mut crate::propose::TraceSink::Off,
+        )
+        .map(Some)
     }
 
     /// [`Self::propose`], recording the execution trace. `None` when no
@@ -201,8 +198,7 @@ impl PreparedProgram {
             transformation,
             transition,
             pre_state,
-            &self.program.invariants,
-            &self.program.definitions,
+            &self.admission(),
             subjects,
         ))
     }
@@ -239,13 +235,7 @@ impl PreparedProgram {
         pre_state: &State,
         subjects: &mut dyn SubjectSource,
     ) -> Explanation {
-        crate::explain::explain(
-            crate::propose::Vocabulary::of(self),
-            &self.program,
-            transition,
-            pre_state,
-            subjects,
-        )
+        crate::explain::explain(self, transition, pre_state, subjects)
     }
 
     /// Why each of `transitions`, in order, would or would not be
@@ -260,13 +250,7 @@ impl PreparedProgram {
         pre_state: &State,
         subjects: &mut dyn SubjectSource,
     ) -> Vec<Explanation> {
-        crate::explain::explain_acts(
-            crate::propose::Vocabulary::of(self),
-            &self.program,
-            transitions,
-            pre_state,
-            subjects,
-        )
+        crate::explain::explain_acts(self, transitions, pre_state, subjects)
     }
 
     /// The transformation with this name, or `None`. O(1).

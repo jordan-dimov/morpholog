@@ -51,10 +51,10 @@ them should either keep the pinning test green or move it deliberately.
   `--require-signatures-from`, or `--require-signing-key`
   (`the_pin_never_masks_a_sparse_packs_intrinsic_verdict`). A pin is an
   intersection with the log's own key authority, never a substitute.
-- A `check --json` report has **one `file`**, so a finding about another
-  file (an `--against` programme) carries no span
-  (`against_json_carries_the_finding_with_the_local_span_and_no_foreign_spans`);
-  the plain renderer may show that file's own carets.
+- A `check --json` finding names **the file its span points into**,
+  including an `--against` programme. Its offsets and line/column belong
+  to that file, not the report's top-level `file`
+  (`against_json_places_each_finding_in_the_file_it_points_into`).
 - A proposal row can carry **only a published proposal code**
   (`ProposeCode`, held to `propose_error_code` in `result.json` by the
   contract test); the session-only codes never reach a batch receipt.

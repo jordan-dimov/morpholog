@@ -38,7 +38,8 @@ use super::*;
 use crate::eval::{EvalContext, eval_value, find_matches, resolve_term, unify_args};
 // Below validation: the kernel's own tests evaluate IR directly.
 use crate::derive::{eval_invariant, invariant_witness};
-use crate::propose::{propose, propose_with_trace};
+use crate::propose::propose;
+use support::propose_with_trace;
 
 // Comparator builders over boxed operands, to keep test call sites short.
 fn le_(l: Box<ValueExpr>, r: Box<ValueExpr>) -> Prop {

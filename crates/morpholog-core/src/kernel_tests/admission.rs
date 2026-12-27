@@ -10,8 +10,8 @@ use crate::ir_builder::{
     assert_, claim, eq, implies, invariant, params, predicate, program, retract, sum, term,
     transformation, var, wildcard,
 };
-use crate::kernel_tests::support::{claim_instance, dec, subj, test_actor};
-use crate::propose::{propose, propose_with_trace};
+use crate::kernel_tests::support::{claim_instance, dec, propose_with_trace, subj, test_actor};
+use crate::propose::propose;
 use crate::{Outcome, Program, RejectionReason, State, TraceEntry, TracedProposal, Transition};
 
 /// A ledger of entries whose lines must balance, with a posting that

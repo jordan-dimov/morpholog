@@ -231,7 +231,7 @@ async fn every_required_index_is_eligible_for_every_whole_in_fragment_programme(
                 .collect();
             let probe = format!(
                 "SELECT 1 FROM morpholog.claims t0 WHERE t0.{} AND {}",
-                spec.partial_predicate_sql,
+                spec.partial_predicate_sql(),
                 seeks.join(" AND ")
             );
             let name = spec.index_name();

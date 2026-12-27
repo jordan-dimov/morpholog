@@ -235,7 +235,6 @@ fn rest(case: usize, n: usize, prices: Prices) -> Proposal {
 struct Target {
     pool: PgPool,
     program: PgProgram,
-    core: Program,
     resting: String,
     cases: Vec<usize>,
 }
@@ -502,8 +501,7 @@ async fn targets(
         let core = book_programme(suffix, args.halt)?;
         Ok(Target {
             pool,
-            program: args.implementation.program(core.clone())?,
-            core,
+            program: args.implementation.program(core)?,
             resting: format!("Resting{suffix}"),
             cases,
         })
@@ -556,7 +554,10 @@ async fn run_point(
     for group in by_database(targets.iter()) {
         let pool = &group[0].pool;
         reset_db(pool).await?;
-        let cores: Vec<Program> = group.iter().map(|t| t.core.clone()).collect();
+        let cores: Vec<Program> = group
+            .iter()
+            .map(|t| t.program.prepared().program().clone())
+            .collect();
         establish(pool, args.implementation, &cores).await?;
     }
     for t in &targets {
@@ -690,7 +691,7 @@ async fn run_point(
         independence_efficiency: None,
         programme_hashes: targets
             .iter()
-            .map(|t| morpholog_core::format::canonical_hash(&t.core))
+            .map(|t| t.program.prepared().model_hash().to_owned())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),

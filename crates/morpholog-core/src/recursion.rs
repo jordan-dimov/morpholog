@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::fold::any_prop_node;
+use crate::fold::{any_prop_node, conjuncts, disjuncts};
 use crate::ir::{Definition, DefinitionName, Prop, Term, Var};
 
 /// Why a condition that calls itself is refused.
@@ -94,47 +94,6 @@ pub(crate) fn asks_itself(def: &Definition) -> bool {
         .is_some_and(|body| within(body, &def.name))
 }
 
-/// The body's branches: the operands of its `or`s, nested ones included.
-fn branches(body: &Prop) -> Vec<&Prop> {
-    match body {
-        Prop::Or(operands) => operands.iter().flat_map(branches).collect(),
-        other @ (Prop::Claim { .. }
-        | Prop::Defined { .. }
-        | Prop::Implies { .. }
-        | Prop::Exists { .. }
-        | Prop::And(_)
-        | Prop::Pre(_)
-        | Prop::Not(_)
-        | Prop::Xor(..)
-        | Prop::Eq(..)
-        | Prop::Neq(..)
-        | Prop::Compare { .. }
-        | Prop::Forall { .. }
-        | Prop::In(..)) => vec![other],
-    }
-}
-
-/// A branch's conditions in evaluation order: the operands of its
-/// `and`s, nested ones included.
-fn conjuncts(branch: &Prop) -> Vec<&Prop> {
-    match branch {
-        Prop::And(operands) => operands.iter().flat_map(conjuncts).collect(),
-        other @ (Prop::Claim { .. }
-        | Prop::Defined { .. }
-        | Prop::Implies { .. }
-        | Prop::Exists { .. }
-        | Prop::Or(_)
-        | Prop::Pre(_)
-        | Prop::Not(_)
-        | Prop::Xor(..)
-        | Prop::Eq(..)
-        | Prop::Neq(..)
-        | Prop::Compare { .. }
-        | Prop::Forall { .. }
-        | Prop::In(..)) => vec![other],
-    }
-}
-
 fn pattern_variables<'a>(args: &'a [Term], into: &mut BTreeSet<&'a Var>) {
     for arg in args {
         if let Term::Var(v) = arg {
@@ -146,7 +105,7 @@ fn pattern_variables<'a>(args: &'a [Term], into: &mut BTreeSet<&'a Var>) {
 /// The first rule a self-calling condition breaks, if any.
 pub(crate) fn refusal(def: &Definition) -> Option<RecursionRefusal> {
     let body = def.body.as_prop()?;
-    for branch in branches(body) {
+    for branch in disjuncts(body) {
         let conditions = conjuncts(branch);
         let mut from_claims: BTreeSet<&Var> = BTreeSet::new();
         let mut bound_so_far: BTreeSet<&Var> = BTreeSet::new();

@@ -441,9 +441,7 @@ fn the_missing_claim_diagnosis_descends_a_defined_gate() {
     )
     .unwrap();
     assert!(matches!(outcome, Outcome::Rejected { .. }));
-    let explanation = crate::explain::explain(
-        crate::propose::Vocabulary::undeclared(),
-        &p,
+    let explanation = crate::PreparedProgram::new(p).expect("validates").explain(
         &transition,
         &State::default(),
         &mut crate::kernel_tests::support::fresh(),

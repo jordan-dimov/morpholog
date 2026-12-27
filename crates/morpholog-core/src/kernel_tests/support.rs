@@ -78,6 +78,25 @@ pub(crate) fn propose_with_test_actor(
     crate::propose::propose(t, &transition, pre, invariants, definitions, &mut fresh())
 }
 
+pub(crate) fn propose_with_trace(
+    vocabulary: crate::propose::Vocabulary<'_>,
+    transformation: &Transformation,
+    transition: &Transition,
+    pre: &State,
+    invariants: &[Invariant],
+    definitions: &[Definition],
+    subjects: &mut dyn crate::SubjectSource,
+) -> crate::TracedProposal {
+    crate::propose::propose_with_trace(
+        vocabulary,
+        transformation,
+        transition,
+        pre,
+        &crate::Admission::of(invariants, definitions),
+        subjects,
+    )
+}
+
 /// Propose an act that only requires `prop`, and expect it to hold.
 pub(crate) fn holds(prop: crate::Prop) {
     use crate::ir_builder::{params, require, transformation};

@@ -16,7 +16,7 @@
 use super::Ctx;
 use super::{
     Bound, CompileReason, Env, ErrorReport, Operand, Ordered, Pending, Probe, RenderedSum, SumPart,
-    quote_literal, tagged_json, tagged_sql, value_sql,
+    computed_vars, quote_literal, tagged_json, tagged_sql, value_sql,
 };
 use morpholog_core::{
     ArithOp, Builtin, EvalValue, PredicateArgKind, Term, Unit, Value, ValueExpr, Var,
@@ -168,8 +168,7 @@ pub(super) fn computed_operand(
     }
     let index = ctx.values.len();
     ctx.values.push(expr.clone());
-    let mut vars = Vec::new();
-    bound_vars(expr, env, &mut vars)?;
+    let vars = bound_vars(expr, env)?;
     ctx.pending.push(Pending::Value(Probe {
         condition: format!("({}) IS NULL", dd.amount),
         report: ErrorReport::Value { index, vars, sums },
@@ -677,16 +676,11 @@ fn call(builtin: Builtin, args: &[Dd], rat: bool) -> Result<Dd, CompileReason> {
 
 /// The variables a computed value reads outside its sums, as tagged
 /// values the kernel evaluates the expression over.
-fn bound_vars(
-    expr: &ValueExpr,
-    env: &Env,
-    out: &mut Vec<(String, String)>,
-) -> Result<(), CompileReason> {
-    match expr {
-        ValueExpr::Term(Term::Var(v)) => {
-            if out.iter().any(|(name, _)| name == v.as_str()) {
-                return Ok(());
-            }
+fn bound_vars(expr: &ValueExpr, env: &Env) -> Result<Vec<(String, String)>, CompileReason> {
+    let mut vars = Vec::new();
+    computed_vars(expr, &mut vars);
+    vars.into_iter()
+        .map(|v| {
             let tagged = match env.get(v) {
                 Some(Bound::Col(col)) => tagged_sql(col),
                 Some(Bound::Lit(value)) => format!(
@@ -699,26 +693,9 @@ fn bound_vars(
                     });
                 }
             };
-            out.push((v.as_str().to_string(), tagged));
-            Ok(())
-        }
-        ValueExpr::Arith { left, right, .. } => {
-            bound_vars(left, env, out)?;
-            bound_vars(right, env, out)
-        }
-        ValueExpr::Call { args, .. } => {
-            for arg in args {
-                bound_vars(arg, env, out)?;
-            }
-            Ok(())
-        }
-        ValueExpr::Term(_)
-        | ValueExpr::Sum { .. }
-        | ValueExpr::Extremum { .. }
-        | ValueExpr::ValueOf { .. }
-        | ValueExpr::Cond { .. }
-        | ValueExpr::Defined { .. } => Ok(()),
-    }
+            Ok((v.as_str().to_string(), tagged))
+        })
+        .collect()
 }
 
 type Bindings = std::collections::HashMap<Var, EvalValue>;
