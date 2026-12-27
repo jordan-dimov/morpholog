@@ -5984,6 +5984,113 @@ print(before.is_current, before.history.action, built.applied, built.history.act
     );
 }
 
+/// The guide's retry after a lost answer, run as printed against a real
+/// record. The stand-in loses answers on either side of the commit. A
+/// payment lands once whichever way its answer was lost, and a later
+/// refusal or error never reads as "the first attempt failed".
+#[tokio::test(flavor = "current_thread")]
+async fn the_guides_retry_after_a_lost_answer_pays_once_and_never_guesses() {
+    reset_db().await;
+    let guide =
+        std::fs::read_to_string(common::repo_root().join("docs/embedder-integration.md")).unwrap();
+    let section = guide
+        .split("### When the answer is lost")
+        .nth(1)
+        .and_then(|rest| rest.split("\n### ").next())
+        .expect("the guide has the section");
+    let block = |language: &str| {
+        section
+            .split(&format!("```{language}\n"))
+            .nth(1)
+            .and_then(|rest| rest.split("```").next())
+            .expect("the section has the block")
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let programme = dir.path().join("payments.morph");
+    std::fs::write(&programme, block("morph")).unwrap();
+    let generated = Command::new(common::bin())
+        .args(["generate", "python-client"])
+        .arg(&programme)
+        .arg("--out")
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(generated.status.success(), "{generated:?}");
+    let cases = r#"
+from decimal import Decimal
+import morpholog_client as mc
+from morpholog_client.models import PayRequest
+
+class Losing:
+    """Each fault is taken by one attempt: the answer is lost before or
+    after the commit, or the attempt meets a database error."""
+    def __init__(self, *faults):
+        self.real = mc.open_client(sys.argv[2], sys.argv[3], binary=sys.argv[4])
+        self.faults = list(faults)
+        self.sent = 0
+        self.claims_named = self.real.claims_named
+    def submit(self, request, actor):
+        self.sent += 1
+        fault = self.faults.pop(0) if self.faults else None
+        if fault == "lost after":
+            assert isinstance(self.real.submit(request, actor), Committed)
+        if fault in ("lost after", "lost before"):
+            raise MorphologOutcomeUnknown("no answer")
+        if fault:
+            raise MorphologRequestError(fault, fault)
+        return self.real.submit(request, actor)
+
+def case(name, amount, *faults, account="acct"):
+    client = Losing(*faults)
+    try:
+        paid = pay(client, PayRequest(name, account, Decimal(amount)), "clerk")
+        out = "refused" if paid is None else f"paid {paid.amount}"
+    except (MorphologOutcomeUnknown, MorphologRequestError, ValueError) as err:
+        out = type(err).__name__
+    held = len(client.claims_named("Payment", where={"payment": name}))
+    print(f"{name}: {out}, sent {client.sent}, recorded {held}")
+
+case("plain", "10")
+case("late", "10", "lost after")
+case("early", "10", "lost before")
+case("busy", "10", "lost after", "serialization_failure")
+case("down", "10", "lost after", "not_committed")
+case("refused", "-1")
+case("unsure", "-1", "lost before")
+case("down_first", "10", "not_committed")
+case("plain", "11")
+case("plain", "10.00")
+"#;
+    let output = Command::new("python3")
+        .args(["-I", "-c"])
+        .arg(format!(
+            "import sys\nsys.path.insert(0, sys.argv[1])\n{}{cases}",
+            block("python")
+        ))
+        .arg(dir.path())
+        .arg(&programme)
+        .arg(database_url())
+        .arg(common::bin())
+        .output()
+        .expect("python3 runs the client");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "plain: paid 10, sent 1, recorded 1
+late: paid 10, sent 2, recorded 1
+early: paid 10, sent 2, recorded 1
+busy: paid 10, sent 3, recorded 1
+down: MorphologOutcomeUnknown, sent 2, recorded 1
+refused: refused, sent 1, recorded 0
+unsure: MorphologOutcomeUnknown, sent 2, recorded 0
+down_first: MorphologRequestError, sent 1, recorded 0
+plain: ValueError, sent 1, recorded 1
+plain: paid 10, sent 1, recorded 1
+",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// A database-backed report that cannot be produced says why by a code:
 /// `check --json`, `provision indexes --json` and `migrate` print one
 /// `preflight_error` on stdout, keep the prose on stderr, and exit 1.

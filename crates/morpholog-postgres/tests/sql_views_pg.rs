@@ -1673,3 +1673,70 @@ async fn a_column_s_own_expression_can_be_indexed() {
     }
     tx.rollback().await.unwrap();
 }
+
+/// The guide shows two ways to read a filtered list beside a live figure,
+/// and the second is only a faster way to the same rows.
+#[tokio::test]
+async fn the_guides_two_forms_of_a_filtered_list_agree() {
+    let guide = include_str!("../../../docs/embedder-integration.md");
+    let section = guide
+        .split("**A filtered list beside a live figure.**")
+        .nth(1)
+        .expect("the guide has the section");
+    let queries: Vec<&str> = section
+        .split("```sql\n")
+        .skip(1)
+        .take(2)
+        .map(|rest| rest.split("```").next().unwrap())
+        .collect();
+    assert!(queries[1].contains("AS MATERIALIZED"), "{queries:?}");
+
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let sql = script(
+        "program stock
+
+predicate Item(item: Subject, site: Subject, owner: Subject)
+    unique by (item)
+predicate Movement(movement: Subject, item: Subject, quantity: Decimal)
+    unique by (movement)
+predicate OnHand(item: Subject, held: Decimal)
+
+derived OnHand(item):
+    over Item(item, _, _)
+    value held = sum(q | Movement(_, item, q))
+",
+        false,
+    );
+    apply(&pool, &sql).await.unwrap();
+    let subject = |v: &str| serde_json::json!({"type": "subject", "value": v});
+    for (item, site, owner) in [
+        ("a", "north", "us"),
+        ("b", "north", "us"),
+        ("c", "north", "them"),
+        ("d", "south", "us"),
+    ] {
+        let row = serde_json::json!([subject(item), subject(site), subject(owner)]);
+        store(&pool, "Item", &row).await;
+        if item != "b" {
+            for (n, quantity) in ["5", "-2"].iter().enumerate() {
+                let quantity = serde_json::json!({"type": "decimal", "value": quantity});
+                let row =
+                    serde_json::json!([subject(&format!("{item}{n}")), subject(item), quantity]);
+                store(&pool, "Movement", &row).await;
+            }
+        }
+    }
+    let expected = vec![
+        ("a".to_string(), Decimal::from(3)),
+        ("b".to_string(), Decimal::ZERO),
+    ];
+    for query in queries {
+        let mut rows: Vec<(String, Decimal)> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        rows.sort();
+        assert_eq!(rows, expected, "{query}");
+    }
+}
