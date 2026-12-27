@@ -64,6 +64,17 @@ This does not cover an older document that arrives for the first time after a ne
 
 **The order of the rows** changes neither whether the act is admitted nor the claims it leaves. It does decide which of several bad rows is reported, and the log keeps the order that was sent.
 
+**A message can arrive late.** `PriceCorrected` tells other systems of a new price. A failed delivery is retried, so the message for 61 can arrive after the one for 62. It carries the slot's `revision`, and a receiver keeps the highest it has seen:
+
+```sql
+INSERT INTO held (day, slot, revision, price) VALUES ($1, $2, $3, $4)
+ON CONFLICT (day, slot) DO UPDATE
+SET revision = excluded.revision, price = excluded.price
+WHERE held.revision < excluded.revision
+```
+
+A receiver that kept the last message to arrive would end on 61. The comparison and the write are one statement, because two workers can handle two messages for one slot at the same moment. If each compared first and wrote afterwards, the older could still be written last.
+
 ## Run it
 
 ```sh

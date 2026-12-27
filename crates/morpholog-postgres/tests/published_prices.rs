@@ -13,17 +13,20 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use common::{
     attested, coll, date, dec, dec_str, expect_committed, refused_by, reset_db, subj, test_pool,
 };
+use jiff::{SignedDuration, Timestamp};
+use jiff_sqlx::ToSqlx;
 use morpholog_core::{ClaimInstance, EvalValue, PreparedProgram, Transformation};
 use morpholog_examples::published_prices::{appoint, correct, declare_day, program, publish};
 use morpholog_postgres::{
-    PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome, VerifyOutcome, list_audit_rows,
-    list_claims, propose_against_pg, propose_all_against_pg, reconstruct_state_at,
-    rehearse_candidate, verify_replay,
+    OutboxRow, OutboxUpdate, PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome,
+    VerifyOutcome, claim_pending_outbox_row, list_audit_rows, list_claims, mark_outbox_delivered,
+    mark_outbox_transient_attempt, propose_against_pg, propose_all_against_pg,
+    reconstruct_state_at, rehearse_candidate, verify_replay,
 };
 use morpholog_test_support::{qty, test_transition};
 
@@ -253,6 +256,103 @@ async fn two_spellings_of_one_figure_in_an_act_are_one_claim() {
             "{route}: {replayed:?}"
         );
     }
+}
+
+/// Delivery of an older correction fails and is retried after a newer one
+/// got through. A receiver that keeps the highest revision ends on the
+/// price in force; one that keeps the last message to arrive does not. The
+/// second price is the lower, so the highest price is no answer either.
+#[tokio::test]
+async fn a_retried_message_cannot_undo_a_newer_price() {
+    let pool = test_pool().await;
+    let [(_, pg), _] = routes();
+    published(&pool, &pg).await;
+    for (name, price) in [("a", "62"), ("b", "61")] {
+        let sent = document(name, &[(1, price)]);
+        expect_committed(propose(&pool, &pg, &correct(), sent).await.unwrap());
+    }
+
+    let now = Timestamp::now();
+    let retry = now + SignedDuration::from_hours(1);
+    let claim = async |before| {
+        claim_pending_outbox_row(&pool, "w", "PriceCorrected", Duration::from_mins(1), before)
+            .await
+            .unwrap()
+            .expect("a message is due")
+    };
+    let failed = claim(now).await;
+    let put_back = mark_outbox_transient_attempt(&pool, failed.intent_id, "w", retry).await;
+    assert_eq!(put_back.unwrap(), OutboxUpdate::Applied);
+    let mut arrived = Vec::new();
+    for before in [now, retry] {
+        let row = claim(before).await;
+        let delivered = mark_outbox_delivered(&pool, row.intent_id, "w").await;
+        assert_eq!(delivered.unwrap(), OutboxUpdate::Applied);
+        arrived.push(row);
+    }
+    assert_eq!(
+        arrived[1].intent_id, failed.intent_id,
+        "the older came last"
+    );
+
+    // The receiver's statement is the one on the example's page. Both
+    // messages are handled at once, and the older waits for the newer.
+    let page = include_str!("../../../examples/28_published_prices/README.md");
+    let keep_highest = page
+        .split("```sql\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("the page shows the statement");
+    sqlx::raw_sql(
+        "DROP TABLE IF EXISTS held;
+         CREATE TABLE held (day date, slot numeric, revision numeric, price numeric,
+                            PRIMARY KEY (day, slot))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let receive = |row: &OutboxRow| {
+        let [EvalValue::Date(day), slot, revision, price] = &row.arguments[..] else {
+            panic!("day, slot, revision, price: {:?}", row.arguments);
+        };
+        let [slot, revision, price] = [slot, revision, price].map(|v| match v {
+            EvalValue::Decimal(n) => *n,
+            EvalValue::Quantity { amount, .. } => *amount,
+            other => panic!("not a number: {other:?}"),
+        });
+        sqlx::query(keep_highest)
+            .bind(day.to_sqlx())
+            .bind(slot)
+            .bind(revision)
+            .bind(price)
+    };
+    let (newer, older) = (&arrived[0], &arrived[1]);
+    let mut first = pool.begin().await.unwrap();
+    receive(newer).execute(&mut *first).await.unwrap();
+    let (second, ()) = tokio::join!(receive(older).execute(&pool), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        first.commit().await.unwrap();
+    });
+    second.unwrap();
+
+    let agrees: bool = sqlx::query_scalar(
+        "SELECT count(*) = 1 AND bool_and(h.revision = 3 AND h.price = 61) FROM held h",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("DROP TABLE held")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(agrees, "the older message was written over the newer");
+    let in_force = [date(DAY), dec(1), dec(3), qty("61", "GBP")];
+    let claims = list_claims(&pool).await.unwrap();
+    assert!(
+        claims
+            .iter()
+            .any(|c| c.predicate == "PriceInForce" && c.args == in_force)
+    );
 }
 
 /// Two whole-day corrections at once. Whatever the overlap, the record
