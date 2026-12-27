@@ -13,8 +13,7 @@ use morpholog_core::{
 };
 
 use super::field_table::{FieldTable, Vocabulary, resolve_named, resolve_named_value};
-use super::lets::MAX_BODY_NODES;
-use super::walk::{prop_nodes, value_nodes};
+use super::walk::average_fits;
 
 /// Build a `Prop::Compare`. The inverse is `format::compare_token`.
 fn compare(op: CompareOp, domain: OrderedDomain, lhs: ValueExpr, rhs: ValueExpr) -> Prop {
@@ -997,7 +996,7 @@ where
                     return sum_of(target, body);
                 }
                 // Each average writes its body twice, so averages inside averages double.
-                if value_nodes(&target) + 2 * prop_nodes(&body) > MAX_BODY_NODES {
+                if !average_fits(&target, &body) {
                     emitter.emit(Rich::custom(
                         span,
                         "expanding this `avg` would grow this body past the expression budget - \

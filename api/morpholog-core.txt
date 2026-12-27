@@ -116,6 +116,10 @@ impl<'a> core::marker::Unpin for morpholog_core::fold::Node<'a>
 impl<'a> core::marker::UnsafeUnpin for morpholog_core::fold::Node<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for morpholog_core::fold::Node<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for morpholog_core::fold::Node<'a>
+pub const morpholog_core::fold::MAX_BODY_NODES: usize
+pub fn morpholog_core::fold::average_fits(&morpholog_core::ValueExpr, &morpholog_core::Prop) -> bool
+pub fn morpholog_core::fold::prop_nodes(&morpholog_core::Prop) -> usize
+pub fn morpholog_core::fold::value_nodes(&morpholog_core::ValueExpr) -> usize
 pub fn morpholog_core::fold::walk_prop<'a>(&'a morpholog_core::Prop, &mut dyn core::ops::function::FnMut(morpholog_core::fold::Node<'a>))
 pub fn morpholog_core::fold::walk_stmt<'a>(&'a morpholog_core::Stmt, &mut dyn core::ops::function::FnMut(morpholog_core::fold::Node<'a>))
 pub fn morpholog_core::fold::walk_value<'a>(&'a morpholog_core::ValueExpr, &mut dyn core::ops::function::FnMut(morpholog_core::fold::Node<'a>))

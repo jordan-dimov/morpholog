@@ -216,21 +216,34 @@ fn an_average_of_nothing_nameable_is_refused() {
     }
 }
 
+/// `levels` averages, each in the condition of the next.
+fn nested(levels: usize) -> String {
+    (0..levels).fold("Price(h, p)".to_string(), |body, _| {
+        format!("Price(h, p) and p <= avg(p | {body})")
+    })
+}
+
 /// An average writes its condition twice, so each one nested in another's
 /// condition doubles it. The budget that bounds a chain of `let`s bounds
-/// this too, and a few levels stay within it.
+/// this too. A quotient written out in full may still pass the budget, and
+/// the formatter then leaves it so: printed as `avg` it would be refused.
 #[test]
-fn averages_nested_past_the_budget_are_refused() {
-    let nested = |levels: usize| {
-        (0..levels).fold("Price(h, p)".to_string(), |body, _| {
-            format!("Price(h, p) and p <= avg(p | {body})")
-        })
-    };
-    let rule = |levels: usize| format!("invariant r:\n    {}\n", nested(levels));
-    parsed(&rule(4));
-    let messages = refusals(&rule(16));
-    assert!(
-        messages.iter().any(|m| m.contains("expression budget")),
-        "{messages:?}"
-    );
+fn averages_nested_past_the_budget_are_refused_and_never_printed() {
+    let rule = |body: &str| format!("invariant r:\n    {body}\n");
+    parsed(&rule(&nested(10)));
+    for levels in [11, 16] {
+        let messages = refusals(&rule(&nested(levels)));
+        assert!(
+            messages.iter().any(|m| m.contains("expression budget")),
+            "{messages:?}"
+        );
+    }
+
+    let inner = nested(10);
+    let past = parsed(&rule(&format!(
+        "Price(h, p) and p <= sum(p | {inner}) / sum(1 | {inner})"
+    )));
+    let text = format_program(&past);
+    assert_eq!(text.matches("avg(").count(), 20, "{text}");
+    assert_eq!(parse_program(&text).expect("reparses"), past);
 }

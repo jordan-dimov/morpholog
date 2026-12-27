@@ -14,6 +14,7 @@
 //! The matches are exhaustive, so a new IR variant cannot compile
 //! without a rendering.
 
+use crate::fold::average_fits;
 use crate::{
     ArithOp, Claim, CompareOp, Definition, DerivedClaim, Discipline, Intent, Invariant,
     InvariantOrigin, LiteralDecimal, OrderedDomain, PredicateDecl, Program, Prop, Stmt, Term,
@@ -615,7 +616,8 @@ fn is_literal_one(e: &ValueExpr) -> bool {
 
 /// The target and body of a quotient that `avg(target | body)` expands
 /// to: a sum over the count of the very same body. Bodies that only mean
-/// the same, such as a name against `_`, would reparse to other IR.
+/// the same, such as a name against `_`, would reparse to other IR, and
+/// one too large to write out would not reparse at all.
 fn as_average(e: &ValueExpr) -> Option<(&ValueExpr, &Prop)> {
     let ValueExpr::Arith {
         op: ArithOp::Div,
@@ -633,7 +635,9 @@ fn as_average(e: &ValueExpr) -> Option<(&ValueExpr, &Prop)> {
                 body: counted,
                 ..
             },
-        ) if is_literal_one(one) && body == counted => Some((value, body)),
+        ) if is_literal_one(one) && body == counted && average_fits(value, body) => {
+            Some((value, body))
+        }
         _ => None,
     }
 }
