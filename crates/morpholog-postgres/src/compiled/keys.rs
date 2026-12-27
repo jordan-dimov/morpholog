@@ -10,6 +10,7 @@
 //! The compiled checks and the loader both follow this.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use morpholog_core::{Key, KnownTerm, PredicateName, Program, Row};
 
@@ -21,9 +22,10 @@ use super::{ColRef, key_sql, seek_expression, seek_sql};
 const MAX_JOINT_FIELDS: usize = 32;
 
 /// Each predicate's unique keys, as their positions in ascending order: the
-/// one order every seek and index of a key is spelled in.
+/// one order every seek and index of a key is spelled in. Worked out once,
+/// with a programme's plan; a clone shares it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct UniqueKeys(BTreeMap<PredicateName, Vec<Vec<usize>>>);
+pub(crate) struct UniqueKeys(Arc<BTreeMap<PredicateName, Vec<Vec<usize>>>>);
 
 impl UniqueKeys {
     pub(crate) fn of(program: &Program) -> Self {
@@ -32,7 +34,13 @@ impl UniqueKeys {
             keys.retain(|key| key.len() <= MAX_JOINT_FIELDS);
             keys.iter_mut().for_each(|key| key.sort_unstable());
         }
-        Self(keys)
+        Self(Arc::new(keys))
+    }
+
+    /// Whether these are the same keys in memory, not ones worked out again.
+    #[cfg(test)]
+    pub(crate) fn shared_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     /// The keys of a predicate `field` gives every position of, each with

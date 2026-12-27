@@ -1,7 +1,8 @@
 use crate::as_of::reconstruct_state_at_for_predicates;
 use crate::claims::list_claims_for_predicates;
+use crate::compiled::keys::UniqueKeys;
 use crate::error::{PgError, classify};
-use crate::propose::{Reads, compute_load_scope, load_state_as_asserted};
+use crate::propose::{Reads, load_scope, load_state_as_asserted};
 use morpholog_core::{
     ClaimInstance, EvalValue, State, ValidatedProgram, predicates_referenced_by_derived,
 };
@@ -43,7 +44,8 @@ pub async fn list_derived(
     let state = match program.derived_read(predicate, filters) {
         None => State::from_claims(list_claims_for_predicates(pool, &footprint).await?),
         Some((act, transition)) => {
-            let scope = compute_load_scope(program.as_program(), &act, &transition, Reads::BODY);
+            let keys = UniqueKeys::of(program.as_program());
+            let scope = load_scope(program.as_program(), &keys, &act, &transition, Reads::BODY);
             let mut tx = pool.begin().await.map_err(classify)?;
             let state = load_state_as_asserted(&mut tx, &scope).await?;
             tx.commit().await.map_err(classify)?;

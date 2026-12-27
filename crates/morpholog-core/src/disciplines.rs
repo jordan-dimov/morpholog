@@ -91,6 +91,17 @@ fn uniqueness_clauses(program: &Program) -> Vec<Uniqueness<'_>> {
     out
 }
 
+impl Uniqueness<'_> {
+    /// The key as the positions of its fields, or `None` when it names a
+    /// field the predicate lacks.
+    fn positions(&self) -> Option<Vec<usize>> {
+        self.fields
+            .iter()
+            .map(|f| self.target.args.iter().position(|a| a.name == *f))
+            .collect()
+    }
+}
+
 /// The uniqueness keys the disciplines enforce on `predicate`, each as
 /// the positions of its fields: the same clauses lowering turns into
 /// invariants, so anything asking what identifies a claim answers to
@@ -99,23 +110,23 @@ pub(crate) fn uniqueness_keys_for(program: &Program, predicate: &PredicateName) 
     uniqueness_clauses(program)
         .iter()
         .filter(|u| u.target.name == *predicate)
-        .filter_map(|u| {
-            u.fields
-                .iter()
-                .map(|f| u.target.args.iter().position(|a| a.name == *f))
-                .collect::<Option<Vec<usize>>>()
-        })
+        .filter_map(Uniqueness::positions)
         .collect()
 }
 
-/// Every predicate's unique keys, each as the positions of its fields: what
-/// identifies one claim of it.
+/// The unique keys of every predicate that has one, each as the positions
+/// of its fields: what identifies one claim of it. One walk of the
+/// programme, so ask once and keep the answer.
 pub fn unique_keys(program: &Program) -> BTreeMap<PredicateName, Vec<Vec<usize>>> {
-    program
-        .predicates
-        .iter()
-        .map(|decl| (decl.name.clone(), uniqueness_keys_for(program, &decl.name)))
-        .collect()
+    let mut keys: BTreeMap<PredicateName, Vec<Vec<usize>>> = BTreeMap::new();
+    for clause in uniqueness_clauses(program) {
+        if let Some(positions) = clause.positions() {
+            keys.entry(clause.target.name.clone())
+                .or_default()
+                .push(positions);
+        }
+    }
+    keys
 }
 
 /// Add the invariants declared disciplines generate to

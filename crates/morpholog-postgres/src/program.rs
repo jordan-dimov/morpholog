@@ -11,7 +11,7 @@ use morpholog_core::{
 use crate::compiled::keys::{UniqueKeys, brought_key};
 use crate::compiled::{CompileRefusal, CompiledInvariantSet, IndexSpec, Run, compile_each};
 use crate::indexes::NeedKind;
-use crate::propose::{LoadScope, Reads, compute_load_scope};
+use crate::propose::{LoadScope, Reads, load_scope};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The PostgreSQL binding of a programme: the prepared programme and the
@@ -22,12 +22,13 @@ pub struct PgProgram {
     execution: ExecutionPlan,
 }
 
-/// The execution plan: how a programme's invariants are checked. The
-/// ones that compiled, in programme order, the refusals that keep the
+/// The execution plan: the unique keys its loads find claims by, and how
+/// its invariants are checked. The ones that compiled, in programme order, the refusals that keep the
 /// rest with the interpreter, and the runs that say which evaluator
 /// checks which, in order. Every invariant compiled, none did, and some
 /// did are the same shape.
 pub(crate) struct ExecutionPlan {
+    pub(crate) keys: UniqueKeys,
     pub(crate) compiled: CompiledInvariantSet,
     /// Empty when the interpreter was chosen without asking.
     refusals: Vec<CompileRefusal>,
@@ -38,13 +39,14 @@ pub(crate) struct ExecutionPlan {
 
 impl ExecutionPlan {
     /// Every one of `count` invariants with the interpreter.
-    pub(crate) fn interpreted(count: usize) -> Self {
+    pub(crate) fn interpreted(count: usize, keys: UniqueKeys) -> Self {
         let runs = if count == 0 {
             Vec::new()
         } else {
             vec![Run::Interpreted(0..count)]
         };
         Self {
+            keys,
             compiled: CompiledInvariantSet {
                 invariants: Vec::new(),
             },
@@ -92,11 +94,13 @@ pub enum InvariantPlan<'a> {
 
 impl PgProgram {
     pub fn new(prepared: PreparedProgram) -> Self {
-        let compilation = compile_each(&prepared.validated());
+        let keys = UniqueKeys::of(prepared.program());
+        let compilation = compile_each(&prepared.validated(), &keys);
         let interpreted = ExecutionPlan::interpreted_indices(&compilation.runs);
         Self {
             prepared,
             execution: ExecutionPlan {
+                keys,
                 compiled: compilation.compiled,
                 refusals: compilation.refusals,
                 runs: compilation.runs,
@@ -110,7 +114,9 @@ impl PgProgram {
     /// evaluators; not a knob for embedders, since both decide the same.
     #[doc(hidden)]
     pub fn interpreted(prepared: PreparedProgram) -> Self {
-        let execution = ExecutionPlan::interpreted(prepared.program().invariants.len());
+        let program = prepared.program();
+        let execution =
+            ExecutionPlan::interpreted(program.invariants.len(), UniqueKeys::of(program));
         Self {
             prepared,
             execution,
@@ -125,6 +131,13 @@ impl PgProgram {
         &self.execution
     }
 
+    /// This programme's plan with every invariant left to the interpreter,
+    /// for an execution that describes as well as decides.
+    pub(crate) fn interpreting(&self) -> ExecutionPlan {
+        let count = self.prepared.program().invariants.len();
+        ExecutionPlan::interpreted(count, self.execution.keys.clone())
+    }
+
     /// What one execution of `transformation` must load to serve `reads`,
     /// keyed by the transition's values.
     pub(crate) fn load_scope(
@@ -133,7 +146,8 @@ impl PgProgram {
         transition: &Transition,
         reads: Reads<'_>,
     ) -> LoadScope {
-        compute_load_scope(self.prepared.program(), transformation, transition, reads)
+        let (program, keys) = (self.prepared.program(), &self.execution.keys);
+        load_scope(program, keys, transformation, transition, reads)
     }
 
     /// The specifications of [`Self::index_needs`], in order.
@@ -150,9 +164,8 @@ impl PgProgram {
     pub(crate) fn index_needs(&self) -> BTreeMap<IndexSpec, BTreeSet<(NeedKind, String)>> {
         let program = self.prepared.program();
         let mut needs: BTreeMap<IndexSpec, BTreeSet<(NeedKind, String)>> = BTreeMap::new();
-        let keys = UniqueKeys::of(program);
         for t in &program.transformations {
-            for spec in load_seeks(&ReadPlan::of(t, &program.definitions), &keys) {
+            for spec in load_seeks(&ReadPlan::of(t, &program.definitions), &self.execution.keys) {
                 needs
                     .entry(spec)
                     .or_default()
@@ -296,9 +309,13 @@ mod tests {
         let pinned = PgProgram::interpreted(
             PreparedProgram::new(morpholog_examples::double_entry_ledger::program()).unwrap(),
         );
-        let compiled = program
-            .load_scope(&post, &transition, program.execution().reads())
-            .predicates();
+        let scope = program.load_scope(&post, &transition, program.execution().reads());
+        let keys = &program.execution().keys;
+        assert!(
+            scope.keys.shared_with(keys) && program.interpreting().keys.shared_with(keys),
+            "an act works no keys out again"
+        );
+        let compiled = scope.predicates();
         let interpreted = program
             .load_scope(&post, &transition, pinned.execution().reads())
             .predicates();

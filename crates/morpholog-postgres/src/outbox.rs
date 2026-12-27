@@ -1,4 +1,5 @@
 use crate::error::{PgError, classify_checked_query};
+use crate::program::PgProgram;
 use crate::propose::{PgProposalOutcome, propose_against_pg_inner, resolve};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
@@ -682,7 +683,7 @@ pub(crate) type CompensationArgsFromRow = Box<dyn Fn(&OutboxRow) -> Vec<EvalValu
 /// invariant it declares, its own audit row naming that programme, and its
 /// outbox intents. The audit log keeps the full lineage.
 pub struct CompensationSpec {
-    prepared: PreparedProgram,
+    program: PgProgram,
     transformation: TransformationName,
     args_from_row: CompensationArgsFromRow,
 }
@@ -698,7 +699,7 @@ impl CompensationSpec {
     ) -> Result<Self, PgError> {
         resolve(&prepared, &transformation)?;
         Ok(Self {
-            prepared,
+            program: PgProgram::interpreted(prepared),
             transformation,
             args_from_row,
         })
@@ -819,7 +820,7 @@ where
                 return Ok(ProcessOutcome::CompensationDeferred { intent_id });
             };
             let args = (spec.args_from_row)(&failed_row);
-            let (transformation, _, _) = resolve(&spec.prepared, &spec.transformation)?;
+            let (transformation, _, _) = resolve(spec.program.prepared(), &spec.transformation)?;
             let compensation_transition = Transition {
                 transformation_name: transformation.name.clone(),
                 args,
@@ -828,7 +829,7 @@ where
             };
             let outcome = propose_against_pg_inner(
                 pool,
-                &spec.prepared,
+                &spec.program,
                 transformation,
                 &compensation_transition,
             )

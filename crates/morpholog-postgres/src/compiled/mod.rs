@@ -2070,7 +2070,10 @@ pub(crate) struct Compilation {
 
 /// Compile each invariant of a validated programme that the fragment
 /// holds, and say which evaluator checks each, in programme order.
-pub(crate) fn compile_each(program: &ValidatedProgram<'_>) -> Compilation {
+pub(crate) fn compile_each(
+    program: &ValidatedProgram<'_>,
+    unique_keys: &UniqueKeys,
+) -> Compilation {
     let program = program.as_program();
     let decls: BTreeMap<&str, &PredicateDecl> = program
         .predicates
@@ -2082,12 +2085,11 @@ pub(crate) fn compile_each(program: &ValidatedProgram<'_>) -> Compilation {
         .iter()
         .map(|d| (d.name.as_str(), d))
         .collect();
-    let unique_keys = UniqueKeys::of(program);
     let mut compiled = Vec::new();
     let mut refusals = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
     for (index, inv) in program.invariants.iter().enumerate() {
-        match compile_invariant(inv, &decls, &defs, &unique_keys, &program.definitions) {
+        match compile_invariant(inv, &decls, &defs, unique_keys, &program.definitions) {
             Ok(c) => {
                 let at = compiled.len();
                 compiled.push(c);
@@ -2124,7 +2126,7 @@ pub(crate) fn compile_each(program: &ValidatedProgram<'_>) -> Compilation {
 pub(crate) fn compile_invariants(
     program: &ValidatedProgram<'_>,
 ) -> Result<CompiledInvariantSet, Vec<CompileRefusal>> {
-    let compilation = compile_each(program);
+    let compilation = compile_each(program, &UniqueKeys::of(program.as_program()));
     if compilation.refusals.is_empty() {
         Ok(compilation.compiled)
     } else {

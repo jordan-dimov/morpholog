@@ -140,18 +140,7 @@ pub async fn propose_against_pg(
     proposal: &Proposal,
 ) -> Result<PgProposalOutcome, PgError> {
     let (transformation, _, _) = resolve(program.prepared(), &proposal.transformation_name)?;
-    let transition = proposal.transition();
-    let run = propose_against_pg_run(
-        pool,
-        program.execution(),
-        program.execution().reads(),
-        transformation,
-        &transition,
-        program.prepared(),
-        false,
-    )
-    .await?;
-    Ok(run.outcome)
+    propose_against_pg_inner(pool, program, transformation, &proposal.transition()).await
 }
 
 /// The prepared programme's answer for `transition`, whose transformation
@@ -192,22 +181,22 @@ pub fn runtime_subjects() -> impl SubjectSource {
     std::iter::repeat_with(|| Subject::from(Uuid::now_v7().to_string()))
 }
 
-/// [`propose_against_pg`] for compensation, whose spec owns a prepared
-/// programme and no plan: the interpreter checks every invariant.
+/// [`propose_against_pg`] of a transition already resolved, which a
+/// compensation is.
 pub(crate) async fn propose_against_pg_inner(
     pool: &PgPool,
-    prepared: &PreparedProgram,
+    program: &PgProgram,
     transformation: &Transformation,
     transition: &Transition,
 ) -> Result<PgProposalOutcome, PgError> {
-    let plan = ExecutionPlan::interpreted(prepared.program().invariants.len());
+    let plan = program.execution();
     let run = propose_against_pg_run(
         pool,
-        &plan,
+        plan,
         plan.reads(),
         transformation,
         transition,
-        prepared,
+        program.prepared(),
         false,
     )
     .await?;
@@ -406,7 +395,7 @@ pub async fn propose_against_pg_with_rejection_state(
 ) -> Result<RejectionStateOutcome, PgError> {
     let (transformation, _, _) = resolve(program.prepared(), &proposal.transformation_name)?;
     let transition = proposal.transition();
-    let plan = ExecutionPlan::interpreted(program.prepared().program().invariants.len());
+    let plan = program.interpreting();
     let run = propose_against_pg_run(
         pool,
         &plan,
@@ -530,7 +519,13 @@ async fn propose_against_pg_run_pausing(
     };
     let begin = elapsed(clock);
 
-    let scope = compute_load_scope(prepared.program(), transformation, transition, reads);
+    let scope = load_scope(
+        prepared.program(),
+        &plan.keys,
+        transformation,
+        transition,
+        reads,
+    );
     let state = load_state(&mut tx, &scope).await?;
     let load = elapsed(clock) - begin;
     after_load().await;
@@ -693,6 +688,7 @@ pub(crate) struct Refused {
 /// for this.
 async fn body_refusal(
     tx: &mut Transaction<'_, Postgres>,
+    keys: &UniqueKeys,
     prepared: &PreparedProgram,
     transition: &Transition,
     draws: &DrawRecord,
@@ -701,8 +697,8 @@ async fn body_refusal(
 ) -> Result<Refused, PgError> {
     let (transformation, _, _) = resolve(prepared, &transition.transformation_name)?;
     let program = prepared.program();
-    let wider = describing_scope(program, transformation, transition, Reads::BODY);
-    if wider == compute_load_scope(program, transformation, transition, Reads::BODY) {
+    let wider = describing_scope(program, keys, transformation, transition, Reads::BODY);
+    if wider == load_scope(program, keys, transformation, transition, Reads::BODY) {
         return Ok(Refused {
             reason,
             state: None,
@@ -737,7 +733,8 @@ pub(crate) async fn decide_act(
     let Drawn { decided, draws } = stage_drawing(prepared, transition, state, source)?;
     let decided = match decided {
         StagedDelta::Rejected { reason } => {
-            let refused = body_refusal(tx, prepared, transition, &draws, reason, steps).await?;
+            let refused =
+                body_refusal(tx, &plan.keys, prepared, transition, &draws, reason, steps).await?;
             Err(Box::new(refused))
         }
         StagedDelta::Staged {
@@ -798,16 +795,16 @@ pub async fn propose_against_pg_with_trace(
 ) -> Result<PgTracedOutcome, PgError> {
     let (transformation, _, _) = resolve(program.prepared(), &proposal.transformation_name)?;
     let transition = proposal.transition();
-    propose_against_pg_with_trace_inner(pool, program.prepared(), transformation, &transition).await
+    propose_against_pg_with_trace_inner(pool, program, transformation, &transition).await
 }
 
 pub(crate) async fn propose_against_pg_with_trace_inner(
     pool: &PgPool,
-    prepared: &PreparedProgram,
+    program: &PgProgram,
     transformation: &Transformation,
     transition: &Transition,
 ) -> Result<PgTracedOutcome, PgError> {
-    let invariants = &prepared.program().invariants;
+    let (prepared, plan) = (program.prepared(), program.interpreting());
     let (mut tx, login_role, decided_at) =
         begin_authorised_proposal_tx(pool, prepared, &transition.actor).await?;
     let transition = &Transition {
@@ -818,6 +815,7 @@ pub(crate) async fn propose_against_pg_with_trace_inner(
     // Always interpreted, so the trace shows the specification's own steps.
     let scope = describing_scope(
         prepared.program(),
+        &plan.keys,
         transformation,
         transition,
         Reads::BodyAndInvariants,
@@ -833,7 +831,7 @@ pub(crate) async fn propose_against_pg_with_trace_inner(
     let (TracedProposal::Completed { trace, .. } | TracedProposal::Errored { trace, .. }) = traced;
     let decided = decide_act(
         &mut tx,
-        &ExecutionPlan::interpreted(invariants.len()),
+        &plan,
         prepared,
         transition,
         &state,
@@ -1702,31 +1700,46 @@ impl LoadScope {
 /// The promise is equivalence: proposing against this projection decides
 /// as against full state, pinned by the scope differential. What a
 /// refusal says takes [`describing_scope`].
+pub(crate) fn load_scope(
+    program: &Program,
+    keys: &UniqueKeys,
+    transformation: &Transformation,
+    transition: &Transition,
+    reads: Reads<'_>,
+) -> LoadScope {
+    let plan = ReadPlan::of(transformation, &program.definitions);
+    scope_of_plan(&plan, program, keys, transformation, transition, reads)
+}
+
+/// [`load_scope`] of a programme that has no plan.
+#[cfg(test)]
 pub(crate) fn compute_load_scope(
     program: &Program,
     transformation: &Transformation,
     transition: &Transition,
     reads: Reads<'_>,
 ) -> LoadScope {
-    let plan = ReadPlan::of(transformation, &program.definitions);
-    scope_of_plan(&plan, program, transformation, transition, reads)
+    let keys = UniqueKeys::of(program);
+    load_scope(program, &keys, transformation, transition, reads)
 }
 
-/// [`compute_load_scope`] for a load a refusal is described from: it also
+/// [`load_scope`] for a load a refusal is described from: it also
 /// holds every row matched before the conjunct that fails.
 pub(crate) fn describing_scope(
     program: &Program,
+    keys: &UniqueKeys,
     transformation: &Transformation,
     transition: &Transition,
     reads: Reads<'_>,
 ) -> LoadScope {
     let plan = ReadPlan::in_order(transformation, &program.definitions);
-    scope_of_plan(&plan, program, transformation, transition, reads)
+    scope_of_plan(&plan, program, keys, transformation, transition, reads)
 }
 
 fn scope_of_plan(
     plan: &ReadPlan,
     program: &Program,
+    keys: &UniqueKeys,
     transformation: &Transformation,
     transition: &Transition,
     reads: Reads<'_>,
@@ -1737,7 +1750,7 @@ fn scope_of_plan(
         None => LoadFilter::Whole,
     };
     let mut scope = LoadScope {
-        keys: UniqueKeys::of(program),
+        keys: keys.clone(),
         ..LoadScope::default()
     };
     for (predicate, filter) in &plan.reads {

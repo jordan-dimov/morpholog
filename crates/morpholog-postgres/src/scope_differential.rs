@@ -48,6 +48,7 @@
 use morpholog_core::{Program, StagedDelta, State};
 use morpholog_test_support::differential::{observable, same_subjects, sample_args, sample_state};
 
+use crate::compiled::keys::UniqueKeys;
 use crate::propose::{LoadScope, Reads, compute_load_scope, describing_scope};
 
 /// Hostile fragments: each hides a predicate where a careless walker
@@ -1040,7 +1041,10 @@ fn a_refusal_is_described_as_over_full_state() {
                     continue;
                 };
                 let reads = Reads::BODY;
-                let wider = project(&full, &describing_scope(program, t, &transition, reads));
+                let wider = project(
+                    &full,
+                    &describing_scope(program, &UniqueKeys::of(program), t, &transition, reads),
+                );
                 let decided = project(&full, &compute_load_scope(program, t, &transition, reads));
                 let case = format!("programme `{name}`, `{}`, salt {salt}, {rows} rows", t.name);
                 assert_eq!(reason(&wider), Some(whole.clone()), "{case}");
@@ -1106,7 +1110,13 @@ fn scoped_loading_is_observationally_equivalent_to_full_state() {
                 // failing part and the claims it is missing.
                 let described = project(
                     &full,
-                    &describing_scope(program, t, &transition, Reads::BodyAndInvariants),
+                    &describing_scope(
+                        program,
+                        &UniqueKeys::of(program),
+                        t,
+                        &transition,
+                        Reads::BodyAndInvariants,
+                    ),
                 );
                 assert_eq!(
                     prepared.explain(&transition, &full, &mut same_subjects()),
