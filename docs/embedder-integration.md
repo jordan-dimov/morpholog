@@ -972,6 +972,25 @@ Arithmetic is for decimals and amounts with a unit. A subject, a flag, a date, a
 
 **A figure several derived claims need is a value definition they all call.** A derived claim cannot read another derived claim, so the way to share a figure is not to compute it in one and read it from the other: name it once, `define completed_of(part) = (sum(q | Build(b, part) and Output(b, q)))`, and call `completed_of(part)` in each derived claim's `value` line. The kernel and a live view compute it the same way, so the figure is spelt once, and a derived claim that calls it renders live when the figure's body and the claim's own domain and values do.
 
+**A filtered list beside a live figure.** With `on_hand` as a live view and `item` as a base view, this can take seconds where the list without its filter takes milliseconds:
+
+```sql
+SELECT item, held
+FROM morpholog_views.item JOIN morpholog_views.on_hand USING (item)
+WHERE site = 'north' AND owner = 'us'
+```
+
+PostgreSQL has no statistics for a view's columns, so it can guess that the filter keeps one row, and then work out the whole of `on_hand` again for every row it does keep. In the plan this shows as a nested loop with the live view on its inner side and a guess of 1 row. Read the live view once instead:
+
+```sql
+WITH on_hand AS MATERIALIZED (SELECT * FROM morpholog_views.on_hand)
+SELECT item, held
+FROM morpholog_views.item JOIN on_hand USING (item)
+WHERE site = 'north' AND owner = 'us'
+```
+
+This works out every figure once, so it suits a list. For one item, or a page of them, filter the live view by its key as above. An index on a filtered column does not reliably cure the slow plan.
+
 ### Reading a view often: keep the connection, prepare the read
 
 A generated view is a relational expression over `morpholog.claims`, and a live derived view is a whole definition rendered as SQL. A selective read of one can take far longer to plan than to run: the planner expands every view it names and weighs the indexes `provision indexes` added to `claims` for each scan in it. A read sent as new text on a new connection is planned every time.
@@ -1170,7 +1189,8 @@ One JSON object on stdout, the `atomic_outcome` union:
 acts committed; if all committed and only the acknowledgement was
 lost, re-submitting applies the whole operation twice, and nothing in
 a proposal identifies it durably enough to deduplicate. Read the
-governed record first. The generated client's `retriable` property is
+governed record first, or give the act an identifier it refuses to take
+twice ([When the answer is lost](#when-the-answer-is-lost)). The generated client's `retriable` property is
 the one retry predicate: true only on a `serialization_failure` or a
 `deadlock_detected`.
 
@@ -1385,7 +1405,7 @@ def submit_with_retries(client, request, actor, attempts=8):
             time.sleep(random.uniform(0, 0.02 * 2**attempt))
 ```
 
-Anything else propagates: `MorphologOutcomeUnknown` in particular means the proposal may have committed, so read the record before submitting again.
+Anything else propagates: `MorphologOutcomeUnknown` in particular means the proposal may have committed. [When the answer is lost](#when-the-answer-is-lost) says what to do then.
 
 A retry is a new decision at a new time. A body that reads `decided_at` sees the start of the transaction deciding it, so a deadline gate that passed on the first attempt can refuse on the second, a second later. Nothing the caller sends can set that instant: it is the database server's clock, read by the adapter, and recorded as the audit row's `committed_at`. Two consequences are worth designing for. Decision times are not in log order, because a transaction that began first can commit last. And a gate on time is not a seal: a bid whose transaction began a moment before a close passes `decided_at strictly_before closes` however late it commits. When a rule must hold across that race, admit the close as a claim and gate the bid on its absence; SERIALIZABLE then places the bid before the close in its logical order, though not necessarily before it on the wall clock. `explain` and other tools that run a body with no recorded instant refuse a body that reads `decided_at` rather than guess one; `rehearse` gives each row the instant it recorded.
 
@@ -1410,6 +1430,95 @@ To tell whether a deployment is affected, look in `pg_locks` while proposals run
 - `max_pred_locks_per_relation` takes effect on a reload, but the shared lock table keeps its size. Raised to 1024 on its own, it removed the whole-table locks in the same workload, but a bulk load running at the same time ran out of shared memory.
 
 `check -v` lists each read in a transformation body that loads its predicate whole: the transformation, the predicate, the statement, its rule name when it has one, and the definitions the read goes through. A read is keyed only by values the transformation knows before it runs: a parameter no statement rebinds, `actor`, or a literal. A variable a gate binds as it runs, such as a trade it sums over, does not key anything, and the selector `effective by` generates looks for a later version by its keys alone, so passing it another field does not key that read. A limit gate that sums every trade's terms in force through that selector therefore reads every organisation's terms. A definition that names the organisation in its reads, passed the parameter, keys it. The list is text in `check -v`, not part of `check --json`.
+
+### When the answer is lost
+
+A connection can drop after a proposal is sent and before its answer arrives. The change may be in the record or not. Sending the proposal again could make it twice, unless the act itself refuses a second one.
+
+Give the act an identifier that the caller chooses, and refuse one already used:
+
+```morph
+program payments
+
+predicate Payment(payment: Subject, account: Subject, amount: Decimal)
+    unique by (payment)
+    append only
+
+transformation pay(payment, account, amount):
+    require payment_is_new: not Payment(payment, _, _)
+    require amount_is_positive: amount > 0
+    admit Payment(payment, account, amount)
+```
+
+The caller chooses `payment` once, stores it with its own order before the first attempt, and sends the same one every time. A new identifier for each attempt would protect nothing. Now a lost answer can be sent again:
+
+```python
+import random
+import time
+
+from morpholog_client import MorphologError, MorphologOutcomeUnknown
+from morpholog_client.envelopes import Committed
+from morpholog_client.models import PaymentClaim
+
+class PaymentUnverified(Exception):
+    """The identifier is in the record. What it paid could not be read."""
+
+def pay(client, request, actor, lost=False, attempts=8):
+    """True if this payment is in the record, False if a rule refused it.
+
+    Pass lost=True if an earlier call may have been sent and not answered."""
+    for attempt in range(attempts):
+        try:
+            answer = client.submit(request, actor)
+        except MorphologOutcomeUnknown:
+            lost = True
+        except MorphologError as err:
+            if not err.retriable or attempt == attempts - 1:
+                if lost:
+                    break
+                raise
+        else:
+            if isinstance(answer, Committed):
+                return True
+            if answer.rule == "payment_is_new":
+                verify(client, request)
+                return True
+            if lost:
+                break
+            return False
+        time.sleep(random.uniform(0, 0.02 * 2**attempt))
+    raise MorphologOutcomeUnknown(f"payment {request.payment} may be in the record")
+
+def verify(client, request):
+    """Raise unless the identifier names the payment that was asked for."""
+    try:
+        [found] = client.claims_named("Payment", where={"payment": request.payment})
+        payment = PaymentClaim.from_named(found.args)
+    except Exception as err:
+        raise PaymentUnverified(request.payment) from err
+    if (payment.account, payment.amount) != (request.account, request.amount):
+        raise ValueError(f"{request.payment} already names another payment")
+```
+
+**A later failed attempt cannot show that an earlier attempt failed.** That is why the code remembers `lost`. After a lost answer, only two answers settle the matter:
+
+- The new attempt commits. The payment is in the record once, because the act would have refused a second.
+- The act refuses with `payment_is_new`. The identifier is in the record already.
+
+Anything else says something about the new attempt only. A `serialization_failure` means that attempt recorded nothing. A refusal by another rule, a database that cannot be reached, or a binary that does not start, does too. The first attempt may have committed, or may still be running and commit a moment later. For the same reason, finding no `Payment` in the record straight after a lost answer does not show that there will be none.
+
+So keep the identifier, report the outcome as unknown, and ask again later with the same one and `lost=True`. Do the same after a restart, if an attempt may have been under way.
+
+**Knowing that a payment is in the record is not the same as reading it back.** They can fail separately, so the code keeps them apart:
+
+- A commit settles it. The payment is recorded as it was asked for, and there is nothing to look up. If your application reads something back after a commit, and that read fails, the payment still stands.
+- A `payment_is_new` refusal says only that the identifier is used. It does not repeat the first answer, and the identifier may have been used for something else by mistake. So the code reads the claim and compares. If the read fails, it raises `PaymentUnverified`: do not pay again under a new identifier, read again later.
+
+The claim's `asserted_in` is the id of the transition that admitted it. A subject the act draws for itself was in the lost answer, so admit it in the same claim as the identifier if the caller needs it.
+
+An act with no such identifier cannot be sent again safely. Read the record and let someone decide.
+
+With a session, open a new one before asking again. The retries stay in the caller's hands here too: Morpholog never sends a proposal twice by itself.
 
 ### Independent cases on one database
 
@@ -1729,7 +1838,8 @@ not a prerequisite. The pattern:
 - Replacing a session never settles the request that broke it. A
   proposal whose response was lost raised `MorphologOutcomeUnknown`; it
   may have committed. Reconcile it against the record before deciding to
-  propose it again; the new session only makes new requests possible.
+  propose it again ([When the answer is lost](#when-the-answer-is-lost));
+  the new session only makes new requests possible.
   A `commit_outcome_unknown` receipt raises the same error without
   poisoning the session, because the wire stayed in step.
 - Retry automatically only on `serialization_failure` and
@@ -1963,7 +2073,7 @@ def write(session, name: str, raw_body: bytes, user: str) -> tuple[int, dict]:
 
 A real view takes its session from the host's own pool.
 
-**An unknown outcome is never sent again.** On a 502 the change may already be committed. The view's retry loop stops there. Anything between the caller and the view must not retry a 502 on its own either, because a second request is a new proposal. The caller reads the record first.
+**An unknown outcome is never sent again.** On a 502 the change may already be committed. The view's retry loop stops there. Anything between the caller and the view must not retry a 502 on its own either, because a second request is a new proposal. The caller reads the record first. If the act takes an identifier from the caller and refuses it a second time, the caller may ask again ([When the answer is lost](#when-the-answer-is-lost)).
 
 The InvenTree spike built this view for one family of writes (#728). Its handler and allow-list replaced that family's serializers and views:
 - 106 of the 232 lines of write plumbing went, and more would follow if the host's own fields moved off one request.
