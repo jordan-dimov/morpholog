@@ -59,7 +59,7 @@ async fn a_list_of_objects_is_one_act() {
     let (code, done) =
         publish(&json!([{ "price": "60", "slot": "1" }, { "slot": "2", "price": "-5.10" }]));
     assert_eq!(code, 0, "{done}");
-    assert_eq!(done["new_claims"], 6, "{done}");
+    assert_eq!(done["new_claims"], 8, "{done}");
 
     // The tagged codec holds a row as a list in declared order.
     let row = |slot: &str, price: &str| {
@@ -69,13 +69,14 @@ async fn a_list_of_objects_is_one_act() {
         ]})
     };
     let tagged = json!([
-        { "type": "subject", "value": "first" },
+        { "type": "subject", "value": "again" },
         { "type": "date", "value": DAY },
         { "type": "collection", "value": [row("1", "60"), row("2", "-5.10")] },
     ]);
     let (code, unchanged) = run("correct", &["--args", &tagged.to_string()]);
     assert_eq!(code, 0, "{unchanged}");
-    assert_eq!(unchanged["new_claims"], 0, "the same rows: {unchanged}");
+    // The document and what it said of two slots; no price moved.
+    assert_eq!(unchanged["new_claims"], 3, "the same rows: {unchanged}");
 }
 
 #[tokio::test(flavor = "current_thread")]
