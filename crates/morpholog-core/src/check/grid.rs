@@ -19,26 +19,6 @@ pub(crate) struct WindowBound<'a> {
     pub(crate) bound: SignedDuration,
 }
 
-/// The top-level conjuncts of a proposition.
-pub(crate) fn conjuncts(prop: &Prop) -> Vec<&Prop> {
-    match prop {
-        Prop::And(parts) => parts.iter().flat_map(conjuncts).collect(),
-        other @ (Prop::Claim { .. }
-        | Prop::Defined { .. }
-        | Prop::Implies { .. }
-        | Prop::Exists { .. }
-        | Prop::Or(_)
-        | Prop::Pre(_)
-        | Prop::Not(_)
-        | Prop::Xor(..)
-        | Prop::Eq(..)
-        | Prop::Neq(..)
-        | Prop::Compare { .. }
-        | Prop::Forall { .. }
-        | Prop::In(..)) => vec![other],
-    }
-}
-
 pub(crate) fn window_bound(prop: &Prop) -> Option<WindowBound<'_>> {
     let Prop::Compare {
         op,

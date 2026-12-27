@@ -21,9 +21,9 @@ use crate::eval::{
 use crate::format;
 use crate::impact::Impact;
 use crate::ir::{
-    ArgDecl, Claim, DeclaredKind, Definition, Intent, IntentName, Invariant, InvariantName,
-    LoopBinding, PredicateName, RuleName, Stmt, Subject, Term, Transformation, TransformationName,
-    ValueExpr, Var,
+    ArgDecl, Claim, DeclaredKind, Definition, Intent, IntentName, InvariantName, LoopBinding,
+    PredicateName, RuleName, Stmt, Subject, Term, Transformation, TransformationName, ValueExpr,
+    Var,
 };
 use crate::state::{
     Bindings, Bound, Candidate, ClaimInstance, EvalValue, IntentInstance, State, StateRef,
@@ -592,7 +592,7 @@ pub(crate) fn propose(
     transformation: &Transformation,
     transition: &Transition,
     pre_state: &State,
-    invariants: &[Invariant],
+    invariants: &[crate::ir::Invariant],
     definitions: &[Definition],
     subjects: &mut dyn SubjectSource,
 ) -> Result<Outcome, EvalError> {
@@ -650,8 +650,7 @@ pub(crate) fn propose_with_trace(
     transformation: &Transformation,
     transition: &Transition,
     pre_state: &State,
-    invariants: &[Invariant],
-    definitions: &[Definition],
+    admission: &Admission<'_>,
     subjects: &mut dyn SubjectSource,
 ) -> TracedProposal {
     let mut entries: Vec<TraceEntry> = vec![];
@@ -662,7 +661,7 @@ pub(crate) fn propose_with_trace(
             transformation,
             transition,
             pre_state,
-            &Admission::of(invariants, definitions),
+            admission,
             &mut sink,
             subjects,
         )
@@ -699,29 +698,6 @@ pub(crate) fn propose_inner(
         subjects,
     )?;
     finish_staged_inner(staged, pre_state, admission, trace)
-}
-
-/// [`propose`] with impact plans built ahead of time (see
-/// [`crate::PreparedProgram::admission`]), so nothing is planned per call.
-pub(crate) fn propose_with(
-    vocabulary: Vocabulary<'_>,
-    transformation: &Transformation,
-    transition: &Transition,
-    pre_state: &State,
-    admission: &Admission<'_>,
-    subjects: &mut dyn SubjectSource,
-) -> Result<Outcome, EvalError> {
-    let mut trace = TraceSink::Off;
-    let staged = stage_delta_inner(
-        vocabulary,
-        transformation,
-        transition,
-        pre_state,
-        admission.definitions(),
-        &mut trace,
-        subjects,
-    )?;
-    finish_staged_inner(staged, pre_state, admission, &mut trace)
 }
 
 /// Where `new Subject()` gets its subjects: an input to execution, like

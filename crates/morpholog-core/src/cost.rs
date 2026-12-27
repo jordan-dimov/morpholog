@@ -188,7 +188,7 @@ impl<'a> Walk<'a> {
     /// telling which are would need the checker's scopes, so each counts:
     /// the points can be overstated, never understated.
     fn memberships(&self, prop: &'a Prop) -> Vec<Grid> {
-        grid::conjuncts(prop)
+        fold::conjuncts(prop)
             .into_iter()
             .filter_map(|p| {
                 if let Prop::In(_, collection) = p {

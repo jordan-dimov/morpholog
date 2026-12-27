@@ -1411,7 +1411,7 @@ impl CheckCtx<'_> {
         match stmt {
             Stmt::Require { prop, .. } => {
                 self.walk_closed(scope, |cx, scoped| cx.walk_prop(prop, scoped));
-                for conjunct in grid::conjuncts(prop) {
+                for conjunct in fold::conjuncts(prop) {
                     if let Some(bound) = grid::window_bound(conjunct)
                         && let (Some(until), Some(from)) =
                             (scope.kinds.cell(bound.until), scope.kinds.cell(bound.from))

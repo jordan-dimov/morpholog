@@ -18,6 +18,48 @@
 
 use crate::ir::{Prop, Stmt, Term, ValueExpr, Var};
 
+/// Flatten only nested conjunctions, preserving the order of their
+/// operands and leaving every other proposition intact.
+pub(crate) fn conjuncts(prop: &Prop) -> Vec<&Prop> {
+    match prop {
+        Prop::And(parts) => parts.iter().flat_map(conjuncts).collect(),
+        other @ (Prop::Claim { .. }
+        | Prop::Defined { .. }
+        | Prop::Implies { .. }
+        | Prop::Exists { .. }
+        | Prop::Or(_)
+        | Prop::Pre(_)
+        | Prop::Not(_)
+        | Prop::Xor(..)
+        | Prop::Eq(..)
+        | Prop::Neq(..)
+        | Prop::Compare { .. }
+        | Prop::Forall { .. }
+        | Prop::In(..)) => vec![other],
+    }
+}
+
+/// Flatten only nested disjunctions, preserving the order of their
+/// operands and leaving every other proposition intact.
+pub(crate) fn disjuncts(prop: &Prop) -> Vec<&Prop> {
+    match prop {
+        Prop::Or(parts) => parts.iter().flat_map(disjuncts).collect(),
+        other @ (Prop::Claim { .. }
+        | Prop::Defined { .. }
+        | Prop::Implies { .. }
+        | Prop::Exists { .. }
+        | Prop::And(_)
+        | Prop::Pre(_)
+        | Prop::Not(_)
+        | Prop::Xor(..)
+        | Prop::Eq(..)
+        | Prop::Neq(..)
+        | Prop::Compare { .. }
+        | Prop::Forall { .. }
+        | Prop::In(..)) => vec![other],
+    }
+}
+
 /// A node the walk hands to its visitor.
 #[derive(Clone, Copy)]
 pub enum Node<'a> {

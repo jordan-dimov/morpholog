@@ -33,6 +33,7 @@ pub struct Admission<'a> {
 
 impl<'a> Admission<'a> {
     /// Rules from bare slices, planning each invariant now.
+    #[cfg(test)]
     pub(crate) fn of(invariants: &'a [Invariant], definitions: &'a [Definition]) -> Self {
         Self {
             invariants,

@@ -90,7 +90,35 @@ fn a_moved_and_cloned_programme_decides_as_a_fresh_one() {
             admitted(&fresh_one, amount),
             "amount {amount}"
         );
+        assert_eq!(
+            clone.propose_with_trace(&enter(amount), &state(), &mut fresh()),
+            fresh_one.propose_with_trace(&enter(amount), &state(), &mut fresh()),
+            "trace for amount {amount}"
+        );
     }
+    let acts = [enter(2), enter(4), enter(8), enter(1)];
+    let explanations = clone.explain_acts(&acts, &state(), &mut fresh());
+    assert_eq!(
+        explanations,
+        fresh_one.explain_acts(&acts, &state(), &mut fresh())
+    );
+    assert_eq!(explanations.len(), 3, "stop at the first refused act");
+    assert!(matches!(
+        explanations[0].verdict,
+        crate::Verdict::Admissible
+    ));
+    assert!(matches!(
+        explanations[1].verdict,
+        crate::Verdict::Admissible
+    ));
+    let crate::Verdict::Rejected(crate::Rejection::Invariant(rejected)) = &explanations[2].verdict
+    else {
+        panic!("the third act exceeds the limit");
+    };
+    assert_eq!(
+        rejected.compared.as_ref().expect("sum compared").left,
+        dec(17)
+    );
     assert!(admitted(&clone, 7));
     assert!(!admitted(&clone, 8));
 }

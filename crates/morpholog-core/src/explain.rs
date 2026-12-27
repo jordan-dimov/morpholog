@@ -16,6 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::PreparedProgram;
 use crate::analysis::{related_parameters, transformations_asserting};
 use crate::eval::{RenderedClaim, render_eval_value};
 use crate::ir::Program;
@@ -160,21 +161,19 @@ pub struct MissingClaim {
 /// so for the same state, transition and sequence of `subjects` it gives
 /// one explanation.
 pub(crate) fn explain(
-    vocabulary: Vocabulary<'_>,
-    program: &Program,
+    prepared: &PreparedProgram,
     transition: &Transition,
     pre_state: &State,
     subjects: &mut dyn SubjectSource,
 ) -> Explanation {
-    explain_step(vocabulary, program, transition, pre_state, subjects).0
+    explain_step(prepared, transition, pre_state, subjects).0
 }
 
 /// Explanations of acts in order, each against the state the acts before
 /// it left: the kernel's verdict over the sequence. Ends with the first
 /// act that is not admissible.
 pub(crate) fn explain_acts(
-    vocabulary: Vocabulary<'_>,
-    program: &Program,
+    prepared: &PreparedProgram,
     transitions: &[Transition],
     pre_state: &State,
     subjects: &mut dyn SubjectSource,
@@ -182,7 +181,7 @@ pub(crate) fn explain_acts(
     let mut explanations = Vec::with_capacity(transitions.len());
     let mut state = std::borrow::Cow::Borrowed(pre_state);
     for transition in transitions {
-        let (explanation, after) = explain_step(vocabulary, program, transition, &state, subjects);
+        let (explanation, after) = explain_step(prepared, transition, &state, subjects);
         explanations.push(explanation);
         match after {
             Some(after) => state = std::borrow::Cow::Owned(after),
@@ -194,12 +193,12 @@ pub(crate) fn explain_acts(
 
 /// One explanation, and the candidate state when the act is admissible.
 fn explain_step(
-    vocabulary: Vocabulary<'_>,
-    program: &Program,
+    prepared: &PreparedProgram,
     transition: &Transition,
     pre_state: &State,
     subjects: &mut dyn SubjectSource,
 ) -> (Explanation, Option<State>) {
+    let program = prepared.program();
     let transition_ref = TransitionRef {
         transformation: transition.transformation_name.to_string(),
         args: transition.args.iter().map(render_eval_value).collect(),
@@ -207,8 +206,7 @@ fn explain_step(
         decided_at: transition.decided_at,
     };
 
-    let Some(transformation) = program.transformation(transition.transformation_name.as_str())
-    else {
+    let Some(transformation) = prepared.transformation(&transition.transformation_name) else {
         let explanation = Explanation {
             transition: transition_ref,
             verdict: Verdict::Rejected(Rejection::Error(ErrorRejection {
@@ -222,12 +220,11 @@ fn explain_step(
     };
 
     let traced = propose_with_trace(
-        vocabulary,
+        Vocabulary::of(prepared),
         transformation,
         transition,
         pre_state,
-        &program.invariants,
-        &program.definitions,
+        &prepared.admission(),
         subjects,
     );
     let mut after = None;

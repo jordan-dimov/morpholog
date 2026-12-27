@@ -27,7 +27,7 @@ use std::collections::HashSet;
 use rust_decimal::Decimal;
 
 use crate::definitions::DefinitionTable;
-use crate::fold::{Node, walk_prop};
+use crate::fold::{Node, conjuncts, disjuncts, walk_prop};
 use crate::ir::{CompareOp, OrderedDomain, Prop, Subject, SumSeed, Term, Value, ValueExpr, Var};
 use crate::state::{Bindings, EvalValue};
 
@@ -88,7 +88,7 @@ pub(super) fn recognise(sum: &ValueExpr, definitions: DefinitionTable<'_>) -> Op
     if *seed != SumSeed::Decimal {
         return None;
     }
-    let conjuncts = flatten_and(body);
+    let conjuncts = conjuncts(body);
     let (order, source) = conjuncts.split_last()?;
     if source.is_empty() {
         return None;
@@ -156,22 +156,6 @@ pub(super) fn might_be_ordered(exists: &Prop) -> bool {
             } | Prop::Defined { .. }
         )
     )
-}
-
-fn flatten_and(p: &Prop) -> Vec<&Prop> {
-    if let Prop::And(ps) = p {
-        ps.iter().flat_map(flatten_and).collect()
-    } else {
-        vec![p]
-    }
-}
-
-fn flatten_or(p: &Prop) -> Vec<&Prop> {
-    if let Prop::Or(ps) = p {
-        ps.iter().flat_map(flatten_or).collect()
-    } else {
-        vec![p]
-    }
 }
 
 /// Every variable the condition names, binders included.
@@ -329,14 +313,14 @@ struct Form {
 }
 
 fn guarded_form(body: &Prop) -> Option<Form> {
-    let branches = flatten_or(body);
+    let branches = disjuncts(body);
     if branches.len() != 3 {
         return None;
     }
     let mut guarded: Vec<(Var, Subject, CompareOp, Var, Var)> = Vec::new();
     let mut tie: Option<([Var; 2], [Var; 2])> = None;
     for branch in branches {
-        let parts = flatten_and(branch);
+        let parts = conjuncts(branch);
         let [left, right] = parts.as_slice() else {
             return None;
         };
