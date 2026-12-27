@@ -56,6 +56,8 @@ Approval authority is different. It is checked when an approval is proposed. Tyi
 
 So a receiver treats each one as a reason to look. It reads `MayApprove` or `ApprovalLimit` for that person after the message arrives, replaces its own copy with the answer, and handles one person's messages one at a time. Whatever the order, the last message it handles leaves it agreeing with the record.
 
+Until that message arrives, the copy can be out of date. It is fit for showing who may approve what, and not for deciding whether an approval may go ahead. Proposing the approval decides that, against the authority held at that moment.
+
 ## How to run it
 
 ```bash
