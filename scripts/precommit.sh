@@ -44,11 +44,7 @@ step() {
 # ----------------------------------------------------------------
 # ASCII-only dash check (CI runs this too; here it catches them pre-push).
 #
-# Per the convention in CLAUDE.md and docs/scope-and-ambition.md:
-# never U+2014 (em-dash) or U+2013 (en-dash) in `.md`, `.rs`, or
-# `.morph` files. Em-dashes are an AI-output marker, render
-# unreliably across terminals, and clutter `grep` / `diff`.
-# Catching them locally avoids a red CI run for a typographic slip.
+# CONTRIBUTING.md owns the convention for `.md`, `.rs` and `.morph` files.
 # ----------------------------------------------------------------
 step 'ASCII-only dashes'
 if git grep -In -e '—' -e '–' -- '*.md' '*.rs' '*.morph'; then
