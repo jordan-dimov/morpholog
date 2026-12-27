@@ -281,9 +281,8 @@ fn stale(report: &Value) -> Vec<String> {
 /// The upgrade itself, with the other programme left out of the call as
 /// a deployment that provisions one programme at a time does. The plan
 /// keeps what is still needed and builds the key index before anything
-/// goes; the prune drops the three field indexes only the old check
-/// needed, and the statistics of the two positions nothing seeks any
-/// more. The index another programme recorded stays, required elsewhere.
+/// goes; the prune drops the four field indexes only the old binary
+/// needed, and the statistics of the positions nothing seeks any more. The index another programme recorded stays, required elsewhere.
 #[tokio::test(flavor = "current_thread")]
 async fn the_release_s_indexes_are_kept_where_needed_and_the_key_index_is_built() {
     let Some(db) = Released::new("upgrade").await else {
@@ -303,7 +302,7 @@ async fn the_release_s_indexes_are_kept_where_needed_and_the_key_index_is_built(
             .collect()
     };
     let mut expected = vec![
-        (PRICE_FILE.to_string(), "keep".to_string()),
+        (PRICE_FILE.to_string(), "stale".to_string()),
         (PRICE_DATE.to_string(), "stale".to_string()),
         (PRICE_MINUTE.to_string(), "stale".to_string()),
         (PRICE_PRICE.to_string(), "stale".to_string()),
@@ -334,15 +333,17 @@ async fn the_release_s_indexes_are_kept_where_needed_and_the_key_index_is_built(
     assert_eq!(
         stale(&applied),
         [
+            "morpholog_ci_price_0_vk1_1f586f9bba64",
             "morpholog_ci_price_1_vk1_79dffb343ef9",
             "morpholog_ci_price_3_vk1_88e8b21a18a0",
             "morpholog_ci_price_4_vk1_da052733c5d1",
+            "morpholog_cs_vk1_p1",
             "morpholog_cs_vk1_p3",
             "morpholog_cs_vk1_p4",
         ]
     );
     let after = indexes(&db.url).await;
-    for kept in [PRICE_FILE, PRICE_SLOT, PRICEFILE, FLAGGED] {
+    for kept in [PRICE_SLOT, PRICEFILE, FLAGGED] {
         assert_eq!(
             after.get(kept),
             db.built.get(kept),
@@ -350,7 +351,7 @@ async fn the_release_s_indexes_are_kept_where_needed_and_the_key_index_is_built(
         );
     }
     assert!(after.contains_key(&key), "{after:?}");
-    assert_eq!(after.len(), 5, "{after:?}");
+    assert_eq!(after.len(), 4, "{after:?}");
 
     let check = db.check();
     assert!(check.status.success(), "current for both: {check:?}");
@@ -358,9 +359,9 @@ async fn the_release_s_indexes_are_kept_where_needed_and_the_key_index_is_built(
     db.drop().await;
 }
 
-/// An operator's own index over the same key, the same expressions in the
-/// same order under the same predicate, satisfies the requirement: it is
-/// not duplicated, not taken over, and a prune never drops it.
+/// An operator's own index over the same key, the same expression under the
+/// same predicate, satisfies the requirement: it is not duplicated, not
+/// taken over, and a prune never drops it.
 #[tokio::test(flavor = "current_thread")]
 async fn an_operator_s_own_key_index_satisfies_the_key_and_is_never_pruned() {
     let Some(db) = Released::new("external").await else {
@@ -369,9 +370,9 @@ async fn an_operator_s_own_key_index_satisfies_the_key_and_is_never_pruned() {
     let pool = PgPool::connect(&db.url).await.unwrap();
     sqlx::raw_sql(
         "CREATE INDEX ops_price_key ON morpholog.claims
-            ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 0))),
-             (morpholog.claim_digest(morpholog.value_key_v1(arguments -> 1))),
-             (morpholog.claim_digest(morpholog.value_key_v1(arguments -> 2))))
+            ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 0))
+              || morpholog.claim_digest(morpholog.value_key_v1(arguments -> 1))
+              || morpholog.claim_digest(morpholog.value_key_v1(arguments -> 2))))
          WHERE predicate_name = 'Price'",
     )
     .execute(&pool)

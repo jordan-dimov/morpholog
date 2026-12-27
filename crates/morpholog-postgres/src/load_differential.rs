@@ -85,13 +85,7 @@ async fn the_loader_fetches_exactly_the_rows_the_plan_admits() {
                 reset_db(&pool).await;
                 seed(&pool, &full).await;
                 for reads in [Reads::BODY, Reads::BodyAndInvariants] {
-                    let scope = compute_load_scope(
-                        t,
-                        &transition,
-                        &program.invariants,
-                        &program.definitions,
-                        reads,
-                    );
+                    let scope = compute_load_scope(&program, t, &transition, reads);
                     let whole = morpholog_core::State::from_claims(full.clone());
                     let expected: Vec<ClaimInstance> = full
                         .iter()
@@ -149,6 +143,7 @@ transformation probe(k, n):
     seed(&pool, &rows).await;
     let load = |args: Vec<EvalValue>| {
         compute_load_scope(
+            &program,
             t,
             &Transition {
                 transformation_name: t.name.clone(),
@@ -156,8 +151,6 @@ transformation probe(k, n):
                 actor: test_actor(),
                 decided_at: None,
             },
-            &program.invariants,
-            &program.definitions,
             Reads::BODY,
         )
     };
@@ -197,13 +190,7 @@ async fn the_loader_follows_a_chain_of_binds_to_the_rows_the_links_name() {
         actor: test_actor(),
         decided_at: None,
     };
-    let scope = compute_load_scope(
-        t,
-        &transition,
-        &program.invariants,
-        &program.definitions,
-        Reads::BODY,
-    );
+    let scope = compute_load_scope(&program, t, &transition, Reads::BODY);
     let whole = morpholog_core::State::from_claims(full.clone());
     let expected: Vec<ClaimInstance> = full
         .iter()
@@ -258,13 +245,7 @@ fn posting_scope(id: &str, reads: Reads) -> LoadScope {
         actor: test_actor(),
         decided_at: None,
     };
-    compute_load_scope(
-        t,
-        &transition,
-        &program.invariants,
-        &program.definitions,
-        reads,
-    )
+    compute_load_scope(&program, t, &transition, reads)
 }
 
 /// Five thousand entries: well past the page count at which PostgreSQL
@@ -448,13 +429,7 @@ fn shipment(a: &str, item: &str) -> Contender {
         decided_at: None,
     };
     Contender {
-        scope: compute_load_scope(
-            t,
-            &transition,
-            &program.invariants,
-            &program.definitions,
-            Reads::BODY,
-        ),
+        scope: compute_load_scope(&program, t, &transition, Reads::BODY),
         asserted: vec![claim_instance("Stock", &[subj(item), dec(4)])],
         retracted: vec![claim_instance("Stock", &[subj(item), dec(5)])],
     }
@@ -548,13 +523,7 @@ fn completion(order: &str) -> Contender {
         decided_at: None,
     };
     Contender {
-        scope: compute_load_scope(
-            t,
-            &transition,
-            &program.invariants,
-            &program.definitions,
-            Reads::BODY,
-        ),
+        scope: compute_load_scope(&program, t, &transition, Reads::BODY),
         asserted: vec![claim_instance("Done", &[subj(order)])],
         retracted: vec![],
     }
@@ -673,10 +642,9 @@ pub(crate) fn merge_transition(t: &str, others: &[&str]) -> Transition {
 fn merge_scope(t: &str, others: &[&str]) -> LoadScope {
     let program = merges_program();
     compute_load_scope(
+        &program,
         program.transformation("merge").unwrap(),
         &merge_transition(t, others),
-        &program.invariants,
-        &program.definitions,
         Reads::BODY,
     )
 }
@@ -727,10 +695,9 @@ async fn the_loader_fetches_a_collection_parameter_s_rows_at_every_size() {
         ..merge_transition("i1", &[])
     };
     let scope = compute_load_scope(
+        &program,
         program.transformation("merge").unwrap(),
         &transition,
-        &program.invariants,
-        &program.definitions,
         Reads::BODY,
     );
     let mut tx = pool.begin().await.unwrap();
@@ -902,13 +869,7 @@ async fn the_loader_follows_a_walk_up_the_tree_to_the_chain() {
             actor: test_actor(),
             decided_at: None,
         };
-        let scope = compute_load_scope(
-            t,
-            &transition,
-            &program.invariants,
-            &program.definitions,
-            Reads::BODY,
-        );
+        let scope = compute_load_scope(&program, t, &transition, Reads::BODY);
         let expected: Vec<ClaimInstance> = full
             .iter()
             .filter(|c| scope.admits(c, &whole))
@@ -990,13 +951,7 @@ fn filling(item: &str, line_part: &str) -> Contender {
         decided_at: None,
     };
     Contender {
-        scope: compute_load_scope(
-            t,
-            &transition,
-            &program.invariants,
-            &program.definitions,
-            Reads::BODY,
-        ),
+        scope: compute_load_scope(&program, t, &transition, Reads::BODY),
         asserted: vec![claim_instance("Filled", &[subj(item), subj(line_part)])],
         retracted: vec![],
     }
@@ -1166,13 +1121,7 @@ transformation fill(ancestor, part):
         actor: test_actor(),
         decided_at: None,
     };
-    let scope = compute_load_scope(
-        t,
-        &transition,
-        &program.invariants,
-        &program.definitions,
-        Reads::BODY,
-    );
+    let scope = compute_load_scope(&program, t, &transition, Reads::BODY);
     assert_seeks_only(&pool, &scope, "morpholog_ci_parent_1").await;
     let mut tx = pool.begin().await.unwrap();
     let loaded = load_state(&mut tx, &scope).await.unwrap();

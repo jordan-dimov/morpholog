@@ -43,8 +43,7 @@ pub async fn list_derived(
     let state = match program.derived_read(predicate, filters) {
         None => State::from_claims(list_claims_for_predicates(pool, &footprint).await?),
         Some((act, transition)) => {
-            let definitions = &program.as_program().definitions;
-            let scope = compute_load_scope(&act, &transition, &[], definitions, Reads::BODY);
+            let scope = compute_load_scope(program.as_program(), &act, &transition, Reads::BODY);
             let mut tx = pool.begin().await.map_err(classify)?;
             let state = load_state_as_asserted(&mut tx, &scope).await?;
             tx.commit().await.map_err(classify)?;

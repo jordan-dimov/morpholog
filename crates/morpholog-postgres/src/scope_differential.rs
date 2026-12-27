@@ -981,13 +981,7 @@ fn body_only_scope_stages_the_same_delta_as_full_state() {
                     actor: morpholog_test_support::test_actor(),
                     decided_at: None,
                 };
-                let scope = compute_load_scope(
-                    t,
-                    &transition,
-                    &program.invariants,
-                    &program.definitions,
-                    Reads::BODY,
-                );
+                let scope = compute_load_scope(program, t, &transition, Reads::BODY);
                 let projected = project(&full, &scope);
                 let on_full = prepared
                     .stage_delta(&transition, &full, &mut same_subjects())
@@ -1045,9 +1039,9 @@ fn a_refusal_is_described_as_over_full_state() {
                 let Some(whole) = reason(&full) else {
                     continue;
                 };
-                let (defs, reads) = (&program.definitions, Reads::BODY);
-                let wider = project(&full, &describing_scope(t, &transition, &[], defs, reads));
-                let decided = project(&full, &compute_load_scope(t, &transition, &[], defs, reads));
+                let reads = Reads::BODY;
+                let wider = project(&full, &describing_scope(program, t, &transition, reads));
+                let decided = project(&full, &compute_load_scope(program, t, &transition, reads));
                 let case = format!("programme `{name}`, `{}`, salt {salt}, {rows} rows", t.name);
                 assert_eq!(reason(&wider), Some(whole.clone()), "{case}");
                 assert_eq!(
@@ -1088,13 +1082,7 @@ fn scoped_loading_is_observationally_equivalent_to_full_state() {
                     actor: morpholog_test_support::test_actor(),
                     decided_at: None,
                 };
-                let scope = compute_load_scope(
-                    t,
-                    &transition,
-                    &program.invariants,
-                    &program.definitions,
-                    Reads::BodyAndInvariants,
-                );
+                let scope = compute_load_scope(program, t, &transition, Reads::BodyAndInvariants);
                 let projected = project(&full, &scope);
 
                 // Both runs draw the same subjects, so a minted subject
@@ -1118,13 +1106,7 @@ fn scoped_loading_is_observationally_equivalent_to_full_state() {
                 // failing part and the claims it is missing.
                 let described = project(
                     &full,
-                    &describing_scope(
-                        t,
-                        &transition,
-                        &program.invariants,
-                        &program.definitions,
-                        Reads::BodyAndInvariants,
-                    ),
+                    &describing_scope(program, t, &transition, Reads::BodyAndInvariants),
                 );
                 assert_eq!(
                     prepared.explain(&transition, &full, &mut same_subjects()),
@@ -1155,7 +1137,7 @@ fn scoped_loading_is_observationally_equivalent_to_full_state() {
 /// unkeyed pattern beside a keyed one makes the read whole.
 #[test]
 fn the_read_plan_keys_what_the_body_fixes_and_nothing_else() {
-    use morpholog_core::{KeyedPattern, KnownTerm, ReadFilter, ReadPlan};
+    use morpholog_core::{KeyedPattern, KnownTerm, ReadFilter, ReadPlan, Row};
     let plan = |program_name: &str, transformation: &str| -> ReadPlan {
         let program = hostile_program(program_name);
         let t = program
@@ -1312,7 +1294,6 @@ fn the_read_plan_keys_what_the_body_fixes_and_nothing_else() {
     assert_eq!(p.admits[&"Out".into()], ReadFilter::Whole);
     let element = |p: &str| KnownTerm::Element {
         parameter: p.into(),
-        place: None,
     };
     let p = plan("parameter_rebound_by_for", "t");
     assert_eq!(
@@ -1328,9 +1309,12 @@ fn the_read_plan_keys_what_the_body_fixes_and_nothing_else() {
         p.reads[&"Stock".into()],
         keyed(&[&[(0, element("others"))]])
     );
-    let place = |place: usize| KnownTerm::Element {
-        parameter: "rows".into(),
-        place: Some(place),
+    let place = |place: usize| KnownTerm::Place {
+        row: Row {
+            parameter: "rows".into(),
+            nesting: 0,
+        },
+        place,
     };
     let p = plan("for_over_rows", "see");
     assert_eq!(
@@ -1414,13 +1398,7 @@ fn stage_over(
         actor: morpholog_test_support::test_actor(),
         decided_at: None,
     };
-    let scope = compute_load_scope(
-        t,
-        &transition,
-        &program.invariants,
-        &program.definitions,
-        Reads::BODY,
-    );
+    let scope = compute_load_scope(&program, t, &transition, Reads::BODY);
     let projected = project(&full, &scope);
     let on_full = prepared
         .stage_delta(&transition, &full, &mut same_subjects())
@@ -1723,13 +1701,7 @@ fn a_rebound_parameter_reads_its_predicate_whole() {
         actor: morpholog_test_support::test_actor(),
         decided_at: None,
     };
-    let scope = compute_load_scope(
-        t,
-        &transition,
-        &program.invariants,
-        &program.definitions,
-        Reads::BODY,
-    );
+    let scope = compute_load_scope(&program, t, &transition, Reads::BODY);
     let projected = project(&full, &scope);
     let on_full = prepared
         .stage_delta(&transition, &full, &mut same_subjects())
@@ -1780,13 +1752,7 @@ fn ship_a1_over(full: Vec<morpholog_core::ClaimInstance>) -> (String, State) {
         actor: morpholog_test_support::test_actor(),
         decided_at: None,
     };
-    let scope = compute_load_scope(
-        t,
-        &transition,
-        &program.invariants,
-        &program.definitions,
-        Reads::BODY,
-    );
+    let scope = compute_load_scope(&program, t, &transition, Reads::BODY);
     let projected = project(&full, &scope);
     let on_full = prepared
         .stage_delta(&transition, &full, &mut same_subjects())
@@ -1926,15 +1892,7 @@ transformation ship(a, warehouse):
         actor: morpholog_test_support::test_actor(),
         decided_at: None,
     };
-    let scope = || {
-        compute_load_scope(
-            t,
-            &transition,
-            &program.invariants,
-            &program.definitions,
-            Reads::BODY,
-        )
-    };
+    let scope = || compute_load_scope(&program, t, &transition, Reads::BODY);
     let stock_positions = |scope: &LoadScope| -> Vec<Vec<usize>> {
         match &scope.filters[&"Stock".into()] {
             LoadFilter::Whole => vec![],
@@ -1986,6 +1944,7 @@ transformation ship(a):
     .expect("parses");
     let t = &program.transformations[0];
     let mut alone = compute_load_scope(
+        &program,
         t,
         &morpholog_core::Transition {
             transformation_name: t.name.clone(),
@@ -1993,8 +1952,6 @@ transformation ship(a):
             actor: morpholog_test_support::test_actor(),
             decided_at: None,
         },
-        &program.invariants,
-        &program.definitions,
         Reads::BODY,
     );
     alone.after_admissions_of(&BTreeSet::from(["Allocation".into()]));
@@ -2409,13 +2366,7 @@ fn a_proposition_key_through_an_earlier_admission_is_dropped() {
         actor: morpholog_test_support::test_actor(),
         decided_at: None,
     };
-    let mut scope = compute_load_scope(
-        t,
-        &transition,
-        &program.invariants,
-        &program.definitions,
-        Reads::BODY,
-    );
+    let mut scope = compute_load_scope(&program, t, &transition, Reads::BODY);
     assert!(matches!(
         scope.filters[&"Live".into()],
         LoadFilter::Keyed(_)
@@ -2444,15 +2395,7 @@ fn a_walk_up_the_tree_reads_whole_after_an_act_that_admits_what_it_follows() {
         actor: morpholog_test_support::test_actor(),
         decided_at: None,
     };
-    let scope = || {
-        compute_load_scope(
-            t,
-            &transition,
-            &program.invariants,
-            &program.definitions,
-            Reads::BODY,
-        )
-    };
+    let scope = || compute_load_scope(&program, t, &transition, Reads::BODY);
     let untouched = scope();
     assert!(matches!(
         &untouched.filters[&"Parent".into()],
@@ -2498,13 +2441,7 @@ fn a_mixed_execution_loads_only_what_its_interpreted_invariants_read() {
         actor: morpholog_test_support::test_actor(),
         decided_at: None,
     };
-    let scope = compute_load_scope(
-        t,
-        &transition,
-        &program.invariants,
-        &program.definitions,
-        Reads::BodyAnd(&[1]),
-    );
+    let scope = compute_load_scope(&program, t, &transition, Reads::BodyAnd(&[1]));
     let mut predicates: Vec<String> = scope.predicates().iter().map(ToString::to_string).collect();
     predicates.sort();
     assert_eq!(
@@ -2753,13 +2690,7 @@ fn a_load_past_the_limit_widens_conservatively_and_decides_alike() {
     }
     assert_eq!(unwidened.parameters(), n * 1000);
 
-    let scope = compute_load_scope(
-        t,
-        &transition,
-        &program.invariants,
-        &program.definitions,
-        Reads::BODY,
-    );
+    let scope = compute_load_scope(&program, t, &transition, Reads::BODY);
     assert!(
         scope.parameters() <= PG_BIND_LIMIT,
         "{}",

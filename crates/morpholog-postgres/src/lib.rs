@@ -89,6 +89,8 @@ mod txn;
 mod undecided_reference;
 pub use txn::session_login;
 mod verify;
+#[cfg(test)]
+mod whole_key_reads;
 pub mod wire_time;
 mod witnesses;
 

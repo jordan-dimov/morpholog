@@ -421,7 +421,7 @@ pub struct morpholog_cli::envelopes::ProvisionedStatistics<'a>
 pub morpholog_cli::envelopes::ProvisionedStatistics::action: morpholog_postgres::indexes::StatisticsAction
 pub morpholog_cli::envelopes::ProvisionedStatistics::detail: &'a str
 pub morpholog_cli::envelopes::ProvisionedStatistics::name: &'a str
-pub morpholog_cli::envelopes::ProvisionedStatistics::position: usize
+pub morpholog_cli::envelopes::ProvisionedStatistics::positions: &'a [usize]
 pub morpholog_cli::envelopes::ProvisionedStatistics::required_by: &'a [alloc::string::String]
 impl<'a> serde_core::ser::Serialize for morpholog_cli::envelopes::ProvisionedStatistics<'a>
 pub fn morpholog_cli::envelopes::ProvisionedStatistics<'a>::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer

@@ -99,7 +99,7 @@ pub use coverage::{
 pub use definitions::resolve_defined_calls;
 pub use disciplines::{
     InForceSignature, in_force_define_name, in_force_signature, lower_discipline_definitions,
-    lower_disciplines,
+    lower_disciplines, unique_keys,
 };
 pub use eval::{EvalError, RenderedClaim, eval_value_over, ordered_compare_error, ordered_sums};
 #[cfg(feature = "memo-differential")]
@@ -131,7 +131,7 @@ pub use propose::{
 #[doc(hidden)]
 pub use propose::{Decided, decide_staged_delta_with};
 pub use reads::{
-    Key, KeyedPattern, KnownTerm, Link, MAX_ELEMENT_KEYS, ReadFilter, ReadPlan, WholeRead,
+    Key, KeyedPattern, KnownTerm, Link, MAX_ELEMENT_KEYS, ReadFilter, ReadPlan, Row, WholeRead,
 };
 pub use recursion::RecursionRefusal;
 pub use rehearse::{

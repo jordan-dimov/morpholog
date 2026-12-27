@@ -671,12 +671,13 @@ class Provisioning(unittest.TestCase):
         )
         self.assertEqual(report.positions_unknown_for, ["archive"])
         self.assertEqual(
-            [(s.position, s.action, s.required_by) for s in report.statistics],
+            [(s.positions, s.action, s.required_by) for s in report.statistics],
             [
-                (0, "keep", ["billing", "ledger", "reporting"]),
-                (1, "stale", []),
-                (2, "keep", ["reporting"]),
-                (3, "keep", []),
+                ([0], "keep", ["billing", "ledger", "reporting"]),
+                ([0, 1], "keep", ["reporting"]),
+                ([1], "stale", []),
+                ([2], "keep", ["reporting"]),
+                ([3], "keep", []),
             ],
         )
         self.assertEqual(
@@ -691,6 +692,22 @@ class Provisioning(unittest.TestCase):
         )
         self.assertEqual(report.indexes[2].action, "stale")
         self.assertEqual(report.indexes[2].needed_by, [])
+
+    def test_a_statistics_object_lists_its_positions(self):
+        payload = golden("provision_report_current.json")
+        for change in (
+            {"position": 0},
+            {"positions": []},
+            {"positions": 0},
+            {"positions": [True]},
+            {"positions": [-1]},
+        ):
+            entry = {**payload["statistics"][0], **change}
+            if "position" in change:
+                # As v0.0.25 and before wrote it.
+                del entry["positions"]
+            with self.assertRaises(envelopes.EnvelopeError):
+                envelopes.ProvisionReport.from_json({**payload, "statistics": [entry]})
 
     def test_a_stale_index_is_dropped_only_by_a_run_that_applied_under_prune(self):
         for change in ({"applied": False, "dry_run": True}, {"prune": False}):

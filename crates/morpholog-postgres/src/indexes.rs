@@ -26,8 +26,8 @@
 //! Indexes are built and dropped `CONCURRENTLY`, each as its own statement
 //! outside any transaction, so the table stays writable. A session advisory
 //! lock lets only one provisioner run at a time. Equivalence is structural:
-//! the expressions, in order, and the partial predicate as PostgreSQL renders
-//! them, the access method and the key count. Never `CREATE` strings or
+//! the one expression and the partial predicate as PostgreSQL renders them,
+//! and the access method. Never `CREATE` strings or
 //! `IF NOT EXISTS`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,7 +37,7 @@ use serde::Serialize;
 use sqlx::Row as _;
 
 use crate::PgPool;
-use crate::compiled::{IndexSpec, StatisticsSpec};
+use crate::compiled::{IndexSpec, SEEK_REPRESENTATION, StatisticsSpec};
 use crate::error::{PgError, classify, classify_checked_query};
 use crate::program::PgProgram;
 use crate::sql_quote::quote_ident;
@@ -109,11 +109,12 @@ pub struct IndexPlanEntry {
     pub action: IndexAction,
     pub index_name: String,
     pub predicate: String,
-    /// The argument positions the index covers, in order.
+    /// The argument positions the index covers, in order: one, or the
+    /// fields of a unique key, sought as one value.
     pub positions: Vec<usize>,
     pub representation: &'static str,
-    /// The indexed expressions, comma-separated as `pg_get_expr` lists
-    /// them, and the partial predicate; empty on a stale entry.
+    /// The indexed expression and the partial predicate; empty on a stale
+    /// entry.
     pub expression_sql: String,
     pub partial_predicate_sql: String,
     /// What the action rests on: the external index that satisfies, what
@@ -153,21 +154,23 @@ impl fmt::Display for StatisticsAction {
     }
 }
 
-/// Statistics on one position's seek expression, across the claims
-/// table: what lets the planner see that a seek on a partial index is
-/// selective. Every object Morpholog manages is reconciled, the named
-/// programmes' and other programmes' alike, since the position says all
-/// there is to know about it.
+/// Statistics on one seek expression, across the claims table: what lets
+/// the planner see that a seek on a partial index is selective. Every
+/// object Morpholog manages is reconciled, the named programmes' and other
+/// programmes' alike, since the positions say all there is to know about
+/// it.
 #[derive(Debug, Clone)]
 pub struct StatisticsPlanEntry {
     pub action: StatisticsAction,
     pub statistics_name: String,
-    pub position: usize,
+    /// The argument positions of the expression, in order: one, or the
+    /// fields of a unique key.
+    pub positions: Vec<usize>,
     pub expression_sql: String,
     /// What a conflict differs in, why a stale object is stale, or what
     /// keeps an unrequired one; empty otherwise.
     pub detail: String,
-    /// The programmes known to require the position once every named
+    /// The programmes known to require the object once every named
     /// programme's requirements are replaced, by identity.
     pub required_by: Vec<String>,
 }
@@ -190,7 +193,7 @@ pub struct RequiredElsewhere {
 
 /// What one call planned and did. Every list has one order whatever order
 /// the programmes were named in: programmes by identity, indexes and
-/// `required_elsewhere` by name, statistics by position.
+/// `required_elsewhere` by name, statistics by positions.
 #[derive(Debug, Clone)]
 pub struct ProvisionReport {
     pub programs: Vec<ProvisionedProgram>,
@@ -285,10 +288,9 @@ pub async fn provision_indexes(
 struct CatalogueIndex {
     name: String,
     valid: bool,
-    /// For a btree whose every key is an expression and which includes
-    /// nothing else, how many keys: the only shape a specification
-    /// produces, so anything else cannot be equivalent.
-    expression_keys: Option<usize>,
+    /// A btree over one expression and nothing else: the only shape a
+    /// specification produces, so anything else cannot be equivalent.
+    one_expression: bool,
     expression: Option<String>,
     partial: Option<String>,
 }
@@ -315,10 +317,7 @@ async fn catalogue(conn: &mut sqlx::PgConnection) -> Result<Vec<CatalogueIndex>,
         .map(|r| CatalogueIndex {
             name: r.name,
             valid: r.valid,
-            expression_keys: (r.am == "btree"
-                && r.indkey.split(' ').count() == r.keys as usize
-                && r.indkey.split(' ').all(|k| k == "0"))
-            .then_some(r.keys as usize),
+            one_expression: r.am == "btree" && r.keys == 1 && r.indkey == "0",
             expression: r.expression,
             partial: r.partial,
         })
@@ -345,8 +344,8 @@ async fn normalise(
         .await
         .map_err(classify)?;
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE INDEX morpholog_index_probe_ix ON morpholog_index_probe USING btree ({}) WHERE {}",
-            spec.key_list_sql(),
+            "CREATE INDEX morpholog_index_probe_ix ON morpholog_index_probe USING btree (({})) WHERE {}",
+            spec.expression_sql(),
             spec.partial_predicate_sql()
         )))
         .execute(&mut *conn)
@@ -376,9 +375,7 @@ fn classify_spec(
 ) -> (IndexAction, String) {
     let name = spec.index_name();
     let equivalent = |ix: &CatalogueIndex| {
-        ix.expression_keys == Some(spec.positions.len())
-            && ix.expression == normalised.0
-            && ix.partial == normalised.1
+        ix.one_expression && ix.expression == normalised.0 && ix.partial == normalised.1
     };
     if let Some(ours) = catalogue.iter().find(|ix| ix.name == name) {
         if !equivalent(ours) {
@@ -632,19 +629,20 @@ impl Prospective {
             .unwrap_or_default()
     }
 
-    /// Who requires each position, over the specifications whose position
-    /// is known.
-    fn required_positions(&self) -> BTreeMap<usize, BTreeSet<String>> {
-        let mut by_position: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+    /// Who requires each statistics object, over the specifications whose
+    /// positions are known.
+    fn required_statistics(&self) -> BTreeMap<StatisticsSpec, BTreeSet<String>> {
+        let mut required: BTreeMap<StatisticsSpec, BTreeSet<String>> = BTreeMap::new();
         for (digest, identities) in &self.required {
-            for position in self.position_of.get(digest).into_iter().flatten() {
-                by_position
-                    .entry(*position)
+            if let Some(positions) = self.position_of.get(digest) {
+                let positions = positions.clone();
+                required
+                    .entry(StatisticsSpec { positions })
                     .or_default()
                     .extend(identities.iter().cloned());
             }
         }
-        by_position
+        required
     }
 }
 
@@ -728,22 +726,25 @@ async fn prospective_requirements(
     })
 }
 
-/// The positions of every statistics object under Morpholog's exact
-/// naming in its schema, whatever their definition.
-async fn managed_statistics_positions(
+/// Every statistics object under Morpholog's exact naming in its schema,
+/// whatever its definition.
+async fn managed_statistics(
     conn: &mut sqlx::PgConnection,
-) -> Result<BTreeSet<usize>, PgError> {
-    let names = sqlx::query!(
-        r#"SELECT stxname AS "name!" FROM pg_statistic_ext
+) -> Result<BTreeSet<StatisticsSpec>, PgError> {
+    let objects = sqlx::query!(
+        r#"SELECT stxname AS "name!",
+                  pg_get_statisticsobjdef_expressions(oid) AS "expressions?"
+           FROM pg_statistic_ext
            WHERE stxnamespace = 'morpholog'::regnamespace AND stxname LIKE 'morpholog\_cs\_%'"#
     )
     .fetch_all(&mut *conn)
     .await
     .map_err(classify_checked_query)?;
-    Ok(names
+    Ok(objects
         .iter()
-        .filter_map(|row| StatisticsSpec::from_name(&row.name))
-        .map(|spec| spec.position)
+        .filter_map(|row| {
+            StatisticsSpec::of_object(&row.name, row.expressions.as_deref().unwrap_or_default())
+        })
         .collect())
 }
 
@@ -785,26 +786,22 @@ async fn reconcile_locked(
     let required_by = |digest: &str| prospective.required_by(digest);
 
     let catalogue = catalogue(conn).await?;
-    // Every position some programme is known to require, and every
-    // statistics object under Morpholog's name: an object is fully known
-    // from its position, so another programme's is reconciled here too.
-    let required_positions = prospective.required_positions();
-    let positions: BTreeSet<usize> = required_positions
+    // Every object some programme is known to require, and every one under
+    // Morpholog's name: an object is fully known from its positions, so
+    // another programme's is reconciled here too.
+    let required_statistics = prospective.required_statistics();
+    let statistics_specs: BTreeSet<StatisticsSpec> = required_statistics
         .keys()
-        .copied()
-        .chain(managed_statistics_positions(conn).await?)
-        .collect();
-    let statistics_specs: Vec<StatisticsSpec> = positions
-        .into_iter()
-        .map(|position| StatisticsSpec { position })
+        .cloned()
+        .chain(managed_statistics(conn).await?)
         .collect();
     let mut statistics = Vec::with_capacity(statistics_specs.len());
     for spec in &statistics_specs {
         let normalised = normalise_statistics(conn, spec).await?;
         let existing = catalogue_statistics(conn, &spec.name()).await?;
         let (found, mut detail) = classify_statistics(&spec.name(), &normalised, existing.as_ref());
-        let required_by: Vec<String> = required_positions
-            .get(&spec.position)
+        let required_by: Vec<String> = required_statistics
+            .get(spec)
             .map(|identities| identities.iter().cloned().collect())
             .unwrap_or_default();
         let action = match found {
@@ -826,7 +823,7 @@ async fn reconcile_locked(
         statistics.push(StatisticsPlanEntry {
             action,
             statistics_name: spec.name(),
-            position: spec.position,
+            positions: spec.positions.clone(),
             expression_sql: spec.expression_sql(),
             detail,
             required_by,
@@ -841,7 +838,7 @@ async fn reconcile_locked(
             index_name: spec.index_name(),
             predicate: spec.predicate.to_string(),
             positions: spec.positions.clone(),
-            representation: crate::compiled::SEEK_REPRESENTATION,
+            representation: SEEK_REPRESENTATION,
             expression_sql: spec.expression_sql(),
             partial_predicate_sql: spec.partial_predicate_sql(),
             detail,
@@ -959,7 +956,7 @@ async fn reconcile_locked(
                     .iter()
                     .map(|p| *p as i32)
                     .collect::<Vec<i32>>(),
-                crate::compiled::SEEK_REPRESENTATION,
+                SEEK_REPRESENTATION,
                 spec.expression_sql(),
                 spec.partial_predicate_sql(),
             )
@@ -1000,7 +997,7 @@ async fn reconcile_locked(
     let mut pruned = Vec::new();
     for row in stale {
         let representation = match row.representation.as_str() {
-            crate::compiled::SEEK_REPRESENTATION => crate::compiled::SEEK_REPRESENTATION,
+            SEEK_REPRESENTATION => SEEK_REPRESENTATION,
             "numeric" => "numeric",
             "jsonb" => "jsonb",
             "quantity_amount" => "quantity_amount",
@@ -1212,7 +1209,7 @@ mod tests {
             statistics: vec![StatisticsPlanEntry {
                 action: statistics,
                 statistics_name: "morpholog_cs_0".to_string(),
-                position: 0,
+                positions: vec![0],
                 expression_sql: String::new(),
                 detail: String::new(),
                 required_by: Vec::new(),

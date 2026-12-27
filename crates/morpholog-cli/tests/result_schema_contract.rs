@@ -1084,17 +1084,16 @@ fn needing(
 
 fn provisioned_statistics(
     action: morpholog_postgres::StatisticsAction,
-    position: usize,
+    positions: &[usize],
     required_by: &[&str],
     detail: &str,
 ) -> morpholog_postgres::StatisticsPlanEntry {
+    let spelled: Vec<String> = positions.iter().map(ToString::to_string).collect();
     morpholog_postgres::StatisticsPlanEntry {
         action,
-        statistics_name: format!("morpholog_cs_vk1_p{position}"),
-        position,
-        expression_sql: format!(
-            "morpholog.claim_digest(morpholog.value_key_v1(arguments -> {position}))"
-        ),
+        statistics_name: format!("morpholog_cs_vk1_p{}", spelled.join("_")),
+        positions: positions.to_vec(),
+        expression_sql: String::new(),
         detail: detail.to_string(),
         required_by: required_by.iter().map(ToString::to_string).collect(),
     }
@@ -1167,8 +1166,8 @@ fn provision_reports_serialize_as_pinned() {
             ),
         ],
         statistics: vec![
-            provisioned_statistics(StatisticsAction::Create, 0, &["ledger"], ""),
-            provisioned_statistics(StatisticsAction::Keep, 1, &["ledger"], ""),
+            provisioned_statistics(StatisticsAction::Create, &[0], &["ledger"], ""),
+            provisioned_statistics(StatisticsAction::Keep, &[1], &["ledger"], ""),
         ],
         required_elsewhere: Vec::new(),
         positions_unknown_for: Vec::new(),
@@ -1223,10 +1222,10 @@ fn provision_reports_serialize_as_pinned() {
             ),
         ],
         statistics: vec![
-            provisioned_statistics(StatisticsAction::Keep, 0, &["ledger"], ""),
+            provisioned_statistics(StatisticsAction::Keep, &[0], &["ledger"], ""),
             provisioned_statistics(
                 StatisticsAction::Conflict,
-                1,
+                &[1],
                 &["ledger"],
                 "the statistics under this name differ from Morpholog's: its statistics target is 0",
             ),
@@ -1282,20 +1281,21 @@ fn provision_reports_serialize_as_pinned() {
         statistics: vec![
             provisioned_statistics(
                 StatisticsAction::Keep,
-                0,
+                &[0],
                 &["billing", "ledger", "reporting"],
                 "",
             ),
+            provisioned_statistics(StatisticsAction::Keep, &[0, 1], &["reporting"], ""),
             provisioned_statistics(
                 StatisticsAction::Stale,
-                1,
+                &[1],
                 &[],
                 "required by no programme; dropped",
             ),
-            provisioned_statistics(StatisticsAction::Keep, 2, &["reporting"], ""),
+            provisioned_statistics(StatisticsAction::Keep, &[2], &["reporting"], ""),
             provisioned_statistics(
                 StatisticsAction::Keep,
-                3,
+                &[3],
                 &[],
                 "required by no programme known; kept while positions are unknown for archive",
             ),
@@ -1335,8 +1335,8 @@ fn provision_reports_serialize_as_pinned() {
             ),
         ],
         statistics: vec![
-            provisioned_statistics(StatisticsAction::Keep, 0, &["ledger"], ""),
-            provisioned_statistics(StatisticsAction::Keep, 1, &["ledger"], ""),
+            provisioned_statistics(StatisticsAction::Keep, &[0], &["ledger"], ""),
+            provisioned_statistics(StatisticsAction::Keep, &[1], &["ledger"], ""),
         ],
         dry_run: true,
         applied: false,

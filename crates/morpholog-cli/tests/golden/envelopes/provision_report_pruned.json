@@ -84,7 +84,9 @@
     {
       "action": "keep",
       "name": "morpholog_cs_vk1_p0",
-      "position": 0,
+      "positions": [
+        0
+      ],
       "required_by": [
         "billing",
         "ledger",
@@ -92,16 +94,31 @@
       ]
     },
     {
+      "action": "keep",
+      "name": "morpholog_cs_vk1_p0_1",
+      "positions": [
+        0,
+        1
+      ],
+      "required_by": [
+        "reporting"
+      ]
+    },
+    {
       "action": "stale",
       "detail": "required by no programme; dropped",
       "name": "morpholog_cs_vk1_p1",
-      "position": 1,
+      "positions": [
+        1
+      ],
       "required_by": []
     },
     {
       "action": "keep",
       "name": "morpholog_cs_vk1_p2",
-      "position": 2,
+      "positions": [
+        2
+      ],
       "required_by": [
         "reporting"
       ]
@@ -110,7 +127,9 @@
       "action": "keep",
       "detail": "required by no programme known; kept while positions are unknown for archive",
       "name": "morpholog_cs_vk1_p3",
-      "position": 3,
+      "positions": [
+        3
+      ],
       "required_by": []
     }
   ]

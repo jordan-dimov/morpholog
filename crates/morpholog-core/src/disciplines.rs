@@ -4,7 +4,7 @@
 //! consults. Kept in one place so the validator, the formatter, and the
 //! inspect views agree on what a declaration enforces.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::{
     CompareOp, Definition, Discipline, Invariant, InvariantOrigin, OrderedDomain, PredicateArgKind,
@@ -105,6 +105,16 @@ pub(crate) fn uniqueness_keys_for(program: &Program, predicate: &PredicateName) 
                 .map(|f| u.target.args.iter().position(|a| a.name == *f))
                 .collect::<Option<Vec<usize>>>()
         })
+        .collect()
+}
+
+/// Every predicate's unique keys, each as the positions of its fields: what
+/// identifies one claim of it.
+pub fn unique_keys(program: &Program) -> BTreeMap<PredicateName, Vec<Vec<usize>>> {
+    program
+        .predicates
+        .iter()
+        .map(|decl| (decl.name.clone(), uniqueness_keys_for(program, &decl.name)))
         .collect()
 }
 

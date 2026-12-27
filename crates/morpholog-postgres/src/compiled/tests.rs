@@ -715,18 +715,21 @@ fn a_case_column_is_a_required_index() {
     );
 }
 
-/// A consequent's claim is sought by its unique key alone only where the
-/// antecedent gives the whole key. What the consequent itself binds keeps
-/// its indexes, for PostgreSQL to start from either claim.
+/// A claim is sought by its unique key alone only where the rule gives the
+/// whole key: in a consequent from the antecedent, elsewhere from another
+/// claim's whole key. What the consequent itself binds keeps its indexes,
+/// for PostgreSQL to start from either claim.
 #[test]
 fn only_a_key_the_antecedent_gives_is_the_one_index() {
-    let sought = |rule: &str| -> Vec<(String, usize)> {
+    let sought = |rule: &str| -> Vec<(String, Vec<usize>)> {
         let program = morpholog_surface::parse_program(&format!(
             "program seeks
 predicate Submitted(form: Subject, slot: Subject, person: Subject)
     unique by (form)
 predicate Graded(form: Subject, module: Subject, person: Subject)
     unique by (form, module)
+predicate Marked(form: Subject, module: Subject, person: Subject)
+    unique by (module, form)
 predicate Moved(form: Subject, slot: Subject, person: Subject)
 predicate Needed(person: Subject)
 predicate Link(form: Subject, person: Subject)
@@ -743,48 +746,102 @@ invariant rule:
             .unwrap();
         rule.required_indexes
             .iter()
-            .flat_map(|s| s.positions.iter().map(|p| (s.predicate.to_string(), *p)))
+            .map(|s| (s.predicate.to_string(), s.positions.clone()))
             .collect()
     };
     for (rule, expected) in [
         (
             "Moved(f, s, p) implies Submitted(f, s, p)",
-            vec![("Moved", 0), ("Submitted", 0)],
+            vec![("Submitted", vec![0])],
         ),
         // Half a key names no one claim.
         (
             "Moved(f, _, p) implies Graded(f, _, p)",
-            vec![("Graded", 0), ("Graded", 2), ("Moved", 0), ("Moved", 2)],
+            vec![
+                ("Graded", vec![0]),
+                ("Graded", vec![2]),
+                ("Moved", vec![0]),
+                ("Moved", vec![2]),
+            ],
         ),
         (
             "Moved(f, m, p) implies Graded(f, m, p)",
-            vec![("Graded", 0), ("Graded", 1), ("Moved", 0), ("Moved", 1)],
+            vec![("Graded", vec![0, 1])],
+        ),
+        // Beside the key a literal is compared, as a matched value is.
+        (
+            "Moved(f, m, _) implies Graded(f, m, #ada)",
+            vec![("Graded", vec![0, 1])],
+        ),
+        // Either of two claims sharing a whole key is found by it.
+        (
+            "Graded(f, m, p) and Marked(f, m, q) implies Link(p, q)",
+            vec![
+                ("Graded", vec![0, 1]),
+                ("Graded", vec![2]),
+                ("Link", vec![0]),
+                ("Link", vec![1]),
+                ("Marked", vec![0, 1]),
+                ("Marked", vec![2]),
+            ],
+        ),
+        // There too, a literal or a value of the claim giving the key is
+        // only compared: no `Marked` person is sought.
+        (
+            "Graded(f, m, p) and Marked(f, m, p) implies Needed(p)",
+            vec![
+                ("Graded", vec![0, 1]),
+                ("Graded", vec![2]),
+                ("Marked", vec![0, 1]),
+                ("Needed", vec![0]),
+            ],
+        ),
+        (
+            "Graded(f, m, p) and Marked(f, m, #ada) implies Needed(p)",
+            vec![
+                ("Graded", vec![0, 1]),
+                ("Graded", vec![2]),
+                ("Marked", vec![0, 1]),
+                ("Needed", vec![0]),
+            ],
+        ),
+        // One whole key given by part of another claim is matched field by
+        // field: a case may name either.
+        (
+            "Moved(f, m, p) and Graded(f, m, _) implies Needed(p)",
+            vec![
+                ("Graded", vec![0]),
+                ("Graded", vec![1]),
+                ("Moved", vec![0]),
+                ("Moved", vec![1]),
+                ("Moved", vec![2]),
+                ("Needed", vec![0]),
+            ],
         ),
         // The consequent finds the key itself.
         (
             "Needed(p) implies Link(f, p) and Submitted(f, _, p)",
             vec![
-                ("Link", 0),
-                ("Link", 1),
-                ("Needed", 0),
-                ("Submitted", 0),
-                ("Submitted", 2),
+                ("Link", vec![0]),
+                ("Link", vec![1]),
+                ("Needed", vec![0]),
+                ("Submitted", vec![0]),
+                ("Submitted", vec![2]),
             ],
         ),
         // The submission found by its form leads to the person's link.
         (
             "Moved(f, _, _) implies Link(_, p) and Submitted(f, _, p)",
             vec![
-                ("Link", 1),
-                ("Moved", 0),
-                ("Submitted", 0),
-                ("Submitted", 2),
+                ("Link", vec![1]),
+                ("Submitted", vec![0]),
+                ("Submitted", vec![2]),
             ],
         ),
     ] {
-        let expected: Vec<(String, usize)> = expected
+        let expected: Vec<(String, Vec<usize>)> = expected
             .into_iter()
-            .map(|(predicate, position)| (predicate.to_string(), position))
+            .map(|(predicate, positions)| (predicate.to_string(), positions))
             .collect();
         assert_eq!(sought(rule), expected, "{rule}");
     }
@@ -982,14 +1039,10 @@ LIMIT 1"#
 /// spelling; anything else is not this build's object to reconcile.
 #[test]
 fn a_statistics_name_is_read_back_only_as_this_build_spells_it() {
-    assert_eq!(
-        StatisticsSpec::from_name("morpholog_cs_vk1_p0"),
-        Some(StatisticsSpec { position: 0 })
-    );
-    assert_eq!(
-        StatisticsSpec::from_name("morpholog_cs_vk1_p12"),
-        Some(StatisticsSpec { position: 12 })
-    );
+    let read = |name: &str| StatisticsSpec::of_object(name, &[]).map(|spec| spec.positions);
+    assert_eq!(read("morpholog_cs_vk1_p0"), Some(vec![0]));
+    assert_eq!(read("morpholog_cs_vk1_p12"), Some(vec![12]));
+    assert_eq!(read("morpholog_cs_vk1_p0_12"), Some(vec![0, 12]));
     for other in [
         "morpholog_cs_vk1_p03",
         "morpholog_cs_vk1_p",
@@ -998,11 +1051,24 @@ fn a_statistics_name_is_read_back_only_as_this_build_spells_it() {
         "morpholog_cs_vk1_p-1",
         "morpholog_cs_vk1_p99999999999999999999",
         "morpholog_ci_vk1_p1",
+        "morpholog_cs_vk1_p0_",
+        "morpholog_cs_vk1_p1_0",
+        "morpholog_cs_vk1_p1_1",
+        "morpholog_cs_vk1_k32_0123456789ab",
     ] {
-        assert_eq!(StatisticsSpec::from_name(other), None, "{other}");
+        assert_eq!(read(other), None, "{other}");
     }
-    let spec = StatisticsSpec { position: 7 };
-    assert_eq!(StatisticsSpec::from_name(&spec.name()), Some(spec));
+    // The longest key names its object within PostgreSQL's 63 bytes, so
+    // its positions are read from what the object covers.
+    let wide = StatisticsSpec {
+        positions: (100..132).collect(),
+    };
+    assert!(wide.name().len() <= 63, "{}", wide.name());
+    assert_eq!(read(&wide.name()), None);
+    assert_eq!(
+        StatisticsSpec::of_object(&wide.name(), &[wide.expression_sql()]),
+        Some(wide)
+    );
 }
 
 /// A consequent `or` compiles in each of its shapes, and the shapes

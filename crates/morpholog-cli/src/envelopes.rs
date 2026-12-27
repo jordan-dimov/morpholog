@@ -561,7 +561,8 @@ pub struct ProvisionedStatistics<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     pub detail: &'a str,
     pub name: &'a str,
-    pub position: usize,
+    /// The argument positions the object covers together, in order.
+    pub positions: &'a [usize],
     pub required_by: &'a [String],
 }
 
@@ -633,7 +634,7 @@ impl<'a> From<&'a morpholog_postgres::ProvisionReport> for ProvisionReport<'a> {
                     action: s.action,
                     detail: &s.detail,
                     name: &s.statistics_name,
-                    position: s.position,
+                    positions: &s.positions,
                     required_by: &s.required_by,
                 })
                 .collect(),

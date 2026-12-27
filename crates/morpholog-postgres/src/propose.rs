@@ -1,5 +1,6 @@
 use crate::attestation::{AuditAttestation, Proposal};
 use crate::audit::{Operation, OperationKind};
+use crate::compiled::keys::{UniqueKeys, brought_key, joint, joint_expression};
 use crate::compiled::{DeltaStep, Run, Stage};
 use crate::error::{PgError, classify, classify_checked_query, classify_commit};
 use crate::program::{ExecutionPlan, PgProgram};
@@ -7,9 +8,10 @@ use crate::sql_quote::quote_literal;
 use crate::txn::{LoginRole, begin_authorised_proposal_tx};
 use morpholog_core::{
     Admission, ClaimInstance, Compared, Definition, EffectiveDelta, EvalError, EvalValue,
-    IntentInstance, Invariant, InvariantName, Key, PredicateName, PreparedProgram, ReadFilter,
-    ReadPlan, RejectionReason, RuleName, StagedDelta, State, Subject, SubjectSource, TraceEntry,
-    TracedProposal, Transformation, TransformationName, Transition, WitnessBinding, execution,
+    IntentInstance, Invariant, InvariantName, Key, MAX_ELEMENT_KEYS, PredicateName,
+    PreparedProgram, Program, ReadFilter, ReadPlan, RejectionReason, RuleName, StagedDelta, State,
+    Subject, SubjectSource, TraceEntry, TracedProposal, Transformation, TransformationName,
+    Transition, WitnessBinding, execution,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -516,9 +518,6 @@ async fn propose_against_pg_run_pausing(
     after_load: impl AsyncFnOnce(),
     after_decide: impl AsyncFnOnce(),
 ) -> Result<ProposalRun, PgError> {
-    let admission = &prepared.admission();
-    let invariants = admission.invariants();
-    let definitions = admission.definitions();
     let clock = timed.then(std::time::Instant::now);
     let elapsed = |clock: Option<std::time::Instant>| {
         clock.map_or(std::time::Duration::ZERO, |c| c.elapsed())
@@ -531,7 +530,7 @@ async fn propose_against_pg_run_pausing(
     };
     let begin = elapsed(clock);
 
-    let scope = compute_load_scope(transformation, transition, invariants, definitions, reads);
+    let scope = compute_load_scope(prepared.program(), transformation, transition, reads);
     let state = load_state(&mut tx, &scope).await?;
     let load = elapsed(clock) - begin;
     after_load().await;
@@ -700,17 +699,10 @@ async fn body_refusal(
     reason: RejectionReason,
     steps: &[DeltaStep],
 ) -> Result<Refused, PgError> {
-    let (transformation, _, definitions) = resolve(prepared, &transition.transformation_name)?;
-    let scope =
-        |of: fn(
-            &Transformation,
-            &Transition,
-            &[Invariant],
-            &[Definition],
-            Reads<'_>,
-        ) -> LoadScope| { of(transformation, transition, &[], definitions, Reads::BODY) };
-    let wider = scope(describing_scope);
-    if wider == scope(compute_load_scope) {
+    let (transformation, _, _) = resolve(prepared, &transition.transformation_name)?;
+    let program = prepared.program();
+    let wider = describing_scope(program, transformation, transition, Reads::BODY);
+    if wider == compute_load_scope(program, transformation, transition, Reads::BODY) {
         return Ok(Refused {
             reason,
             state: None,
@@ -816,7 +808,6 @@ pub(crate) async fn propose_against_pg_with_trace_inner(
     transition: &Transition,
 ) -> Result<PgTracedOutcome, PgError> {
     let invariants = &prepared.program().invariants;
-    let definitions = &prepared.program().definitions;
     let (mut tx, login_role, decided_at) =
         begin_authorised_proposal_tx(pool, prepared, &transition.actor).await?;
     let transition = &Transition {
@@ -826,10 +817,9 @@ pub(crate) async fn propose_against_pg_with_trace_inner(
 
     // Always interpreted, so the trace shows the specification's own steps.
     let scope = describing_scope(
+        prepared.program(),
         transformation,
         transition,
-        invariants,
-        definitions,
         Reads::BodyAndInvariants,
     );
     let state = load_state(&mut tx, &scope).await?;
@@ -1171,7 +1161,11 @@ fn load_union(scope: &LoadScope, also: &str) -> Result<(String, Vec<serde_json::
     // predicate beside it costs, and each read's lock footprint is its
     // own.
     let mut selects = Vec::with_capacity(scope.filters.len());
-    let mut binds: Vec<serde_json::Value> = Vec::new();
+    let mut seeks = Seeks {
+        keys: &scope.keys,
+        binds: Vec::new(),
+        depth: 0,
+    };
     for (predicate, filter) in &scope.filters {
         let literal = quote_literal(predicate.as_str());
         let mut conditions = Vec::new();
@@ -1179,7 +1173,8 @@ fn load_union(scope: &LoadScope, also: &str) -> Result<(String, Vec<serde_json::
             LoadFilter::Whole => conditions.push(format!("predicate_name = {literal}")),
             LoadFilter::Keyed(patterns) => {
                 for pattern in patterns {
-                    let conjunction = seek_all(pattern, "", &mut binds, &mut 0)?;
+                    seeks.depth = 0;
+                    let conjunction = seeks.claims(predicate, pattern, "")?;
                     conditions.push(format!("predicate_name = {literal} AND {conjunction}"));
                 }
             }
@@ -1190,139 +1185,211 @@ fn load_union(scope: &LoadScope, also: &str) -> Result<(String, Vec<serde_json::
             ));
         }
     }
-    Ok((selects.join("\nUNION ALL\n"), binds))
+    Ok((selects.join("\nUNION ALL\n"), seeks.binds))
 }
 
-/// The conjunction that seeks one pattern's coordinates on the rows
-/// `qualifier` names. A value binds a parameter; a field becomes the
-/// array of keys its own predicate's matching rows hold, each nesting
-/// level under its own alias. An array, not `IN (subquery)`: the planner
-/// computes the array once and seeks the outer index with it, where it
-/// turned a disjunction of subqueries into a filter over every row. A
-/// collection's elements bind one parameter each inside the array, so
-/// the planner knows how many it seeks and keeps a plain index scan: an
-/// array built from one bound JSON array was a bitmap scan at any size,
-/// which locks heap pages.
-fn seek_all(
-    pattern: &[(usize, Key)],
-    qualifier: &str,
-    binds: &mut Vec<serde_json::Value>,
-    depth: &mut usize,
-) -> Result<String, PgError> {
-    let mut conjuncts = Vec::with_capacity(pattern.len());
-    for (position, key) in pattern {
-        let sought = crate::compiled::seek_expression(qualifier, *position);
-        conjuncts.push(match key {
-            Key::Value(value) => {
-                binds.push(serde_json::to_value(value)?);
-                format!(
-                    "{sought} = morpholog.claim_digest(morpholog.value_key_v1(${}::jsonb))",
-                    binds.len()
-                )
-            }
-            Key::OneOf(values) if values.is_empty() => "FALSE".to_string(),
-            Key::OneOf(values) => {
-                let mut keys = Vec::with_capacity(values.len());
-                for value in values {
-                    binds.push(serde_json::to_value(value)?);
-                    keys.push(format!(
-                        "morpholog.claim_digest(morpholog.value_key_v1(${}::jsonb))",
-                        binds.len()
-                    ));
+/// The conditions of one load statement, and what they bind.
+struct Seeks<'a> {
+    keys: &'a UniqueKeys,
+    binds: Vec<serde_json::Value>,
+    /// How many aliases the subqueries have taken.
+    depth: usize,
+}
+
+impl Seeks<'_> {
+    /// The condition that finds one pattern's claims on the rows
+    /// `qualifier` names. A pattern that brings the whole of a unique key
+    /// is found by it alone: at most one claim holds the key, so the other
+    /// coordinates would only leave out a claim the kernel can judge.
+    /// Otherwise each coordinate is sought.
+    fn claims(
+        &mut self,
+        predicate: &PredicateName,
+        pattern: &[(usize, Key)],
+        qualifier: &str,
+    ) -> Result<String, PgError> {
+        let keys = self.keys;
+        if let Some(key) = brought_key(keys, predicate, pattern) {
+            return self.by_key(key, pattern, qualifier);
+        }
+        let mut conjuncts = Vec::with_capacity(pattern.len());
+        for (position, key) in pattern {
+            let sought = crate::compiled::seek_expression(qualifier, *position);
+            conjuncts.push(match key {
+                Key::Value(value) => format!("{sought} = {}", self.digest(value)?),
+                Key::OneOf(values) | Key::Place { values, .. } => {
+                    any_of(&sought, &self.digests(values)?)
                 }
-                format!("{sought} = ANY(ARRAY[{}])", keys.join(", "))
+                Key::Field { .. } | Key::Reached { .. } => {
+                    format!("{sought} = ANY(ARRAY({}))", self.values_of(key)?)
+                }
+            });
+        }
+        Ok(conjuncts.join(" AND "))
+    }
+
+    /// The claims a whole key names: one key, or one for each element or
+    /// row of a collection, its places kept together. More rows than
+    /// [`MAX_ELEMENT_KEYS`] are bound as one value: a seek over so many
+    /// locks the relation however it is written, and a parameter for each
+    /// field would spend the statement's.
+    fn by_key(
+        &mut self,
+        key: &[usize],
+        pattern: &[(usize, Key)],
+        qualifier: &str,
+    ) -> Result<String, PgError> {
+        let fields: Vec<&Key> = key
+            .iter()
+            .filter_map(|p| pattern.iter().find(|(q, _)| q == p))
+            .map(|(_, key)| key)
+            .collect();
+        let sought = joint_expression(qualifier, key);
+        let rows = fields.iter().find_map(|key| match key {
+            Key::OneOf(values) | Key::Place { values, .. } => Some(values.len()),
+            _ => None,
+        });
+        // A field every key shares is bound once.
+        let mut shared: Vec<Option<String>> = Vec::with_capacity(fields.len());
+        for field in &fields {
+            shared.push(match field {
+                Key::Value(value) => Some(self.digest(value)?),
+                _ => None,
+            });
+        }
+        let Some(rows) = rows else {
+            return Ok(format!(
+                "{sought} = {}",
+                joint(shared.into_iter().flatten())
+            ));
+        };
+        // Each row's own fields, in the key's order.
+        let varying = |row: usize| {
+            fields.iter().filter_map(move |field| match field {
+                Key::OneOf(values) | Key::Place { values, .. } => values.get(row),
+                _ => None,
+            })
+        };
+        if rows > MAX_ELEMENT_KEYS {
+            let rows: Vec<Vec<&EvalValue>> = (0..rows).map(|row| varying(row).collect()).collect();
+            self.binds.push(serde_json::to_value(rows)?);
+            let mut places = 0..;
+            let digests = shared.into_iter().map(|field| {
+                field.unwrap_or_else(|| {
+                    let place = places.next().unwrap_or_default();
+                    format!(
+                        "morpholog.claim_digest(morpholog.value_key_v1(brought.fields -> {place}))"
+                    )
+                })
+            });
+            return Ok(format!(
+                "{sought} = ANY(ARRAY(SELECT {} FROM jsonb_array_elements(${}::jsonb) AS brought(fields)))",
+                joint(digests),
+                self.binds.len()
+            ));
+        }
+        let mut digests = Vec::with_capacity(rows);
+        for row in 0..rows {
+            let mut varying = varying(row);
+            let mut parts = Vec::with_capacity(fields.len());
+            for field in &shared {
+                if let Some(digest) = field {
+                    parts.push(digest.clone());
+                } else if let Some(value) = varying.next() {
+                    parts.push(self.digest(value)?);
+                }
+            }
+            digests.push(joint(parts));
+        }
+        Ok(any_of(&sought, &digests))
+    }
+
+    /// The digest of a bound value's key.
+    fn digest(&mut self, value: &EvalValue) -> Result<String, PgError> {
+        self.binds.push(serde_json::to_value(value)?);
+        Ok(format!(
+            "morpholog.claim_digest(morpholog.value_key_v1(${}::jsonb))",
+            self.binds.len()
+        ))
+    }
+
+    /// Each value's digest once.
+    fn digests(&mut self, values: &[EvalValue]) -> Result<Vec<String>, PgError> {
+        let mut seen: Vec<&EvalValue> = Vec::new();
+        let mut digests = Vec::new();
+        for value in values {
+            if !seen.contains(&value) {
+                digests.push(self.digest(value)?);
+                seen.push(value);
+            }
+        }
+        Ok(digests)
+    }
+
+    /// The digests of a value set, as a one-column select: a field's are
+    /// what its own predicate's matching rows hold, each nesting level
+    /// under its own alias.
+    fn values_of(&mut self, key: &Key) -> Result<String, PgError> {
+        Ok(match key {
+            Key::Value(value) => format!("SELECT {}", self.digest(value)?),
+            Key::OneOf(values) | Key::Place { values, .. } => {
+                let digests = self.digests(values)?;
+                if digests.is_empty() {
+                    "SELECT NULL::bytea WHERE FALSE".to_string()
+                } else {
+                    format!("SELECT unnest(ARRAY[{}])", digests.join(", "))
+                }
             }
             Key::Field {
                 predicate,
-                position: held,
+                position,
                 of,
             } => {
-                *depth += 1;
-                let alias = format!("f{depth}");
+                self.depth += 1;
+                let alias = format!("f{}", self.depth);
                 let inner = format!("{alias}.");
-                let matching = seek_all(of, &inner, binds, depth)?;
+                let matching = self.claims(predicate, of, &inner)?;
                 format!(
-                    "{sought} = ANY(ARRAY(SELECT {} FROM morpholog.claims {alias} WHERE {alias}.predicate_name = {} AND {matching}))",
-                    crate::compiled::seek_expression(&inner, *held),
+                    "SELECT {} FROM morpholog.claims {alias} WHERE {alias}.predicate_name = {} AND {matching}",
+                    crate::compiled::seek_expression(&inner, *position),
                     quote_literal(predicate.as_str())
                 )
             }
-            Key::Reached { seed, link } => {
-                let reached = reached_keys(seed, link, binds, depth)?;
-                format!("{sought} = ANY(ARRAY({reached}))")
-            }
-        });
+            Key::Reached { seed, link } => self.reached(seed, link)?,
+        })
     }
-    Ok(conjuncts.join(" AND "))
+
+    /// The seed's keys and every key reached from them through the link,
+    /// one step per round of a recursive query: each step an index seek on
+    /// the link's `from` coordinate, which a pattern keyed by this reached
+    /// key already asks `provision indexes` for. `UNION`, not `UNION ALL`,
+    /// so a loop in the data ends.
+    fn reached(&mut self, seed: &Key, link: &morpholog_core::Link) -> Result<String, PgError> {
+        let seeds = self.values_of(seed)?;
+        self.depth += 1;
+        let (walk, edge) = (format!("r{}", self.depth), format!("e{}", self.depth));
+        let at = format!("{edge}.");
+        Ok(format!(
+            "WITH RECURSIVE {walk}(k) AS ({seeds} UNION SELECT {} FROM morpholog.claims {edge} JOIN {walk} ON {} = {walk}.k WHERE {edge}.predicate_name = {}) SELECT k FROM {walk}",
+            crate::compiled::seek_expression(&at, link.to),
+            crate::compiled::seek_expression(&at, link.from),
+            quote_literal(link.predicate.as_str())
+        ))
+    }
 }
 
-/// The keys of a value set, as a one-column select. A value set is a key's
-/// values with no row to compare them to: a reached key's seed.
-fn keys_of(
-    key: &Key,
-    binds: &mut Vec<serde_json::Value>,
-    depth: &mut usize,
-) -> Result<String, PgError> {
-    Ok(match key {
-        Key::Value(value) => {
-            binds.push(serde_json::to_value(value)?);
-            format!(
-                "SELECT morpholog.claim_digest(morpholog.value_key_v1(${}::jsonb))",
-                binds.len()
-            )
-        }
-        Key::OneOf(values) if values.is_empty() => "SELECT NULL::bytea WHERE FALSE".to_string(),
-        Key::OneOf(values) => {
-            let mut keys = Vec::with_capacity(values.len());
-            for value in values {
-                binds.push(serde_json::to_value(value)?);
-                keys.push(format!(
-                    "morpholog.claim_digest(morpholog.value_key_v1(${}::jsonb))",
-                    binds.len()
-                ));
-            }
-            format!("SELECT unnest(ARRAY[{}])", keys.join(", "))
-        }
-        Key::Field {
-            predicate,
-            position: held,
-            of,
-        } => {
-            *depth += 1;
-            let alias = format!("f{depth}");
-            let inner = format!("{alias}.");
-            let matching = seek_all(of, &inner, binds, depth)?;
-            format!(
-                "SELECT {} FROM morpholog.claims {alias} WHERE {alias}.predicate_name = {} AND {matching}",
-                crate::compiled::seek_expression(&inner, *held),
-                quote_literal(predicate.as_str())
-            )
-        }
-        Key::Reached { seed, link } => reached_keys(seed, link, binds, depth)?,
-    })
-}
-
-/// The seed's keys and every key reached from them through the link, one
-/// step per round of a recursive query: each step an index seek on the
-/// link's `from` coordinate, which a pattern keyed by this reached key
-/// already asks `provision indexes` for. `UNION`, not `UNION ALL`, so a
-/// loop in the data ends.
-fn reached_keys(
-    seed: &Key,
-    link: &morpholog_core::Link,
-    binds: &mut Vec<serde_json::Value>,
-    depth: &mut usize,
-) -> Result<String, PgError> {
-    let seeds = keys_of(seed, binds, depth)?;
-    *depth += 1;
-    let (walk, edge) = (format!("r{depth}"), format!("e{depth}"));
-    let at = format!("{edge}.");
-    Ok(format!(
-        "WITH RECURSIVE {walk}(k) AS ({seeds} UNION SELECT {} FROM morpholog.claims {edge} JOIN {walk} ON {} = {walk}.k WHERE {edge}.predicate_name = {}) SELECT k FROM {walk}",
-        crate::compiled::seek_expression(&at, link.to),
-        crate::compiled::seek_expression(&at, link.from),
-        quote_literal(link.predicate.as_str())
-    ))
+/// An array, not `IN (subquery)`: the planner computes the array once and
+/// seeks the index with it, where it turned a disjunction of subqueries
+/// into a filter over every row. Each element binds one parameter inside
+/// the array, so the planner knows how many it seeks and keeps a plain
+/// index scan: an array built from one bound JSON array was a bitmap scan
+/// at any size, which locks heap pages.
+fn any_of(sought: &str, digests: &[String]) -> String {
+    if digests.is_empty() {
+        "FALSE".to_string()
+    } else {
+        format!("{sought} = ANY(ARRAY[{}])", digests.join(", "))
+    }
 }
 
 /// The most parameters PostgreSQL binds in one statement (the count is a
@@ -1335,11 +1402,12 @@ pub(crate) const PG_BIND_LIMIT: usize = 65_535;
 /// its selects: 10,000 took minutes where 18 took a second.
 const PATTERNS_PER_LOAD: usize = 250;
 
-/// The parameters one key binds in the loader's statement.
+/// The most parameters one key binds in the loader's statement.
 fn parameters_of(key: &Key) -> usize {
     match key {
         Key::Value(_) => 1,
         Key::OneOf(values) => values.len(),
+        Key::Place { values, .. } => values.len().min(MAX_ELEMENT_KEYS),
         Key::Field { of, .. } => of.iter().map(|(_, key)| parameters_of(key)).sum(),
         Key::Reached { seed, .. } => parameters_of(seed),
     }
@@ -1402,6 +1470,7 @@ impl LoadFilter {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LoadScope {
     pub(crate) filters: BTreeMap<PredicateName, LoadFilter>,
+    pub(crate) keys: UniqueKeys,
 }
 
 impl LoadScope {
@@ -1416,6 +1485,8 @@ impl LoadScope {
 
     /// Both scopes' rows: what a batch loads once for all its acts.
     pub(crate) fn union(&mut self, other: LoadScope) {
+        // One programme's acts, so one set of keys.
+        self.keys = other.keys;
         for (predicate, filter) in other.filters {
             self.add(predicate, filter);
         }
@@ -1450,7 +1521,11 @@ impl LoadScope {
     /// This scope as several, each of at most `most` patterns: together
     /// they load what it loads.
     fn parts(&self, most: usize) -> Vec<LoadScope> {
-        let mut parts = vec![LoadScope::default()];
+        let empty = || LoadScope {
+            keys: self.keys.clone(),
+            ..LoadScope::default()
+        };
+        let mut parts = vec![empty()];
         let mut room = most;
         for (predicate, filter) in &self.filters {
             let pieces = match filter {
@@ -1462,7 +1537,7 @@ impl LoadScope {
             };
             for piece in pieces {
                 if room == 0 {
-                    parts.push(LoadScope::default());
+                    parts.push(empty());
                     room = most;
                 }
                 if let Some(part) = parts.last_mut() {
@@ -1491,7 +1566,7 @@ impl LoadScope {
                 };
                 for (p, pattern) in patterns.iter().enumerate() {
                     for (c, (_, key)) in pattern.iter().enumerate() {
-                        if let Key::OneOf(values) = key
+                        if let Key::OneOf(values) | Key::Place { values, .. } = key
                             && largest
                                 .as_ref()
                                 .is_none_or(|(_, _, _, n)| values.len() > *n)
@@ -1542,65 +1617,74 @@ impl LoadScope {
             Some(LoadFilter::Whole) => true,
             Some(LoadFilter::Keyed(patterns)) => patterns
                 .iter()
-                .any(|pattern| matches_all(pattern, &claim.args, full)),
+                .any(|pattern| self.finds(&claim.predicate, pattern, &claim.args, full)),
         }
     }
-}
 
-#[cfg(test)]
-fn matches_all(pattern: &[(usize, Key)], args: &[EvalValue], full: &State) -> bool {
-    pattern.iter().all(|(position, key)| {
-        args.get(*position)
-            .is_some_and(|value| key_matches(key, value, full))
-    })
-}
-
-#[cfg(test)]
-fn key_matches(key: &Key, value: &EvalValue, full: &State) -> bool {
-    match key {
-        Key::Value(v) => v == value,
-        Key::OneOf(values) => values.contains(value),
-        Key::Field {
-            predicate,
-            position,
-            of,
-        } => full
-            .claims_for(predicate.as_str())
-            .any(|row| row.args.get(*position) == Some(value) && matches_all(of, &row.args, full)),
-        Key::Reached { .. } => key_values(key, full).contains(value),
+    /// Whether a pattern finds these arguments: by the unique key it
+    /// brings, one row of a collection at a time, or by every coordinate.
+    #[cfg(test)]
+    fn finds(
+        &self,
+        predicate: &PredicateName,
+        pattern: &[(usize, Key)],
+        args: &[EvalValue],
+        full: &State,
+    ) -> bool {
+        let key = brought_key(&self.keys, predicate, pattern);
+        let sought: Vec<&(usize, Key)> = pattern
+            .iter()
+            .filter(|(position, _)| key.is_none_or(|key| key.contains(position)))
+            .collect();
+        let columns: Vec<(Vec<EvalValue>, &EvalValue, bool)> = sought
+            .iter()
+            .filter_map(|(position, key)| {
+                let of_a_row = matches!(key, Key::Place { .. });
+                Some((self.key_values(key, full), args.get(*position)?, of_a_row))
+            })
+            .collect();
+        let rows = columns.iter().map(|(values, ..)| values.len()).max();
+        columns.len() == sought.len()
+            && columns.iter().all(|(values, arg, _)| values.contains(arg))
+            && (key.is_none()
+                || (0..rows.unwrap_or(0)).any(|row| {
+                    columns
+                        .iter()
+                        .all(|(values, arg, of_a_row)| !of_a_row || values.get(row) == Some(*arg))
+                }))
     }
-}
 
-/// Every value a key stands for, over the whole state.
-#[cfg(test)]
-fn key_values(key: &Key, full: &State) -> Vec<EvalValue> {
-    match key {
-        Key::Value(v) => vec![v.clone()],
-        Key::OneOf(values) => values.clone(),
-        Key::Field {
-            predicate,
-            position,
-            of,
-        } => full
-            .claims_for(predicate.as_str())
-            .filter(|row| matches_all(of, &row.args, full))
-            .filter_map(|row| row.args.get(*position).cloned())
-            .collect(),
-        Key::Reached { seed, link } => {
-            let mut reached = key_values(seed, full);
-            let mut next = 0;
-            while let Some(at) = reached.get(next).cloned() {
-                next += 1;
-                for row in full.claims_for(link.predicate.as_str()) {
-                    if row.args.get(link.from) == Some(&at)
-                        && let Some(to) = row.args.get(link.to)
-                        && !reached.contains(to)
-                    {
-                        reached.push(to.clone());
+    /// Every value a key stands for, over the whole state.
+    #[cfg(test)]
+    fn key_values(&self, key: &Key, full: &State) -> Vec<EvalValue> {
+        match key {
+            Key::Value(v) => vec![v.clone()],
+            Key::OneOf(values) | Key::Place { values, .. } => values.clone(),
+            Key::Field {
+                predicate,
+                position,
+                of,
+            } => full
+                .claims_for(predicate.as_str())
+                .filter(|row| self.finds(predicate, of, &row.args, full))
+                .filter_map(|row| row.args.get(*position).cloned())
+                .collect(),
+            Key::Reached { seed, link } => {
+                let mut reached = self.key_values(seed, full);
+                let mut next = 0;
+                while let Some(at) = reached.get(next).cloned() {
+                    next += 1;
+                    for row in full.claims_for(link.predicate.as_str()) {
+                        if row.args.get(link.from) == Some(&at)
+                            && let Some(to) = row.args.get(link.to)
+                            && !reached.contains(to)
+                        {
+                            reached.push(to.clone());
+                        }
                     }
                 }
+                reached
             }
-            reached
         }
     }
 }
@@ -1619,54 +1703,43 @@ fn key_values(key: &Key, full: &State) -> Vec<EvalValue> {
 /// as against full state, pinned by the scope differential. What a
 /// refusal says takes [`describing_scope`].
 pub(crate) fn compute_load_scope(
+    program: &Program,
     transformation: &Transformation,
     transition: &Transition,
-    invariants: &[Invariant],
-    definitions: &[Definition],
     reads: Reads<'_>,
 ) -> LoadScope {
-    scope_of_plan(
-        &ReadPlan::of(transformation, definitions),
-        transformation,
-        transition,
-        invariants,
-        definitions,
-        reads,
-    )
+    let plan = ReadPlan::of(transformation, &program.definitions);
+    scope_of_plan(&plan, program, transformation, transition, reads)
 }
 
 /// [`compute_load_scope`] for a load a refusal is described from: it also
 /// holds every row matched before the conjunct that fails.
 pub(crate) fn describing_scope(
+    program: &Program,
     transformation: &Transformation,
     transition: &Transition,
-    invariants: &[Invariant],
-    definitions: &[Definition],
     reads: Reads<'_>,
 ) -> LoadScope {
-    scope_of_plan(
-        &ReadPlan::in_order(transformation, definitions),
-        transformation,
-        transition,
-        invariants,
-        definitions,
-        reads,
-    )
+    let plan = ReadPlan::in_order(transformation, &program.definitions);
+    scope_of_plan(&plan, program, transformation, transition, reads)
 }
 
 fn scope_of_plan(
     plan: &ReadPlan,
+    program: &Program,
     transformation: &Transformation,
     transition: &Transition,
-    invariants: &[Invariant],
-    definitions: &[Definition],
     reads: Reads<'_>,
 ) -> LoadScope {
+    let (invariants, definitions) = (&program.invariants, &program.definitions);
     let resolve = |filter: &ReadFilter| match filter.resolve(transformation, transition) {
         Some(patterns) => LoadFilter::Keyed(patterns),
         None => LoadFilter::Whole,
     };
-    let mut scope = LoadScope::default();
+    let mut scope = LoadScope {
+        keys: UniqueKeys::of(program),
+        ..LoadScope::default()
+    };
     for (predicate, filter) in &plan.reads {
         scope.add(predicate.clone(), resolve(filter));
     }

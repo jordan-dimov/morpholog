@@ -43,7 +43,7 @@ use crate::derived_differential::{SCHEMA, apply};
 use crate::indexes::provision_indexes;
 use crate::program::PgProgram;
 
-async fn reset(pool: &PgPool) {
+pub(crate) async fn reset(pool: &PgPool) {
     crate::testing::reset_database(pool)
         .await
         .expect("truncate");
@@ -221,18 +221,15 @@ async fn every_required_index_is_eligible_for_every_whole_in_fragment_programme(
         populate_for_probes(&pool, &pg.required_indexes()).await;
         provision_indexes(&pool, &[&pg], false).await.unwrap();
         for spec in pg.required_indexes() {
-            // A seek on every position, spelled as the compiled SQL spells
-            // it, against the digest of a literal's key. A specification
-            // one position off would build an index this seek cannot use.
-            let seeks: Vec<String> = spec
-                .seek_expressions("t0.")
-                .iter()
-                .map(|seek| format!("({seek}) = morpholog.claim_digest(morpholog.value_key_v1('{{\"type\":\"subject\",\"value\":\"probe\"}}'::jsonb))"))
-                .collect();
+            // The seek spelled as the compiled SQL spells it, against the
+            // digests of a literal's key. A specification one position off
+            // would build an index this seek cannot use.
+            let digest = r#"morpholog.claim_digest(morpholog.value_key_v1('{"type":"subject","value":"probe"}'::jsonb))"#;
             let probe = format!(
-                "SELECT 1 FROM morpholog.claims t0 WHERE t0.{} AND {}",
+                "SELECT 1 FROM morpholog.claims t0 WHERE t0.{} AND ({}) = {}",
                 spec.partial_predicate_sql(),
-                seeks.join(" AND ")
+                spec.seek_expression("t0."),
+                crate::compiled::keys::joint(spec.positions.iter().map(|_| digest.to_string()))
             );
             let name = spec.index_name();
             let used = indexes_in_plan_alone(&pool, &probe, &name).await;
@@ -508,13 +505,7 @@ async fn the_loader_seeks_through_the_provisioned_indexes() {
         decided_at: None,
     };
     for reads in [Reads::BODY, Reads::BodyAndInvariants] {
-        let scope = compute_load_scope(
-            post,
-            &transition,
-            &program.invariants,
-            &program.definitions,
-            reads,
-        );
+        let scope = compute_load_scope(&program, post, &transition, reads);
         let (sql, binds) = load_sql(&scope).unwrap();
         let used = indexes_in_plan_with(&pool, &sql, &binds, true).await;
         let required: Vec<crate::compiled::IndexSpec> = pg.required_indexes();
@@ -569,13 +560,7 @@ async fn the_loader_seeks_a_bind_keyed_read_through_its_index() {
         actor: morpholog_test_support::test_actor(),
         decided_at: None,
     };
-    let scope = compute_load_scope(
-        ship,
-        &transition,
-        &program.invariants,
-        &program.definitions,
-        Reads::BODY,
-    );
+    let scope = compute_load_scope(&program, ship, &transition, Reads::BODY);
     let (sql, binds) = load_sql(&scope).unwrap();
     assert!(
         sql.contains("= ANY(ARRAY(SELECT"),
@@ -616,10 +601,9 @@ async fn the_loader_seeks_an_element_keyed_read_through_its_index_at_every_size(
     let big: Vec<&str> = big.iter().map(String::as_str).collect();
     for others in [vec![], vec!["i2", "i3", "i4"], big] {
         let scope = compute_load_scope(
+            &program,
             merge,
             &merge_transition("i1", &others),
-            &program.invariants,
-            &program.definitions,
             Reads::BODY,
         );
         let (sql, binds) = load_sql(&scope).unwrap();
@@ -820,8 +804,7 @@ transformation set_price(file, date: Date, slot: Decimal, minute: Decimal, price
 ";
 
 /// A `unique by` key of several fields: the uniqueness check seeks one
-/// index over the key, as provisioned beside the index on `file` that
-/// `set_price` needs, and no other. One file of a month of half-hourly
+/// index over the key and no other. One file of a month of half-hourly
 /// prices, the statistics taken while the table was small, as in a long
 /// batch: with an index per field the planner sought on `file`, which
 /// every row shares.
@@ -839,8 +822,8 @@ async fn a_uniqueness_check_seeks_its_key_index_whatever_the_statistics_say() {
         .collect();
     assert_eq!(
         price,
-        BTreeSet::from([vec![0], vec![0, 1, 2]]),
-        "the key, and `file` for set_price"
+        BTreeSet::from([vec![0, 1, 2]]),
+        "the key serves `set_price` too"
     );
     provision_indexes(&pool, &[&pg], false).await.unwrap();
     let rows = |days: i32| {
@@ -1051,6 +1034,15 @@ transformation add_line(x, line, q):
 /// The rows every step of a plan handled, kept or dropped, as the run
 /// counted them: the work, whatever plan the planner chose.
 async fn rows_handled(pool: &PgPool, sql: &str) -> f64 {
+    rows_handled_with(pool, sql, &[]).await
+}
+
+/// As [`rows_handled`], for a statement with bound values.
+pub(crate) async fn rows_handled_with(
+    pool: &PgPool,
+    sql: &str,
+    binds: &[serde_json::Value],
+) -> f64 {
     fn walk(node: &serde_json::Value) -> f64 {
         match node {
             serde_json::Value::Object(map) => {
@@ -1069,14 +1061,7 @@ async fn rows_handled(pool: &PgPool, sql: &str) -> f64 {
             _ => 0.0,
         }
     }
-    let plan: serde_json::Value = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN (ANALYZE, FORMAT JSON) {sql}"
-    )))
-    .fetch_one(pool)
-    .await
-    .unwrap()
-    .get(0);
-    walk(&plan)
+    walk(&analyzed_plan(pool, sql, binds).await)
 }
 
 /// Ten orders on a resting book compared every buy with every sell on

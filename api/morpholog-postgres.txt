@@ -2849,7 +2849,7 @@ pub struct morpholog_postgres::StatisticsPlanEntry
 pub morpholog_postgres::StatisticsPlanEntry::action: morpholog_postgres::StatisticsAction
 pub morpholog_postgres::StatisticsPlanEntry::detail: alloc::string::String
 pub morpholog_postgres::StatisticsPlanEntry::expression_sql: alloc::string::String
-pub morpholog_postgres::StatisticsPlanEntry::position: usize
+pub morpholog_postgres::StatisticsPlanEntry::positions: alloc::vec::Vec<usize>
 pub morpholog_postgres::StatisticsPlanEntry::required_by: alloc::vec::Vec<alloc::string::String>
 pub morpholog_postgres::StatisticsPlanEntry::statistics_name: alloc::string::String
 impl core::clone::Clone for morpholog_postgres::StatisticsPlanEntry

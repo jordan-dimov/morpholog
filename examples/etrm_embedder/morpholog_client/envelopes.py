@@ -2885,11 +2885,9 @@ class IndexNeed:
         )
 
 
-def _index_position(value: object) -> int:
+def _argument_position(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise EnvelopeError(
-            f"provisioned index.positions: expected a position, got {value!r}"
-        )
+        raise EnvelopeError(f"positions: expected a position, got {value!r}")
     return value
 
 
@@ -2922,7 +2920,7 @@ class ProvisionedIndex:
             action=data.member("action", _INDEX_ACTIONS),
             name=data.text("name"),
             predicate=data.text("predicate"),
-            positions=data.array("positions", _index_position, non_empty=True),
+            positions=data.array("positions", _argument_position, non_empty=True),
             required_by=data.texts("required_by"),
             needed_by=data.array("needed_by", IndexNeed.from_json),
             detail=data.optional_text("detail") or "",
@@ -2932,11 +2930,13 @@ class ProvisionedIndex:
 @dataclass(frozen=True)
 class ProvisionedStatistics:
     """One statistics object Morpholog manages, the named programmes' or
-    another's: an object is fully known from its position."""
+    another's: an object is fully known from its positions."""
 
     action: str
     name: str
-    position: int
+    positions: list[int]
+    """The argument positions the object covers together, in order: one, or
+    the fields of a unique key."""
     required_by: list[str]
     detail: str = ""
 
@@ -2945,13 +2945,13 @@ class ProvisionedStatistics:
         data = _strict(
             "provisioned statistics",
             payload,
-            {"action", "name", "position", "required_by"},
+            {"action", "name", "positions", "required_by"},
             {"detail"},
         )
         return cls(
             action=data.member("action", _STATISTICS_ACTIONS),
             name=data.text("name"),
-            position=data.integer("position"),
+            positions=data.array("positions", _argument_position, non_empty=True),
             required_by=data.texts("required_by"),
             detail=data.optional_text("detail") or "",
         )
