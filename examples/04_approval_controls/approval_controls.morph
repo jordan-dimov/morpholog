@@ -88,8 +88,9 @@ predicate DocumentAmount(doc_id: Subject, amount: Decimal)
 -- WHOSE authority changed and for what, never how. The receiver locks its
 -- own copy, reads what the record holds now and writes that down, so the
 -- order of the messages does not matter. The lock comes before the read:
--- otherwise one worker could write an old answer over a newer one. An
--- approval needs no such care: it is never taken back.
+-- otherwise one worker could write an old answer over a newer one. The
+-- README says how to lock a copy that is still empty. An approval needs no
+-- such care: it is never taken back.
 intent ApprovalAuthorityChanged(principal: Subject, doc_type: Subject)
 intent DocumentApproved(doc_id: Subject, actor: Subject)
 intent ApprovalLimitChanged(principal: Subject, doc_type: Subject)

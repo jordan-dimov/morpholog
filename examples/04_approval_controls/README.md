@@ -56,14 +56,16 @@ Approval authority is different. It is checked when an approval is proposed. Tyi
 
 So a receiver treats each one as a reason to look. For the person and the kind of document in the message, it does four things in this order:
 
-1. lock its own copy;
+1. lock its own copy of that authority, even when it holds nothing there yet;
 2. read `MayApprove` or `ApprovalLimit` from the record;
 3. replace the copy with the answer;
 4. release the lock.
 
 The lock comes before the read. Two workers can hold two messages about one person at the same moment. If both read first, the one that read before a revocation could write after the other, and the revoked authority would be back. With the lock first, whoever writes last also read last, so the copy agrees with the record once every message is handled.
 
-Until then the copy can be out of date. It is fit for showing who may approve what, and not for deciding whether an approval may go ahead. Proposing the approval decides that, against the authority held at that moment.
+Locking a row that is not there locks nothing, and a first grant has no row. So lock a name and not a row. In PostgreSQL, `pg_advisory_xact_lock` on a hash of the person and the kind of document does this, and lets go when the copy is committed. Keep the default isolation level, `READ COMMITTED`. Under `REPEATABLE READ` a worker that waited for the lock still reads the record as it was before the wait.
+
+Until every message is handled, the copy can be out of date. It is fit for showing who may approve what, and not for deciding whether an approval may go ahead. Proposing the approval decides that, against the authority held at that moment.
 
 ## How to run it
 
