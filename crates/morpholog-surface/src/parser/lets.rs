@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use morpholog_core::{Prop, Term, ValueExpr, Var};
 
 use super::walk::{
-    Node, binders_in_prop, binders_in_value, prop_nodes, read_var, value_nodes, vars_in_prop,
-    vars_in_value, walk_prop, walk_value,
+    MAX_BODY_NODES, Node, binders_in_prop, binders_in_value, prop_nodes, read_var, value_nodes,
+    vars_in_prop, vars_in_value, walk_prop, walk_value,
 };
 
 use crate::diagnostics::Span;
@@ -30,10 +30,6 @@ pub(crate) struct LetBinding {
     pub(crate) span: Span,
     pub(crate) noun: &'static str,
 }
-
-/// Substitution may not grow a body past this many IR nodes. Far above any hand-written rule,
-/// low enough that a doubling chain fails fast instead of exhausting memory.
-const MAX_BODY_NODES: usize = 16_384;
 
 /// Apply a body's `let` prefix to its proposition, returning it with every refusal. After any
 /// refusal the proposition is unreliable and the caller must treat the parse as failed.

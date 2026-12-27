@@ -1,4 +1,4 @@
-//! Name and size queries over the kernel IR, on the shared walk in
+//! Name queries over the kernel IR, on the shared walk in
 //! `morpholog_core::fold`. Passes that rewrite or judge a tree
 //! (substitution, const checks) keep their own match.
 
@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 
 use morpholog_core::{Prop, Stmt, Term, ValueExpr, Var};
 
-pub(super) use morpholog_core::fold::{Node, walk_prop, walk_stmt, walk_value};
+pub(super) use morpholog_core::fold::{
+    MAX_BODY_NODES, Node, average_fits, prop_nodes, value_nodes, walk_prop, walk_stmt, walk_value,
+};
 
 /// The variable a node reads, if any, and whether it is in value position.
 pub(super) fn read_var<'a>(node: &Node<'a>) -> Option<(&'a Var, bool)> {
@@ -68,21 +70,4 @@ fn binder_into(node: &Node<'_>, out: &mut BTreeSet<String>) {
     if let Node::Binder(v) = node {
         out.insert(v.to_string());
     }
-}
-
-/// Tree size: every proposition, value, and slot counts one.
-pub(super) fn prop_nodes(prop: &Prop) -> usize {
-    let mut n = 0;
-    walk_prop(prop, &mut |node| {
-        n += usize::from(!matches!(node, Node::Binder(_)))
-    });
-    n
-}
-
-pub(super) fn value_nodes(expr: &ValueExpr) -> usize {
-    let mut n = 0;
-    walk_value(expr, &mut |node| {
-        n += usize::from(!matches!(node, Node::Binder(_)))
-    });
-    n
 }

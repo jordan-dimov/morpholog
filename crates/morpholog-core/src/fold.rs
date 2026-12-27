@@ -258,6 +258,35 @@ pub(crate) fn term_of<'a>(node: Node<'a>) -> Option<&'a Term> {
     }
 }
 
+/// Tree size: every proposition, value, and slot counts one.
+pub fn prop_nodes(prop: &Prop) -> usize {
+    let mut n = 0;
+    walk_prop(prop, &mut |node| {
+        n += usize::from(!matches!(node, Node::Binder(_)))
+    });
+    n
+}
+
+pub fn value_nodes(expr: &ValueExpr) -> usize {
+    let mut n = 0;
+    walk_value(expr, &mut |node| {
+        n += usize::from(!matches!(node, Node::Binder(_)))
+    });
+    n
+}
+
+/// An abbreviation the parser writes out may not grow a body past this
+/// many nodes. Far above any hand-written rule, low enough that a
+/// doubling chain fails fast instead of exhausting memory.
+pub const MAX_BODY_NODES: usize = 16_384;
+
+/// Whether `avg(target | body)`, which writes its body twice, may be
+/// written out. The parser refuses one that may not, and the formatter
+/// prints its quotient in full.
+pub fn average_fits(target: &ValueExpr, body: &Prop) -> bool {
+    value_nodes(target) + 2 * prop_nodes(body) <= MAX_BODY_NODES
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

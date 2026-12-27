@@ -233,7 +233,7 @@ derived Ambiguous(order):
           and VenueReport(order_ref: order, venue_order_id: first, ..)
           and VenueReport(order_ref: order, venue_order_id: second, ..)
           and first != second)
-    value reports = sum(1 | VenueReport(order_ref: order, ..))
+    value reports = count(VenueReport(order_ref: order, ..))
 
 -- ---------------------------------------------------------------------
 -- What this example deliberately does not cover.

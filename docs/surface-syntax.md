@@ -326,7 +326,10 @@ such as `1 / 3`, compares and sums like any number, but a claim, an
 intent or a derived value keeps only a decimal, so round it there:
 `round(total / 3, 0.01)`. `sum(target | body)` adds a target over every
 binding of the body and is the typed zero when nothing matches, so
-`sum(1 | body)` counts the bindings;
+`count(body)` counts the bindings and `avg(target | body)` divides the
+sum by that count: they are `sum(1 | body)` and
+`sum(target | body) / sum(1 | body)` written short, so an average over
+nothing divides by zero, and one that is stored is rounded first;
 `max(target | body)` and `min(target | body)` pick an end and have no
 answer for nothing. `value P(args)` reads one field of one claim, `_`
 marking the field wanted, with an optional `default expr` for when there
@@ -442,7 +445,7 @@ transformation freeze(forecast, frozen_on):
 
 transformation record_outcome(forecast, observed):
     bind Forecast(forecast, frozen_on)
-    require five_business_days: sum(1 | BusinessDay(d, _, _) and frozen_on before d and LocalDay(d, s, _, _) and s at_or_before decided_at) >= 5
+    require five_business_days: count(BusinessDay(d, _, _) and frozen_on before d and LocalDay(d, s, _, _) and s at_or_before decided_at) >= 5
     admit Outcome(forecast, observed)
 ```
 
