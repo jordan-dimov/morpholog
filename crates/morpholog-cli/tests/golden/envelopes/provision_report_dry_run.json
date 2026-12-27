@@ -58,7 +58,9 @@
     {
       "action": "create",
       "name": "morpholog_cs_vk1_p0",
-      "position": 0,
+      "positions": [
+        0
+      ],
       "required_by": [
         "ledger"
       ]
@@ -66,7 +68,9 @@
     {
       "action": "keep",
       "name": "morpholog_cs_vk1_p1",
-      "position": 1,
+      "positions": [
+        1
+      ],
       "required_by": [
         "ledger"
       ]

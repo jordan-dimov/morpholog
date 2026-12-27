@@ -69,10 +69,10 @@ use std::fmt::Write as _;
 
 use morpholog_core::{Admission, EffectiveDelta, State, execution};
 use morpholog_core::{
-    ClaimInstance, CompareOp, Compared, Definition, DefinitionName, Discipline, EvalError,
-    EvalValue, Impact, ImpactPlan, Invariant, InvariantName, InvariantOrigin, OrderedDomain,
-    PredicateArgKind, PredicateDecl, PredicateName, Prop, RejectionReason, SumSeed, Term, Unit,
-    ValidatedProgram, Value, ValueExpr, Var, WitnessBinding, ordered_compare_error,
+    ClaimInstance, CompareOp, Compared, Definition, DefinitionName, EvalError, EvalValue, Impact,
+    ImpactPlan, Invariant, InvariantName, OrderedDomain, PredicateArgKind, PredicateDecl,
+    PredicateName, Prop, RejectionReason, SumSeed, Term, Unit, ValidatedProgram, Value, ValueExpr,
+    Var, WitnessBinding, ordered_compare_error,
 };
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -81,6 +81,7 @@ use crate::error::{PgError, classify};
 use crate::sql_quote::{quote_ident, quote_literal};
 
 use extremes::Extremes;
+use keys::{Held, KeyedRows, UniqueKeys, joint_expression};
 
 /// Why one invariant is outside the compiled fragment. Typed so tests and
 /// callers dispatch on the variant, never on message text.
@@ -773,11 +774,12 @@ fn decode_error(
     }
 }
 
-/// One index the compiled SQL can seek on: a partial expression index
-/// over one or more argument positions of one predicate, in order, each on
-/// the digest of the position's equality key. The digest keeps each entry
-/// bounded (a key holds the value whole, and a subject or a collection can
-/// exceed a btree entry). Correctness never depends on the index.
+/// One index the compiled SQL can seek on: a partial index over one
+/// expression, the digest of one argument position's equality key or the
+/// joint value of several positions' (see [`keys`]). The digest keeps each
+/// entry bounded (a key holds the value whole, and a subject or a
+/// collection can exceed a btree entry). Correctness never depends on the
+/// index.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct IndexSpec {
     pub(crate) predicate: PredicateName,
@@ -804,10 +806,10 @@ impl IndexSpec {
         }
     }
 
-    /// The indexed expressions, unqualified and comma-separated, as
-    /// PostgreSQL's `pg_get_expr` lists them.
+    /// The indexed expression, unqualified, as it appears inside the
+    /// parentheses of `CREATE INDEX`.
     pub(crate) fn expression_sql(&self) -> String {
-        self.seek_expressions("").join(", ")
+        self.seek_expression("")
     }
 
     /// The partial-index predicate.
@@ -828,13 +830,10 @@ impl IndexSpec {
             .join(sep)
     }
 
-    /// The seek expressions over a query alias (`qualifier` is the alias
-    /// followed by a dot), spelled as the compiled SQL spells them.
-    pub(crate) fn seek_expressions(&self, qualifier: &str) -> Vec<String> {
-        self.positions
-            .iter()
-            .map(|p| seek_expression(qualifier, *p))
-            .collect()
+    /// The seek expression over a query alias (`qualifier` is the alias
+    /// followed by a dot), spelled as the compiled SQL spells it.
+    pub(crate) fn seek_expression(&self, qualifier: &str) -> String {
+        joint_expression(qualifier, &self.positions)
     }
 
     /// The digest of the whole canonical specification: same digest,
@@ -886,53 +885,73 @@ impl IndexSpec {
     /// cannot run inside a transaction.
     pub(crate) fn create_sql(&self) -> String {
         format!(
-            "CREATE INDEX CONCURRENTLY {} ON morpholog.claims USING btree ({}) WHERE {}",
+            "CREATE INDEX CONCURRENTLY {} ON morpholog.claims USING btree (({})) WHERE {}",
             quote_ident(&self.index_name()),
-            self.key_list_sql(),
+            self.expression_sql(),
             self.partial_predicate_sql()
         )
     }
-
-    /// The parenthesised key list `CREATE INDEX` takes, each expression in
-    /// its own parentheses.
-    pub(crate) fn key_list_sql(&self) -> String {
-        self.positions
-            .iter()
-            .map(|p| format!("({})", seek_expression("", *p)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
 }
 
-/// Statistics on one position's seek expression, across the whole claims
-/// table. The indexes are partial, and the planner does not estimate a
-/// filter from a partial index's statistics: without these it guesses, and
-/// a selective seek looks like a walk of the predicate. One object serves
-/// every predicate's index at the position.
+/// Statistics on one seek expression, across the whole claims table. The
+/// indexes are partial, and the planner does not estimate a filter from a
+/// partial index's statistics: without these it guesses, and a selective
+/// seek looks like a walk of the predicate. One object serves every
+/// predicate's index over the same positions.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct StatisticsSpec {
-    pub(crate) position: usize,
+    /// Ascending and never empty.
+    pub(crate) positions: Vec<usize>,
 }
 
+const STATISTICS_PREFIX: &str = "morpholog_cs_vk1_";
+
 impl StatisticsSpec {
-    /// Named for the seek representation and the position, so statistics
-    /// on another key are another object.
+    /// Named for the seek representation and the positions, so statistics
+    /// on another expression are another object. Positions too many to
+    /// spell within PostgreSQL's 63 bytes are a count and a digest.
     pub(crate) fn name(&self) -> String {
-        format!("morpholog_cs_vk1_p{}", self.position)
+        let joined = self
+            .positions
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join("_");
+        let spelled = format!("{STATISTICS_PREFIX}p{joined}");
+        if spelled.len() <= 63 {
+            return spelled;
+        }
+        use sha2::{Digest as _, Sha256};
+        format!(
+            "{STATISTICS_PREFIX}k{}_{}",
+            self.positions.len(),
+            &hex::encode(Sha256::digest(joined.as_bytes()))[..12]
+        )
     }
 
-    /// The specification an object under this exact name is expected to
-    /// be, or none for any other name: another representation, a
-    /// position spelled otherwise than this crate spells it, or a stray
-    /// suffix is not this build's object to reconcile.
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        let digits = name.strip_prefix("morpholog_cs_vk1_p")?;
-        let position: usize = digits.parse().ok()?;
-        (position.to_string() == digits).then_some(Self { position })
+    /// The specification an object under this name is expected to be, or
+    /// none where the name is not one this build gives: another
+    /// representation, a position spelled otherwise, or a stray suffix is
+    /// not this build's object to reconcile. A name too long to spell its
+    /// positions is read from what the object covers.
+    pub(crate) fn of_object(name: &str, covers: &[String]) -> Option<Self> {
+        let rest = name.strip_prefix(STATISTICS_PREFIX)?;
+        let positions: Option<Vec<usize>> = match rest.strip_prefix('p') {
+            Some(spelled) => spelled.split('_').map(|p| p.parse().ok()).collect(),
+            None => covers
+                .iter()
+                .flat_map(|sql| sql.split("arguments -> ").skip(1))
+                .map(|at| at.split(|c: char| !c.is_ascii_digit()).next())
+                .map(|digits| digits?.parse().ok())
+                .collect(),
+        };
+        let positions = positions?;
+        let spec = Self { positions };
+        (spec.positions.is_sorted_by(|a, b| a < b) && spec.name() == name).then_some(spec)
     }
 
     pub(crate) fn expression_sql(&self) -> String {
-        seek_expression("", self.position)
+        joint_expression("", &self.positions)
     }
 
     pub(crate) fn create_sql(&self) -> String {
@@ -981,12 +1000,11 @@ pub(crate) struct BoundedCases {
     cases: Vec<Case>,
 }
 
-/// One case: the seek expression of each column it binds, the key each
-/// must hold, and the column with the value the act brought, in the same
-/// order.
+/// One case: how its columns are held, the value each must hold, and each
+/// column with the value the act brought.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Case {
-    seeks: Vec<String>,
+    held: Vec<Held>,
     keys: Vec<String>,
     brought: Vec<(ColRef, serde_json::Value)>,
 }
@@ -1000,10 +1018,10 @@ fn read_case(row: &sqlx::postgres::PgRow) -> Result<i32, PgError> {
 
 impl Case {
     fn conjunction(&self) -> String {
-        self.seeks
+        self.held
             .iter()
             .zip(&self.keys)
-            .map(|(seek, key)| format!("({seek}) = {key}"))
+            .map(|(held, key)| format!("({}) = {key}", held.sql()))
             .collect::<Vec<_>>()
             .join(" AND ")
     }
@@ -1027,20 +1045,20 @@ impl BoundedCases {
         }
         let arms: Vec<String> = groups
             .iter()
-            .map(|(seeks, members)| group_filter(seeks, members))
+            .map(|(held, members)| group_filter(held, members))
             .collect();
         format!("({})", arms.join(") OR ("))
     }
 
-    fn groups(&self) -> Vec<(&[String], Vec<&Case>)> {
-        let mut groups: Vec<(&[String], Vec<&Case>)> = Vec::new();
+    fn groups(&self) -> Vec<(&[Held], Vec<&Case>)> {
+        let mut groups: Vec<(&[Held], Vec<&Case>)> = Vec::new();
         for case in &self.cases {
             match groups
                 .iter_mut()
-                .find(|(seeks, _)| *seeks == case.seeks.as_slice())
+                .find(|(held, _)| *held == case.held.as_slice())
             {
                 Some((_, members)) => members.push(case),
-                None => groups.push((&case.seeks, vec![case])),
+                None => groups.push((&case.held, vec![case])),
             }
         }
         groups
@@ -1062,7 +1080,8 @@ impl BoundedCases {
 /// so knows a common key from a rare one when it picks an index; it does
 /// not carry an array. A column that varies is one of its keys, and where
 /// several vary, their tuple is one of the cases'.
-fn group_filter(seeks: &[String], members: &[&Case]) -> String {
+fn group_filter(held: &[Held], members: &[&Case]) -> String {
+    let seeks: Vec<String> = held.iter().map(Held::sql).collect();
     let mut parts: Vec<String> = Vec::new();
     let mut varying: Vec<usize> = Vec::new();
     for (i, seek) in seeks.iter().enumerate() {
@@ -1087,7 +1106,7 @@ fn group_filter(seeks: &[String], members: &[&Case]) -> String {
         let tuples: Vec<String> = members.iter().map(|case| row(&case.keys)).collect();
         parts.push(format!(
             "{} = ANY (ARRAY[{}])",
-            row(seeks),
+            row(&seeks),
             tuples.join(", ")
         ));
     }
@@ -1110,6 +1129,8 @@ pub(crate) struct CompiledInvariant {
     /// its bindings onto the antecedent's columns.
     plan: ImpactPlan,
     case_cols: BTreeMap<Var, ColRef>,
+    /// How each shape of case is held, by the variables it binds.
+    case_holds: BTreeMap<BTreeSet<Var>, Vec<Held>>,
     sql_select_from_where: String,
     sql_order_limit: String,
     /// The keys the rule can fail for, where two patterns' extremes tell.
@@ -1850,11 +1871,16 @@ impl CompiledInvariant {
         };
         let mut rendered: Vec<Case> = Vec::new();
         for case in &cases {
+            let shape: BTreeSet<Var> = case.keys().cloned().collect();
+            let Some(held) = self.case_holds.get(&shape) else {
+                return CaseFilter::Unbounded;
+            };
             let mut one = Case {
-                seeks: Vec::new(),
+                held: held.clone(),
                 keys: Vec::new(),
                 brought: Vec::new(),
             };
+            let mut keys: Vec<(&ColRef, String)> = Vec::with_capacity(case.len());
             for (var, ev) in case {
                 let Some(col) = self.case_cols.get(var) else {
                     return CaseFilter::Unbounded;
@@ -1862,13 +1888,23 @@ impl CompiledInvariant {
                 let Some(key) = case_key(ev) else {
                     return CaseFilter::Unbounded;
                 };
-                one.seeks.push(seek_sql(col));
-                one.keys.push(key);
+                keys.push((col, key));
                 let Ok(value) = serde_json::to_value(ev) else {
                     return CaseFilter::Unbounded;
                 };
                 one.brought.push((col.clone(), value));
             }
+            one.keys = one
+                .held
+                .iter()
+                .map(|held| {
+                    held.value(|col| {
+                        keys.iter()
+                            .find(|(c, _)| *c == col)
+                            .map_or_else(|| "NULL".to_string(), |(_, key)| key.clone())
+                    })
+                })
+                .collect();
             // Core lists each case once. A repeat would only lengthen the
             // SQL: an array entry or a rank arm twice changes no answer.
             rendered.push(one);
@@ -2034,7 +2070,10 @@ pub(crate) struct Compilation {
 
 /// Compile each invariant of a validated programme that the fragment
 /// holds, and say which evaluator checks each, in programme order.
-pub(crate) fn compile_each(program: &ValidatedProgram<'_>) -> Compilation {
+pub(crate) fn compile_each(
+    program: &ValidatedProgram<'_>,
+    unique_keys: &UniqueKeys,
+) -> Compilation {
     let program = program.as_program();
     let decls: BTreeMap<&str, &PredicateDecl> = program
         .predicates
@@ -2050,7 +2089,7 @@ pub(crate) fn compile_each(program: &ValidatedProgram<'_>) -> Compilation {
     let mut refusals = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
     for (index, inv) in program.invariants.iter().enumerate() {
-        match compile_invariant(inv, &decls, &defs, &program.definitions) {
+        match compile_invariant(inv, &decls, &defs, unique_keys, &program.definitions) {
             Ok(c) => {
                 let at = compiled.len();
                 compiled.push(c);
@@ -2087,7 +2126,7 @@ pub(crate) fn compile_each(program: &ValidatedProgram<'_>) -> Compilation {
 pub(crate) fn compile_invariants(
     program: &ValidatedProgram<'_>,
 ) -> Result<CompiledInvariantSet, Vec<CompileRefusal>> {
-    let compilation = compile_each(program);
+    let compilation = compile_each(program, &UniqueKeys::of(program.as_program()));
     if compilation.refusals.is_empty() {
         Ok(compilation.compiled)
     } else {
@@ -2102,6 +2141,22 @@ pub(crate) fn compile_invariants(
 enum Bound {
     Col(ColRef),
     Lit(Value),
+}
+
+impl Bound {
+    fn column(&self) -> Option<&ColRef> {
+        match self {
+            Bound::Lit(_) => None,
+            Bound::Col(col) => Some(col),
+        }
+    }
+
+    fn digest(&self) -> Result<String, CompileReason> {
+        Ok(match self {
+            Bound::Lit(v) => format!("morpholog.claim_digest({})", literal_key(v)?),
+            Bound::Col(col) => seek_sql(col),
+        })
+    }
 }
 
 type Env = BTreeMap<Var, Bound>;
@@ -2123,10 +2178,12 @@ impl<'a> Ctx<'a> {
     fn fresh(
         decls: &'a BTreeMap<&'a str, &'a PredicateDecl>,
         defs: &'a BTreeMap<&'a str, &'a Definition>,
+        unique_keys: &'a UniqueKeys,
     ) -> Self {
         Ctx {
             decls,
             defs,
+            unique_keys,
             in_sum: false,
             in_consequent: None,
             binding_calls: false,
@@ -2136,6 +2193,7 @@ impl<'a> Ctx<'a> {
             in_truth_test: false,
             counter: 0,
             required: BTreeSet::new(),
+            keyed: KeyedRows::new(),
             pending: Vec::new(),
             numbers: Vec::new(),
             read_where: None,
@@ -2180,6 +2238,8 @@ pub(super) const CALL_TABLE_PREFIX: &str = "_call:";
 struct Ctx<'a> {
     decls: &'a BTreeMap<&'a str, &'a PredicateDecl>,
     defs: &'a BTreeMap<&'a str, &'a Definition>,
+    /// The keys a claim may be sought by whole. A live view has none.
+    unique_keys: &'a UniqueKeys,
     /// Rendering a sum's body, where a call's internal multiplicity
     /// would count.
     in_sum: bool,
@@ -2218,9 +2278,10 @@ struct Ctx<'a> {
     /// reproduce.
     in_truth_test: bool,
     counter: usize,
-    /// Every (predicate, position) the SQL seeks on, collected where the
+    /// Every (predicate, positions) the SQL seeks on, collected where the
     /// seek is emitted: the index specification.
-    required: BTreeSet<(PredicateName, usize)>,
+    required: BTreeSet<(PredicateName, Vec<usize>)>,
+    keyed: KeyedRows,
     /// What a comparison's operands rendered, in the kernel's order of
     /// evaluation: the comparison collects it into its own rendering.
     pending: Vec<Pending>,
@@ -2688,9 +2749,10 @@ fn compile_invariant(
     inv: &Invariant,
     decls: &BTreeMap<&str, &PredicateDecl>,
     defs: &BTreeMap<&str, &Definition>,
+    unique_keys: &UniqueKeys,
     definitions: &[Definition],
 ) -> Result<CompiledInvariant, CompileReason> {
-    let mut ctx = Ctx::fresh(decls, defs);
+    let mut ctx = Ctx::fresh(decls, defs, unique_keys);
     // The SQL is of the form the plan's cases are of, so each has a column.
     let plan = ImpactPlan::with_definitions(inv, definitions);
     let body = plan.body(inv);
@@ -2750,37 +2812,40 @@ fn compile_invariant(
     // The kernel finishes a nested rule for one match of the outer left side
     // before the next. Written out, each scope is asked over all of them.
     let nested_scopes = !std::ptr::eq(body, &inv.body) && error.len() > 1;
-    let (required_indexes, case_indexes) = match uniqueness_key(inv) {
-        // Every case pins the key on the first row, and the second joins
-        // it on the key, so one index over the key serves the whole
-        // check. An index per field left the planner to guess which was
-        // selective, and it chose one every row shared.
-        Some(key) => (vec![key.clone()], vec![key]),
-        None => {
-            // The case-bound check seeks on the case's columns. Without
-            // their indexes it walks the predicate and takes the very
-            // lock the bound exists to avoid.
-            let mut case_indexes: Vec<IndexSpec> = plan
-                .case_variables()
-                .iter()
-                .filter_map(|var| case_cols.get(var))
-                .map(|col| IndexSpec::new(col.predicate.clone(), col.position))
-                .collect();
-            case_indexes.sort();
-            case_indexes.dedup();
-            let required = ctx
-                .required
-                .iter()
-                .map(|(predicate, position)| IndexSpec::new(predicate.clone(), *position))
-                .collect();
-            (required, case_indexes)
-        }
-    };
+    // The case-bound check seeks on the case's columns. Without their
+    // indexes it walks the predicate and takes the very lock the bound
+    // exists to avoid.
+    let case_holds: BTreeMap<BTreeSet<Var>, Vec<Held>> = plan
+        .case_shapes()
+        .into_iter()
+        .map(|vars| {
+            let cols: Vec<&ColRef> = vars.iter().filter_map(|v| case_cols.get(v)).collect();
+            let held = keys::hold(&cols, &ctx.keyed, unique_keys);
+            (vars, held)
+        })
+        .collect();
+    let case_indexes: BTreeSet<IndexSpec> = case_holds
+        .values()
+        .flatten()
+        .filter_map(|held| match held {
+            Held::Sought(cols) => Some(IndexSpec::over(
+                cols.first()?.predicate.clone(),
+                cols.iter().map(|col| col.position).collect(),
+            )),
+            Held::Compared(_) => None,
+        })
+        .collect();
+    let required_indexes = ctx
+        .required
+        .iter()
+        .map(|(predicate, positions)| IndexSpec::over(predicate.clone(), positions.clone()))
+        .collect();
     Ok(CompiledInvariant {
         name: inv.name.clone(),
         version: inv.version,
         plan,
         case_cols,
+        case_holds,
         sql_select_from_where: select_from_where,
         sql_order_limit: order_limit,
         extremes,
@@ -2789,51 +2854,8 @@ fn compile_invariant(
         values: ctx.values,
         kernel_names_errors: ctx.kernel_names_errors || nested_scopes,
         required_indexes,
-        case_indexes,
+        case_indexes: case_indexes.into_iter().collect(),
     })
-}
-
-/// The most keys a PostgreSQL index holds, as a standard build compiles
-/// it (`SHOW max_index_keys`).
-const INDEX_MAX_KEYS: usize = 32;
-
-/// The index over a uniqueness rule's key, in field order, for a rule a
-/// declared discipline generated: two rows of one predicate that share
-/// the key fields' variables. Any other rule, a generated one of another
-/// shape, or a key of more fields than an index holds has none, and keeps
-/// an index per position it seeks.
-fn uniqueness_key(inv: &Invariant) -> Option<IndexSpec> {
-    if inv.origin != InvariantOrigin::Discipline {
-        return None;
-    }
-    let Prop::Implies { left, .. } = &inv.body else {
-        return None;
-    };
-    let Prop::And(rows) = left.as_ref() else {
-        return None;
-    };
-    let [
-        Prop::Claim { predicate, args: a },
-        Prop::Claim {
-            predicate: other,
-            args: b,
-        },
-    ] = rows.as_slice()
-    else {
-        return None;
-    };
-    if predicate != other || a.len() != b.len() {
-        return None;
-    }
-    let key: Vec<usize> = a
-        .iter()
-        .zip(b)
-        .enumerate()
-        .filter(|(_, pair)| matches!(pair, (Term::Var(x), Term::Var(y)) if x == y))
-        .map(|(i, _)| i)
-        .collect();
-    (!key.is_empty() && key.len() <= INDEX_MAX_KEYS)
-        .then(|| IndexSpec::over(predicate.clone(), key))
 }
 
 /// The dominant shape: `antecedent implies consequent`. Violation = an
@@ -3093,13 +3115,13 @@ fn col_eq(a: &ColRef, b: &ColRef) -> String {
     format!("({}) = ({})", seek_sql(a), seek_sql(b))
 }
 
-/// A position holds exactly this runtime value, by the digest of its key.
-fn const_eq_sql(col: &ColRef, ev: &EvalValue) -> Result<String, CompileReason> {
-    Ok(format!(
-        "({}) = morpholog.claim_digest({})",
-        seek_sql(col),
-        key_lit(ev)?
-    ))
+/// [`col_eq`] for a join either row may be found by.
+fn matched(earlier: &ColRef, col: &ColRef, ctx: &mut Ctx<'_>) -> String {
+    for side in [earlier, col] {
+        ctx.required
+            .insert((side.predicate.clone(), vec![side.position]));
+    }
+    col_eq(earlier, col)
 }
 
 /// The whole tagged value at a position, jsonb.
@@ -3147,16 +3169,35 @@ fn number_test(at: &str, field: &str) -> String {
     )
 }
 
-/// A literal in a claim pattern: the position must hold exactly it.
-fn literal_filter(col: &ColRef, value: &Value, ctx: &mut Ctx<'_>) -> Result<String, CompileReason> {
+/// A literal in a claim pattern: the position must hold exactly it. Where
+/// the claim's key finds it, the literal is compared and no index is asked
+/// for.
+fn literal_filter(
+    col: &ColRef,
+    value: &Value,
+    found_by_key: bool,
+    ctx: &mut Ctx<'_>,
+) -> Result<String, CompileReason> {
+    let key = literal_key(value)?;
+    if found_by_key {
+        return Ok(format!("({}) = {key}", key_sql(col)));
+    }
+    ctx.required
+        .insert((col.predicate.clone(), vec![col.position]));
+    Ok(format!(
+        "({}) = morpholog.claim_digest({key})",
+        seek_sql(col)
+    ))
+}
+
+/// The key of a literal in a claim pattern.
+fn literal_key(value: &Value) -> Result<String, CompileReason> {
     if matches!(value, Value::CalendarSpan(_)) {
         return Err(CompileReason::Literal {
             kind: "calendar span",
         });
     }
-    let ev = EvalValue::from(value);
-    ctx.required.insert((col.predicate.clone(), col.position));
-    const_eq_sql(col, &ev)
+    key_lit(&EvalValue::from(value))
 }
 
 /// A literal's runtime value, as the evaluator would parse it. A literal
@@ -3169,8 +3210,8 @@ fn tagged_json(ev: &EvalValue) -> Result<String, CompileReason> {
     })
 }
 
-/// The digest a case-bound column must hold, or None when the value
-/// cannot be stored at all (widens to Unbounded).
+/// The key a case-bound column must hold, or None when the value cannot be
+/// stored at all (widens to Unbounded).
 fn case_key(ev: &EvalValue) -> Option<String> {
     fn storable(ev: &EvalValue) -> bool {
         match ev {
@@ -3188,7 +3229,7 @@ fn case_key(ev: &EvalValue) -> Option<String> {
     if !storable(ev) {
         return None;
     }
-    Some(format!("morpholog.claim_digest({})", key_lit(ev).ok()?))
+    key_lit(ev).ok()
 }
 
 fn render_prop(prop: &Prop, env: Env, ctx: &mut Ctx<'_>) -> Result<Rendered, CompileReason> {
@@ -3626,11 +3667,7 @@ fn render_inlined(
                 // A seeded case fixes both parameters before the body runs,
                 // and the one column a case is filtered by does not.
                 ctx.kernel_names_errors |= truth.has_errors();
-                where_.push(col_eq(earlier, generated));
-                ctx.required
-                    .insert((earlier.predicate.clone(), earlier.position));
-                ctx.required
-                    .insert((generated.predicate.clone(), generated.position));
+                where_.push(matched(earlier, generated, ctx));
             }
             Some(Bound::Lit(_)) => {
                 return Err(CompileReason::UnvalidatedShape {
@@ -3852,7 +3889,7 @@ fn render_binding_call(
         };
         // A name given twice is one value.
         if let Some(Bound::Col(earlier)) = bound.get(x) {
-            where_.push(col_eq(earlier, &col));
+            where_.push(matched(earlier, &col, ctx));
         } else {
             bound.insert(x.clone(), Bound::Col(col));
         }
@@ -3896,36 +3933,46 @@ fn nested_test<T>(ctx: &mut Ctx<'_>, f: impl FnOnce(&mut Ctx<'_>) -> T) -> T {
     out
 }
 
-/// The positions of a key the predicate declares unique, where a claim in
-/// the consequent gives all of it in literals and what the antecedent
+/// The unique key a claim is found by, where the rule gives the whole of
+/// it: its positions and the digest each must hold.
+///
+/// In the consequent it is given in literals and what the antecedent
 /// matched. A value an earlier claim of the consequent binds does not
-/// count: the planner may do better to read this claim first.
-fn unique_key_given(
+/// count: the planner may do better to read this claim first. Elsewhere
+/// either claim of a join may be the one a case names, so the key counts
+/// only where it is matched to the whole key of one other claim.
+fn found_by_key<'a>(
     decl: &PredicateDecl,
     args: &[Term],
     env: &Env,
-    ctx: &Ctx<'_>,
-) -> Option<BTreeSet<usize>> {
-    let given = |field: &String| {
-        let i = decl.args.iter().position(|a| a.name == *field)?;
-        let given = match args.get(i)? {
-            Term::Literal(_) => true,
-            Term::Var(v) => match env.get(v)? {
-                Bound::Lit(_) => true,
-                Bound::Col(col) => ctx.antecedent_matched(col),
-            },
-            Term::Wildcard | Term::Actor | Term::DecidedAt => false,
-        };
-        given.then_some(i)
+    ctx: &Ctx<'a>,
+) -> Option<(&'a [usize], Vec<Bound>)> {
+    let given = |position: usize| match args.get(position)? {
+        Term::Literal(v) => Some(Bound::Lit(v.clone())),
+        Term::Var(v) => env.get(v).cloned(),
+        Term::Wildcard | Term::Actor | Term::DecidedAt => None,
     };
-    decl.disciplines.iter().find_map(|d| match d {
-        Discipline::UniqueBy { fields } | Discipline::CurrentPointerBy { fields } => {
-            fields.iter().map(given).collect()
+    ctx.unique_keys.given(&decl.name, given).find(|(_, given)| {
+        if ctx.in_consequent.is_some() {
+            given
+                .iter()
+                .filter_map(Bound::column)
+                .all(|col| ctx.antecedent_matched(col))
+        } else {
+            is_a_whole_key(given, ctx)
         }
-        Discipline::EffectiveBy { .. }
-        | Discipline::AppendOnly
-        | Discipline::SupersededVia { .. } => None,
     })
+}
+
+/// Whether these are the whole key of one row, in its own order.
+fn is_a_whole_key(given: &[Bound], ctx: &Ctx<'_>) -> bool {
+    let cols: Vec<&ColRef> = given.iter().filter_map(Bound::column).collect();
+    let positions: Vec<usize> = cols.iter().map(|c| c.position).collect();
+    cols.len() == given.len()
+        && cols.first().is_some_and(|first| {
+            cols.iter().all(|c| c.alias == first.alias)
+                && ctx.unique_keys.holds(&first.predicate, &positions)
+        })
 }
 
 fn render_claim(
@@ -3947,7 +3994,37 @@ fn render_claim(
         "{alias}.predicate_name = {}",
         quote_literal(predicate.as_str())
     )];
-    let key = unique_key_given(decl, args, &env, ctx);
+    let key = found_by_key(decl, args, &env, ctx);
+    if let Some((positions, given)) = &key {
+        let digests: Vec<String> = given.iter().map(Bound::digest).collect::<Result<_, _>>()?;
+        where_.push(format!(
+            "({}) = ({})",
+            keys::joint(digests),
+            joint_expression(&format!("{alias}."), positions)
+        ));
+        ctx.required.insert((predicate.clone(), positions.to_vec()));
+        if ctx.in_consequent.is_none() {
+            // Either row finds the other, each by its own key.
+            let by: Vec<ColRef> = given.iter().filter_map(Bound::column).cloned().collect();
+            if let Some(other) = by.first() {
+                ctx.required.insert((
+                    other.predicate.clone(),
+                    by.iter().map(|c| c.position).collect(),
+                ));
+            }
+            ctx.keyed.insert(alias.clone(), by);
+        }
+    }
+    // The key finds the claim. With an index matching each other field too,
+    // the planner can read by one every claim shares.
+    let beside_key = |i: usize| key.as_ref().is_some_and(|(key, _)| !key.contains(&i));
+    // Whether the row that gives the key is this column's.
+    let given_by = |col: &ColRef| {
+        key.as_ref().is_some_and(|(_, given)| {
+            let mut columns = given.iter().filter_map(Bound::column);
+            columns.all(|c| c.alias == col.alias)
+        })
+    };
     for (i, term) in args.iter().enumerate() {
         let kind = decl.args.get(i).map(|a| a.kind.clone()).ok_or_else(|| {
             CompileReason::UnvalidatedShape {
@@ -3970,26 +4047,21 @@ fn render_claim(
                     construct: "decided_at",
                 });
             }
+            Term::Literal(_) | Term::Var(_) if key.is_some() && !beside_key(i) => {}
             Term::Literal(v) => {
-                where_.push(literal_filter(&col, v, ctx)?);
+                where_.push(literal_filter(&col, v, beside_key(i), ctx)?);
             }
             Term::Var(v) => match env.get(v) {
-                // The key finds the claim. With an index matching each other
-                // field too, the planner can read by one every claim shares.
                 Some(Bound::Col(bound))
-                    if key.as_ref().is_some_and(|key| !key.contains(&i))
-                        && ctx.antecedent_matched(bound) =>
+                    if beside_key(i) && (ctx.antecedent_matched(bound) || given_by(bound)) =>
                 {
                     where_.push(format!("({}) = ({})", key_sql(bound), key_sql(&col)));
                 }
                 Some(Bound::Col(bound)) => {
-                    where_.push(col_eq(bound, &col));
-                    ctx.required
-                        .insert((bound.predicate.clone(), bound.position));
-                    ctx.required.insert((predicate.clone(), i));
+                    where_.push(matched(bound, &col, ctx));
                 }
                 Some(Bound::Lit(value)) => {
-                    where_.push(literal_filter(&col, value, ctx)?);
+                    where_.push(literal_filter(&col, value, beside_key(i), ctx)?);
                 }
                 None => {
                     env.insert(v.clone(), Bound::Col(col));
@@ -4670,6 +4742,7 @@ fn literal_operand(value: &Value) -> Result<Operand, CompileReason> {
 
 mod arith;
 mod extremes;
+pub(crate) mod keys;
 mod live;
 pub(crate) use live::{LIVE_METADATA, compile_derived};
 

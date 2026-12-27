@@ -161,7 +161,7 @@ To try the migration first, migrate a copy, as [the checklist](operating.md#upgr
 
 When a release moves the semantics version, the release notes say which decisions moved. `morpholog rehearse <programme>` with the programme you serve, after `migrate`, lists every committed proposal this binary would decide differently, so the ones a moved decision touches are found before anyone proposes again.
 
-After the migration, `provision indexes` names every programme in one call. `provision indexes --check` asks the same question and changes nothing, so it belongs at deployment or service start, before the first write is accepted: a programme running unprovisioned is refused there instead of found by its latency.
+After the migration, `provision indexes` names every programme in one call. `provision indexes --check` asks the same question and changes nothing, so it belongs at deployment, before the first write is accepted: a programme running unprovisioned is refused there instead of found by its latency. It fails on stale indexes too, and an upgrade keeps the old binary's until you prune, so a service that checks when it starts uses [the start check](operating.md#checking-indexes-when-a-service-starts), which passes on those.
 
 Stopping first is not ceremony. A resident session and an outbox worker
 ask whether the database is theirs once, when they start, so one still

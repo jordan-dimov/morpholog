@@ -1119,6 +1119,9 @@ pub morpholog_core::Key::Field::of: alloc::vec::Vec<(usize, morpholog_core::Key)
 pub morpholog_core::Key::Field::position: usize
 pub morpholog_core::Key::Field::predicate: morpholog_core::PredicateName
 pub morpholog_core::Key::OneOf(alloc::vec::Vec<morpholog_core::EvalValue>)
+pub morpholog_core::Key::Place
+pub morpholog_core::Key::Place::row: morpholog_core::Row
+pub morpholog_core::Key::Place::values: alloc::vec::Vec<morpholog_core::EvalValue>
 pub morpholog_core::Key::Reached
 pub morpholog_core::Key::Reached::link: morpholog_core::Link
 pub morpholog_core::Key::Reached::seed: alloc::boxed::Box<morpholog_core::Key>
@@ -1145,13 +1148,15 @@ pub enum morpholog_core::KnownTerm
 pub morpholog_core::KnownTerm::Actor
 pub morpholog_core::KnownTerm::Element
 pub morpholog_core::KnownTerm::Element::parameter: morpholog_core::Var
-pub morpholog_core::KnownTerm::Element::place: core::option::Option<usize>
 pub morpholog_core::KnownTerm::Field
 pub morpholog_core::KnownTerm::Field::of: alloc::vec::Vec<(usize, morpholog_core::KnownTerm)>
 pub morpholog_core::KnownTerm::Field::position: usize
 pub morpholog_core::KnownTerm::Field::predicate: morpholog_core::PredicateName
 pub morpholog_core::KnownTerm::Literal(morpholog_core::Value)
 pub morpholog_core::KnownTerm::Parameter(morpholog_core::Var)
+pub morpholog_core::KnownTerm::Place
+pub morpholog_core::KnownTerm::Place::place: usize
+pub morpholog_core::KnownTerm::Place::row: morpholog_core::Row
 pub morpholog_core::KnownTerm::Reached
 pub morpholog_core::KnownTerm::Reached::link: morpholog_core::Link
 pub morpholog_core::KnownTerm::Reached::seed: alloc::boxed::Box<morpholog_core::KnownTerm>
@@ -3040,7 +3045,7 @@ pub struct morpholog_core::ImpactPlan
 impl morpholog_core::ImpactPlan
 pub fn morpholog_core::ImpactPlan::body<'a>(&'a self, &'a morpholog_core::Invariant) -> &'a morpholog_core::Prop
 pub fn morpholog_core::ImpactPlan::bounding(&self) -> morpholog_core::Bounding
-pub fn morpholog_core::ImpactPlan::case_variables(&self) -> alloc::collections::btree::set::BTreeSet<morpholog_core::Var>
+pub fn morpholog_core::ImpactPlan::case_shapes(&self) -> alloc::collections::btree::set::BTreeSet<alloc::collections::btree::set::BTreeSet<morpholog_core::Var>>
 pub fn morpholog_core::ImpactPlan::classify(&self, &[morpholog_core::ClaimInstance], &[morpholog_core::ClaimInstance]) -> morpholog_core::Impact
 pub fn morpholog_core::ImpactPlan::new(&morpholog_core::Invariant) -> Self
 pub fn morpholog_core::ImpactPlan::with_definitions(&morpholog_core::Invariant, &[morpholog_core::Definition]) -> Self
@@ -3585,7 +3590,6 @@ pub morpholog_core::ReadPlan::reads: alloc::collections::btree::map::BTreeMap<mo
 impl morpholog_core::ReadPlan
 pub fn morpholog_core::ReadPlan::in_order(&morpholog_core::Transformation, &[morpholog_core::Definition]) -> Self
 pub fn morpholog_core::ReadPlan::of(&morpholog_core::Transformation, &[morpholog_core::Definition]) -> Self
-pub fn morpholog_core::ReadPlan::seek_positions(&self) -> alloc::collections::btree::set::BTreeSet<(morpholog_core::PredicateName, usize)>
 pub fn morpholog_core::ReadPlan::whole_reads(&morpholog_core::Transformation, &[morpholog_core::Definition]) -> alloc::vec::Vec<morpholog_core::WholeRead>
 impl core::clone::Clone for morpholog_core::ReadPlan
 pub fn morpholog_core::ReadPlan::clone(&self) -> morpholog_core::ReadPlan
@@ -3706,6 +3710,25 @@ impl core::marker::Unpin for morpholog_core::RenderedClaim
 impl core::marker::UnsafeUnpin for morpholog_core::RenderedClaim
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::RenderedClaim
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::RenderedClaim
+pub struct morpholog_core::Row
+pub morpholog_core::Row::nesting: usize
+pub morpholog_core::Row::parameter: morpholog_core::Var
+impl core::clone::Clone for morpholog_core::Row
+pub fn morpholog_core::Row::clone(&self) -> morpholog_core::Row
+impl core::cmp::Eq for morpholog_core::Row
+pub fn morpholog_core::Row::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_core::Row
+pub fn morpholog_core::Row::eq(&self, &morpholog_core::Row) -> bool
+impl core::fmt::Debug for morpholog_core::Row
+pub fn morpholog_core::Row::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for morpholog_core::Row
+impl core::marker::Freeze for morpholog_core::Row
+impl core::marker::Send for morpholog_core::Row
+impl core::marker::Sync for morpholog_core::Row
+impl core::marker::Unpin for morpholog_core::Row
+impl core::marker::UnsafeUnpin for morpholog_core::Row
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::Row
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::Row
 pub struct morpholog_core::RowReport
 pub morpholog_core::RowReport::class: morpholog_core::rehearse::RowClass
 pub morpholog_core::RowReport::model_hash: core::option::Option<alloc::string::String>
@@ -4332,3 +4355,4 @@ pub fn morpholog_core::shared_writer_lints(&morpholog_core::Program, &morpholog_
 pub fn morpholog_core::transformation_arg_schema(&morpholog_core::ValidatedProgram<'_>, &morpholog_core::TransformationName) -> core::result::Result<serde_json::value::Value, morpholog_core::analysis::AnalysisError>
 pub fn morpholog_core::transformation_param_kinds(&morpholog_core::ValidatedProgram<'_>, &morpholog_core::TransformationName) -> core::result::Result<alloc::vec::Vec<(morpholog_core::Var, morpholog_core::analysis::ParamKind)>, morpholog_core::analysis::AnalysisError>
 pub fn morpholog_core::transformations_asserting(&morpholog_core::Program, &str) -> alloc::vec::Vec<alloc::string::String>
+pub fn morpholog_core::unique_keys(&morpholog_core::Program) -> alloc::collections::btree::map::BTreeMap<morpholog_core::PredicateName, alloc::vec::Vec<alloc::vec::Vec<usize>>>

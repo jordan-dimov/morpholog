@@ -35,12 +35,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 use morpholog_core::schema::{DECIMAL_PATTERN, DURATION_PATTERN};
-use morpholog_core::{
-    Definition, Discipline, PredicateArgKind, PredicateDecl, PredicateName, ValidatedProgram,
-};
+use morpholog_core::{Definition, Discipline, PredicateArgKind, PredicateDecl, ValidatedProgram};
 use serde::Serialize;
 
-use crate::compiled::{LIVE_METADATA, compile_derived};
+use crate::compiled::{IndexSpec, LIVE_METADATA, compile_derived};
 
 use crate::sql_quote::{quote_ident, quote_literal};
 
@@ -1611,12 +1609,10 @@ fn render_catalog(
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// Every (predicate, position) a live derived view would seek on, with
-/// the derived claim that needs it: the index needs of the definitions
-/// the renderer can express. A definition it cannot contributes none.
-pub(crate) fn live_seek_positions(
-    program: &morpholog_core::Program,
-) -> Vec<((PredicateName, String), usize)> {
+/// Every index a live derived view would seek on, with the derived claim
+/// that needs it: the index needs of the definitions the renderer can
+/// express. A definition it cannot contributes none.
+pub(crate) fn live_index_needs(program: &morpholog_core::Program) -> Vec<(IndexSpec, String)> {
     let decls: BTreeMap<&str, &PredicateDecl> = program
         .predicates
         .iter()
@@ -1633,8 +1629,11 @@ pub(crate) fn live_seek_positions(
             continue;
         };
         if let Ok(body) = compile_derived(claim, head, &decls, &defs, "") {
-            for (predicate, position) in body.required {
-                out.push(((predicate, claim.predicate.to_string()), position));
+            for (predicate, positions) in body.required {
+                out.push((
+                    IndexSpec::over(predicate, positions),
+                    claim.predicate.to_string(),
+                ));
             }
         }
     }

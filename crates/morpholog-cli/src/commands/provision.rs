@@ -156,6 +156,10 @@ fn print_plan(
             format!("  - {detail}")
         }
     };
+    let listed = |positions: &[usize]| {
+        let positions: Vec<String> = positions.iter().map(usize::to_string).collect();
+        positions.join(",")
+    };
     let kept = report
         .entries
         .iter()
@@ -186,12 +190,7 @@ fn print_plan(
             entry.action.to_string(),
             entry.index_name,
             entry.predicate,
-            entry
-                .positions
-                .iter()
-                .map(usize::to_string)
-                .collect::<Vec<_>>()
-                .join(","),
+            listed(&entry.positions),
             entry.representation,
             detail(&entry.detail),
             needed_by
@@ -215,7 +214,7 @@ fn print_plan(
             "{:<20} {}  statistics[{}]{}{}",
             entry.action.to_string(),
             entry.statistics_name,
-            entry.position,
+            listed(&entry.positions),
             detail(&entry.detail),
             if entry.required_by.is_empty() {
                 String::new()

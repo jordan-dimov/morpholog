@@ -59,11 +59,15 @@ pub enum KnownTerm {
         position: usize,
         of: Vec<(usize, KnownTerm)>,
     },
-    /// One of the elements of the collection `parameter` carries, or with
-    /// a `place`, the value there in one of its rows.
+    /// One of the elements of the collection `parameter` carries.
     Element {
         parameter: Var,
-        place: Option<usize>,
+    },
+    /// The value at `place` of a row of the collection `row` names. Two
+    /// places of one row are held by one element together.
+    Place {
+        row: Row,
+        place: usize,
     },
     /// The seed's value, or a value reached from it by following `link`
     /// any number of times: what a condition that walks a tree up from a
@@ -72,6 +76,15 @@ pub enum KnownTerm {
         seed: Box<KnownTerm>,
         link: Link,
     },
+}
+
+/// The row a `for` is at, in the collection `parameter` carries.
+/// `nesting` counts the enclosing loops over the same collection, each at
+/// a row of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub parameter: Var,
+    pub nesting: usize,
 }
 
 /// One step through a two-place predicate: from a row whose coordinate
@@ -98,6 +111,13 @@ pub enum Key {
     /// Any of these values: a collection argument's elements, each once,
     /// never more than [`MAX_ELEMENT_KEYS`].
     OneOf(Vec<EvalValue>),
+    /// The value at one place of each of a collection's rows, in their
+    /// order and repeated as they repeat it, so that the places of one
+    /// `row` line up. No more than [`MAX_ELEMENT_KEYS`] are distinct.
+    Place {
+        row: Row,
+        values: Vec<EvalValue>,
+    },
     /// The seed's values and every value reached from them through
     /// `link`. A loader walks the link in the database.
     Reached {
@@ -124,7 +144,7 @@ impl Key {
     /// Whether any predicate the key reads through is one of `these`.
     pub fn reads_any(&self, these: &BTreeSet<PredicateName>) -> bool {
         match self {
-            Key::Value(_) | Key::OneOf(_) => false,
+            Key::Value(_) | Key::OneOf(_) | Key::Place { .. } => false,
             Key::Field { predicate, of, .. } => {
                 these.contains(predicate) || of.iter().any(|(_, key)| key.reads_any(these))
             }
@@ -240,29 +260,21 @@ fn resolve_term(
             position: *position,
             of: resolve_coordinates(of, transformation, transition)?,
         },
-        KnownTerm::Element { parameter, place } => {
-            let index = transformation
-                .parameters
+        KnownTerm::Element { parameter } => Key::OneOf(distinct(collection(
+            parameter,
+            transformation,
+            transition,
+        )?)?),
+        KnownTerm::Place { row, place } => {
+            let values: Vec<EvalValue> = collection(&row.parameter, transformation, transition)?
                 .iter()
-                .position(|q| q == parameter)?;
-            let EvalValue::Collection(items) = transition.args.get(index)? else {
-                return None;
-            };
-            let mut distinct: Vec<EvalValue> = Vec::with_capacity(items.len());
-            for item in items {
-                let item = match (place, item) {
-                    (None, item) => item,
-                    (Some(place), EvalValue::Collection(row)) => row.get(*place)?,
-                    (Some(_), _) => return None,
-                };
-                if !distinct.contains(item) {
-                    distinct.push(item.clone());
-                }
+                .map(|item| items(item)?.get(*place).cloned())
+                .collect::<Option<_>>()?;
+            distinct(&values)?;
+            Key::Place {
+                row: row.clone(),
+                values,
             }
-            if distinct.len() > MAX_ELEMENT_KEYS {
-                return None;
-            }
-            Key::OneOf(distinct)
         }
         KnownTerm::Reached { seed, link } => Key::Reached {
             seed: Box::new(resolve_term(seed, transformation, transition)?),
@@ -270,6 +282,41 @@ fn resolve_term(
         },
     };
     Some(key)
+}
+
+/// The collection a parameter carries.
+fn collection<'a>(
+    parameter: &Var,
+    transformation: &Transformation,
+    transition: &'a Transition,
+) -> Option<&'a [EvalValue]> {
+    let index = transformation
+        .parameters
+        .iter()
+        .position(|q| q == parameter)?;
+    items(transition.args.get(index)?)
+}
+
+fn items(value: &EvalValue) -> Option<&[EvalValue]> {
+    if let EvalValue::Collection(items) = value {
+        Some(items)
+    } else {
+        None
+    }
+}
+
+/// The values, each once, unless they are too many to key a read.
+fn distinct(values: &[EvalValue]) -> Option<Vec<EvalValue>> {
+    let mut distinct: Vec<EvalValue> = Vec::new();
+    for value in values {
+        if !distinct.contains(value) {
+            if distinct.len() == MAX_ELEMENT_KEYS {
+                return None;
+            }
+            distinct.push(value.clone());
+        }
+    }
+    Some(distinct)
 }
 
 /// A transformation's reads and admits, by predicate.
@@ -362,6 +409,7 @@ impl ReadPlan {
             let_bound,
             plan,
             keyed,
+            loops: Vec::new(),
             trace,
         };
         for (index, stmt) in transformation.body.iter().enumerate() {
@@ -371,39 +419,6 @@ impl ReadPlan {
             walker.stmt(stmt, &known, &mut BTreeSet::new());
             walker.extend(stmt, &mut known);
         }
-    }
-
-    /// The (predicate, position) pairs an index must serve: every keyed
-    /// coordinate of the reads, and for each keyed admit pattern one
-    /// coordinate, since a membership check finds its row through any
-    /// one of them: a coordinate a read already indexes when there is one,
-    /// the pattern's first otherwise. Every admit coordinate would index
-    /// every amount a body writes.
-    pub fn seek_positions(&self) -> BTreeSet<(PredicateName, usize)> {
-        let mut out = BTreeSet::new();
-        for (predicate, filter) in &self.reads {
-            if let ReadFilter::Keyed(patterns) = filter {
-                for pattern in patterns {
-                    for (position, _) in &pattern.coordinates {
-                        out.insert((predicate.clone(), *position));
-                    }
-                }
-            }
-        }
-        for (predicate, filter) in &self.admits {
-            if let ReadFilter::Keyed(patterns) = filter {
-                for pattern in patterns {
-                    let served = pattern
-                        .coordinates
-                        .iter()
-                        .any(|(position, _)| out.contains(&(predicate.clone(), *position)));
-                    if !served && let Some((position, _)) = pattern.coordinates.first() {
-                        out.insert((predicate.clone(), *position));
-                    }
-                }
-            }
-        }
-        out
     }
 }
 
@@ -443,6 +458,8 @@ struct Walker<'a> {
     let_bound: BTreeSet<Var>,
     plan: &'a mut ReadPlan,
     keyed: Keyed,
+    /// The collections the enclosing `for`s walk, outermost first.
+    loops: Vec<Var>,
     trace: Option<&'a mut Trace>,
 }
 
@@ -516,21 +533,38 @@ impl Walker<'_> {
                 for name in binding.names() {
                     known.remove(name);
                 }
-                if let ValueExpr::Term(Term::Var(source)) = collection {
+                let walked = if let ValueExpr::Term(Term::Var(source)) = collection {
+                    Some(source)
+                } else {
+                    None
+                };
+                if let Some(source) = walked {
                     match binding {
-                        LoopBinding::Item(name) => self.element(name, source, None, &mut known),
+                        LoopBinding::Item(name) => self.element(name, source, &mut known),
                         LoopBinding::Row(places) => {
+                            let row = Row {
+                                parameter: source.clone(),
+                                nesting: self.loops.iter().filter(|p| *p == source).count(),
+                            };
                             for (place, name) in places.iter().enumerate() {
                                 if let Some(name) = name {
-                                    self.element(name, source, Some(place), &mut known);
+                                    let term = KnownTerm::Place {
+                                        row: row.clone(),
+                                        place,
+                                    };
+                                    self.of_collection(name, source, term, &mut known);
                                 }
                             }
                         }
                     }
                 }
+                self.loops.extend(walked.cloned());
                 for inner in body {
                     self.stmt(inner, &known, seen);
                     self.extend(inner, &mut known);
+                }
+                if walked.is_some() {
+                    self.loops.pop();
                 }
             }
             Stmt::If {
@@ -550,21 +584,23 @@ impl Walker<'_> {
         }
     }
 
-    /// `binding` ranges over the elements of `source`, or over one place
-    /// of its rows: known as one of them when `source` is a parameter known as itself and nothing
-    /// else binds the name.
-    fn element(&self, binding: &Var, source: &Var, place: Option<usize>, known: &mut Env) {
+    /// `binding` ranges over the elements of `source`.
+    fn element(&self, binding: &Var, source: &Var, known: &mut Env) {
+        let term = KnownTerm::Element {
+            parameter: source.clone(),
+        };
+        self.of_collection(binding, source, term, known);
+    }
+
+    /// `binding` is `term`, a value of the collection `source`: known so
+    /// when `source` is a parameter known as itself and nothing else binds
+    /// the name.
+    fn of_collection(&self, binding: &Var, source: &Var, term: KnownTerm, known: &mut Env) {
         if known.contains_key(binding) || self.let_bound.contains(binding) {
             return;
         }
         if matches!(known.get(source), Some(KnownTerm::Parameter(p)) if p == source) {
-            known.insert(
-                binding.clone(),
-                KnownTerm::Element {
-                    parameter: source.clone(),
-                    place,
-                },
-            );
+            known.insert(binding.clone(), term);
         }
     }
 
@@ -605,7 +641,7 @@ impl Walker<'_> {
         let mut env = known.clone();
         let member = |conjunct: &Prop, env: &mut Env| {
             if let Prop::In(Term::Var(x), ValueExpr::Term(Term::Var(source))) = conjunct {
-                self.element(x, source, None, env);
+                self.element(x, source, env);
             }
         };
         if self.keyed == Keyed::EitherWay {
@@ -889,7 +925,7 @@ impl Walker<'_> {
                 if let Prop::In(Term::Var(x), ValueExpr::Term(Term::Var(collection))) = &**source
                     && x == binding
                 {
-                    self.element(binding, collection, None, &mut inner);
+                    self.element(binding, collection, &mut inner);
                 }
                 self.prop(body, &inner, seen);
             }
@@ -1000,7 +1036,8 @@ fn subqueries(term: &KnownTerm) -> usize {
         KnownTerm::Literal(_)
         | KnownTerm::Actor
         | KnownTerm::Parameter(_)
-        | KnownTerm::Element { .. } => 0,
+        | KnownTerm::Element { .. }
+        | KnownTerm::Place { .. } => 0,
     }
 }
 

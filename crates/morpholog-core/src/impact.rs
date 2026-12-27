@@ -288,13 +288,13 @@ impl ImpactPlan {
         out
     }
 
-    /// The variables a bounded case can carry: those a claim pattern in
-    /// the body holds at some position. A check bounded to a case seeks
+    /// The variables each bounded case can carry together: for each claim
+    /// pattern in the body, those it holds. A check bounded to a case seeks
     /// on their columns.
-    pub fn case_variables(&self) -> BTreeSet<Var> {
+    pub fn case_shapes(&self) -> BTreeSet<BTreeSet<Var>> {
         self.occurrences
             .iter()
-            .flat_map(|occ| occ.var_map.iter().map(|(_, var)| var.clone()))
+            .map(|occ| occ.var_map.iter().map(|(_, var)| var.clone()).collect())
             .collect()
     }
 

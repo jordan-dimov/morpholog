@@ -400,9 +400,9 @@ fn keyed_by(fields: usize) -> PgProgram {
     pg_program(morpholog_surface::parse_program(&source).unwrap())
 }
 
-/// PostgreSQL holds at most 32 keys in an index. A uniqueness key of 32
-/// fields is one index over them; one of 33 keeps an index per field, as
-/// before keys had one. Both provision.
+/// An index entry must fit a third of a page, and each field of a key adds
+/// 32 bytes to it. A key of 32 fields is sought whole, through one index;
+/// one of 33 keeps an index per field. Both provision.
 #[tokio::test]
 async fn a_key_longer_than_an_index_holds_keeps_an_index_per_field() {
     let pool = test_pool().await;
@@ -934,25 +934,26 @@ fn stated(report: &morpholog_postgres::ProvisionReport) -> Vec<(IndexAction, Str
 // Statistics follow the requirements' positions.
 // ------------------------------------------------------------
 
-async fn statistics_positions(pool: &PgPool) -> Vec<usize> {
+async fn statistics_positions(pool: &PgPool) -> Vec<Vec<usize>> {
     our_statistics(pool)
         .await
         .iter()
         .map(|name| {
             name.trim_start_matches("morpholog_cs_vk1_p")
-                .parse()
-                .unwrap()
+                .split('_')
+                .map(|p| p.parse().unwrap())
+                .collect()
         })
         .collect()
 }
 
 fn statistics_of(
     report: &morpholog_postgres::ProvisionReport,
-) -> Vec<(usize, StatisticsAction, Vec<String>)> {
+) -> Vec<(Vec<usize>, StatisticsAction, Vec<String>)> {
     report
         .statistics
         .iter()
-        .map(|s| (s.position, s.action, s.required_by.clone()))
+        .map(|s| (s.positions.clone(), s.action, s.required_by.clone()))
         .collect()
 }
 
@@ -993,6 +994,40 @@ async fn an_operator_satisfied_requirement_keeps_its_statistics_through_anothers
     }
 }
 
+/// A key sought whole has one statistics object over all its fields,
+/// created, kept, reported stale and dropped like any other. Past the
+/// length PostgreSQL allows a name, the object's own definition says which
+/// fields it is over.
+#[tokio::test]
+async fn a_key_of_several_fields_has_statistics_of_its_own() {
+    let pool = test_pool().await;
+    for fields in [2, 32] {
+        reset_db(&pool).await;
+        drop_our_indexes(&pool).await;
+        let program = keyed_by(fields);
+        let whole: Vec<usize> = (0..fields).collect();
+        for action in [StatisticsAction::Create, StatisticsAction::Keep] {
+            let report = provision_indexes(&pool, &[&program], false).await.unwrap();
+            assert_eq!(
+                statistics_of(&report),
+                [(whole.clone(), action, vec!["wide_key".to_string()])],
+                "{fields} fields"
+            );
+        }
+        let retired = requiring_nothing("wide_key");
+        for prune in [false, true] {
+            assert_eq!(our_statistics(&pool).await.len(), 1, "{fields} fields");
+            let report = provision_indexes(&pool, &[&retired], prune).await.unwrap();
+            assert_eq!(
+                statistics_of(&report),
+                [(whole.clone(), StatisticsAction::Stale, Vec::new())],
+                "{fields} fields"
+            );
+        }
+        assert!(our_statistics(&pool).await.is_empty(), "{fields} fields");
+    }
+}
+
 /// Statistics no programme needs any more are stale: reported, dropped
 /// only under prune, and only then.
 #[tokio::test]
@@ -1009,7 +1044,7 @@ async fn statistics_nobody_requires_are_stale_and_pruned_only_on_request() {
         statistics_of(&reported),
         positions
             .iter()
-            .map(|p| (*p, StatisticsAction::Stale, Vec::new()))
+            .map(|p| (p.clone(), StatisticsAction::Stale, Vec::new()))
             .collect::<Vec<_>>(),
         "{reported:?}"
     );
@@ -1034,7 +1069,7 @@ async fn statistics_nobody_requires_are_stale_and_pruned_only_on_request() {
 }
 
 /// Another programme's statistics object that has gone missing is
-/// created again: its position is all a statistics object needs.
+/// created again: its positions are all a statistics object needs.
 #[tokio::test]
 async fn a_missing_statistics_object_another_programme_requires_is_created() {
     let pool = test_pool().await;
@@ -1042,7 +1077,7 @@ async fn a_missing_statistics_object_another_programme_requires_is_created() {
     drop_our_indexes(&pool).await;
     provision_indexes(&pool, &[&ledger()], false).await.unwrap();
     let positions = statistics_positions(&pool).await;
-    let gone = format!("morpholog_cs_vk1_p{}", positions[0]);
+    let gone = our_statistics(&pool).await.remove(0);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP STATISTICS morpholog.{gone}"
     )))
@@ -1084,7 +1119,7 @@ async fn an_unrequired_statistics_object_of_another_definition_is_never_pruned()
     let stray = report
         .statistics
         .iter()
-        .find(|s| s.position == 9)
+        .find(|s| s.positions == [9])
         .unwrap_or_else(|| panic!("{report:?}"));
     assert_eq!(stray.action, StatisticsAction::Conflict, "{stray:?}");
     assert!(stray.required_by.is_empty());

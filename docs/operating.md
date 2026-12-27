@@ -93,15 +93,19 @@ on the live database.
      psql -X -v ON_ERROR_STOP=1 -f "$UPGRADE_DIR/before-upgrade.sql" "$DATABASE_URL" &&
        old-morpholog audit verify --anchor-file "$UPGRADE_DIR/before-upgrade.json" \
          --database-url "$DATABASE_URL" &&
-       bash --norc   # steps 5 to 12 but 6, with the new binary, then `exit`
+       bash --norc   # steps 5 to 12 but 6, and the acts, then `exit`
    )
    ```
 
    `--norc` keeps your shell's start-up file from setting the live URL
-   again. `old-morpholog` is the binary you are leaving. That it verifies the
+   again. Use the new binary for the steps, and `old-morpholog`, the
+   binary you are leaving, for the first check. That it verifies the
    restored backup is your way back, so see it work. Under `drop_first` the
    trial includes your own views, recreated with their grants, and a read
-   of each as the role that reads it live. Drop the trial database before
+   of each as the role that reads it live. After step 12, propose one act
+   of each kind you depend on, and one that must be refused. Run no outbox
+   worker on the trial: the backup's undelivered intents, and any these
+   acts add, would be delivered for real. Drop the trial database before
    you go on
    ([why it warns about roles](install.md#upgrading-an-existing-database)).
    Restore as a superuser if the database has an extension the schema's
@@ -140,7 +144,7 @@ on the live database.
    part of the upgrade. It always ends
    with a hint to run `provision indexes --check`: it cannot see the
    programmes, and a new binary can change what indexes they need with no
-   migration at all. Step 10's exit code is the verdict.
+   migration at all. Step 10 is where you answer it.
 6. When the release notes name a new least-privilege role:
    `morpholog init --skip-if-exists --least-privilege --role-prefix <prefix> --database-url "$DATABASE_URL"`
    with the deployment's own prefix. It creates and records only the
@@ -198,12 +202,20 @@ on the live database.
    `--where` returns no rows, only the error, because the kernel computes
    the claim as one answer. Its live view reports the same failure row by row, in
    `_morpholog_error`, beside the rows that compute.
-10. `morpholog provision indexes --check a.morph b.morph --database-url "$DATABASE_URL"`,
-    then without `--check` if it exits non-zero. A new binary can need
-    different indexes with no migration at all, and fewer: an index
-    nothing needs any more is reported stale and fails `--check` until
-    `--prune` drops it
-    ([the deploy sequence](embedder-integration.md#the-deploy-sequence)).
+10. `morpholog provision indexes a.morph b.morph --database-url "$DATABASE_URL"`,
+    with the new binary, naming every programme the database serves, and
+    without `--prune`. A new binary can need different indexes with no
+    migration at all. It must exit zero: the report is `applied` and has
+    no `conflict`. Without the indexes every answer is still right, only
+    slow, so nothing later will tell you this was skipped.
+    What only the old binary needs is reported `stale` and kept for as
+    long as you may go back. From here until step 14
+    `provision indexes --check` fails under either binary, each calling
+    the other's indexes `stale`. A service that runs it at start, the old
+    ones included, needs [the start check](#checking-indexes-when-a-service-starts)
+    in its place before this step.
+    When step 3 finds the schema current, this step can come before the
+    window, while the old binary serves: the builds do not block writes.
 11. Regenerate every generated client package:
     `morpholog generate python-client a.morph --out <package> --check`,
     then without `--check`. On every upgrade, not only one that lists
@@ -228,7 +240,16 @@ on the live database.
     ([derived views](embedder-integration.md#derived-views)). Then
     recreate your own views over the generated ones, and give again every
     grant on a view that was dropped.
-13. Start every process on the new binary.
+13. Start every process on the new binary. To see one decide without
+    adding to the record, ask `morpholog explain` about an act you depend
+    on: it judges the act against the live record and writes nothing. Test
+    acts belong on the trial in step 4.
+14. Once you will not go back to the old binary:
+    `morpholog provision indexes --prune a.morph b.morph --database-url "$DATABASE_URL"`,
+    then `morpholog provision indexes --check` with the same files, which
+    must now exit zero. After a prune the old binary still answers
+    correctly, and slowly. Its start check fails, as it should: to go
+    back, provision with it first.
 
 **Going back.** Each migration is saved on its own, so once one has been
 applied the old binary no longer opens the database, even if a later one
@@ -236,6 +257,34 @@ failed. Going back is then restoring the backup from step 2 and starting
 the old binary. That loses nothing only while nothing has been written
 since: keep every writer and outbox worker stopped until steps 7 to 12
 pass. An intent delivered after the backup would be delivered again.
+
+### Checking indexes when a service starts
+
+A service can refuse to start while an index it needs is missing. An index
+it does not need should not stop it, and during an upgrade there are some:
+each binary's own, beside the other's. So let the start check pass on
+`stale`, and on nothing else that is outstanding:
+
+```sh
+morpholog provision indexes --dry-run --json a.morph b.morph --database-url "$DATABASE_URL" |
+  jq -e '[.indexes[], .statistics[], (.history // empty)] | all(.action | IN("keep", "satisfied_externally", "stale"))'
+```
+
+`jq` decides the exit code: zero when every index the named programmes need
+under this binary is in place. A run that prints no report, because it
+could not reach the database, say, is not zero either. It asks for
+`--dry-run` because `--check` itself fails on `stale`, and a shell with
+`pipefail` set would take that for the answer. The command is the same
+under v0.0.25, so put it in place before you upgrade, and leave it there:
+
+| When | The old binary's start check | The new binary's |
+|---|---|---|
+| Before step 10 | passes | fails: its indexes are not built |
+| Steps 10 to 13 | passes | passes |
+| After the prune in step 14 | fails: its indexes are gone | passes |
+
+Keep plain `--check` for the end of a deployment, where a stale index is
+one somebody forgot to prune.
 
 ## Deploying a changed programme
 

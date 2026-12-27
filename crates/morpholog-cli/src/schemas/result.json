@@ -1891,7 +1891,7 @@
           }
         },
         "positions": {
-          "description": "The argument positions the index covers, in order: one for an index over one position, several for a uniqueness key.",
+          "description": "The argument positions the index covers, in order: one for an index over one position, several for a unique key, whose fields are sought as one value.",
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
@@ -1902,15 +1902,21 @@
       }
     },
     "provisioned_statistics": {
-      "description": "Every statistics object Morpholog manages, the named programmes' and others' alike: an object is fully known from its position.",
+      "description": "Every statistics object Morpholog manages, the named programmes' and others' alike: an object is fully known from its positions.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["action", "name", "position", "required_by"],
+      "required": ["action", "name", "positions", "required_by"],
       "properties": {
         "action": { "enum": ["keep", "create", "conflict", "stale"] },
         "detail": { "description": "For an operator to read; not for parsing.", "type": "string" },
         "name": { "type": "string" },
-        "position": { "type": "integer" },
+        "positions": {
+          "description": "The argument positions the object covers together, in order: one, or the fields of a unique key.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 0 }
+        },
         "required_by": { "type": "array", "items": { "type": "string" } }
       }
     },

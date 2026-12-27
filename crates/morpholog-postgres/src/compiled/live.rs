@@ -19,6 +19,7 @@ use morpholog_core::{
 };
 
 use super::arith::unit_sql;
+use super::keys::UniqueKeys;
 use super::{
     Bound, CALL_TABLE_PREFIX, ColRef, CompileReason, Ctx, Env, ErrorReport, Pending, Rendered,
     ScopeDraft, from_list, joined, lift, nested_scope, or_all, outside_consequent, quote_literal,
@@ -35,7 +36,7 @@ pub(crate) struct LiveDerived {
     /// Every (predicate, position) the body seeks on at a join or a
     /// literal, for `provision indexes`: without them each row's lateral
     /// scans its predicate.
-    pub(crate) required: std::collections::BTreeSet<(PredicateName, usize)>,
+    pub(crate) required: std::collections::BTreeSet<(PredicateName, Vec<usize>)>,
 }
 
 /// The two metadata columns every live view leads with, in order, each
@@ -59,7 +60,9 @@ pub(crate) fn compile_derived(
     defs: &std::collections::BTreeMap<&str, &morpholog_core::Definition>,
     model_hash: &str,
 ) -> Result<LiveDerived, CompileReason> {
-    let mut ctx = Ctx::fresh(decls, defs);
+    // A view has no case to find, so it seeks each field.
+    let no_keys = UniqueKeys::default();
+    let mut ctx = Ctx::fresh(decls, defs, &no_keys);
     ctx.binding_calls = true;
     ctx.live = true;
     ctx.in_domain = true;

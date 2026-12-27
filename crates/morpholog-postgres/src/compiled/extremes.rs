@@ -19,6 +19,7 @@ use morpholog_core::{
     CompareOp, Discipline, OrderedDomain, PredicateDecl, Prop, Term, ValueExpr, Var,
 };
 
+use super::keys::Held;
 use super::{
     BoundedCases, ColRef, CompileReason, Ctx, Env, Ordered, columns, conjuncts_of, group_filter,
     in_order, joined, render_prop, seek_sql, value_sql,
@@ -43,9 +44,9 @@ struct Side {
     where_: String,
     /// The seek of each shared variable, in one order on both sides.
     keys: Vec<String>,
-    /// What a case's seek on the violation query's columns is on this
-    /// pattern's own.
-    seeks: Vec<(String, String)>,
+    /// The violation query's columns that are this pattern's own, with
+    /// what they are here.
+    columns: Vec<(ColRef, ColRef)>,
     value: String,
     /// The stored value is of another kind, which the kernel cannot order.
     foreign: String,
@@ -127,9 +128,9 @@ impl Extremes {
             Some(cases) => cases
                 .groups()
                 .iter()
-                .map(|(seeks, members)| {
+                .map(|(held, members)| {
                     [&self.left, &self.right].into_iter().find_map(|side| {
-                        let own = side.own(seeks)?;
+                        let own = side.own(held)?;
                         Some(self.search(side, Some(&group_filter(&own, members))))
                     })
                 })
@@ -240,27 +241,28 @@ impl Side {
             .filter_map(|v| own.get(v))
             .map(seek_sql)
             .collect();
-        let seeks = own
+        let columns = own
             .iter()
-            .filter_map(|(v, col)| Some((seek_sql(query.get(v)?), seek_sql(col))))
+            .filter_map(|(v, col)| Some((query.get(v)?.clone(), col.clone())))
             .collect();
         Ok(Some(Self {
             from: super::from_list(&r),
             where_: joined(&r.where_),
             keys,
-            seeks,
+            columns,
             value,
             foreign,
             unit,
         }))
     }
 
-    fn own(&self, seeks: &[String]) -> Option<Vec<String>> {
-        seeks
-            .iter()
-            .map(|seek| {
-                let (_, own) = self.seeks.iter().find(|(query, _)| query == seek)?;
-                Some(own.clone())
+    fn own(&self, held: &[Held]) -> Option<Vec<Held>> {
+        held.iter()
+            .map(|held| {
+                held.over(|col| {
+                    let (_, own) = self.columns.iter().find(|(query, _)| query == col)?;
+                    Some(own.clone())
+                })
             })
             .collect()
     }

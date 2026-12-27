@@ -107,9 +107,8 @@ pub(crate) async fn judge(
         actor: Subject::from("differential"),
         decided_at: None,
     };
-    let (transformation, invariants, definitions) =
-        crate::propose::resolve(prepared, &transition.transformation_name)
-            .map_err(ProbeFailure::Pg)?;
+    let (transformation, _, _) = crate::propose::resolve(prepared, &transition.transformation_name)
+        .map_err(ProbeFailure::Pg)?;
 
     crate::testing::accept_seeded_claims(pool)
         .await
@@ -121,10 +120,9 @@ pub(crate) async fn judge(
     transition.decided_at = Some(decided_at);
     // The kernel judges this probe too, so its invariants' reads load.
     let scope = compute_load_scope(
+        prepared.program(),
         transformation,
         &transition,
-        invariants,
-        definitions,
         Reads::BodyAndInvariants,
     );
     let state = load_state(&mut tx, &scope)
