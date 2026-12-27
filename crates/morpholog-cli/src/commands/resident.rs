@@ -116,7 +116,6 @@ impl Permits {
 pub(crate) struct Programme {
     file: PathBuf,
     program: PgProgram,
-    model_hash: String,
 }
 
 impl Programme {
@@ -126,7 +125,7 @@ impl Programme {
     pub(crate) fn load(file: &Path, expect_hash: Option<&str>) -> anyhow::Result<Self> {
         let parsed = parse_or_report(file)?;
         let program = PgProgram::new(prepare_or_report(&parsed)?);
-        let model_hash = morpholog_core::format::canonical_hash(program.prepared().program());
+        let model_hash = program.prepared().model_hash();
         if let Some(expected) = expect_hash
             && expected != model_hash
         {
@@ -139,13 +138,12 @@ impl Programme {
         Ok(Self {
             file: file.to_path_buf(),
             program,
-            model_hash,
         })
     }
 
     /// The rules hash this programme is served under.
     pub(crate) fn model_hash(&self) -> &str {
-        &self.model_hash
+        self.program.prepared().model_hash()
     }
 }
 
@@ -179,7 +177,7 @@ impl Resident {
             morpholog_postgres::DeploymentIdentity::Closed { .. }
         );
         let ready = serde_json::to_value(SessionReady::new(
-            programme.model_hash.clone(),
+            programme.model_hash().to_owned(),
             programme.program.prepared().program().name.clone(),
             closed,
         ))?;

@@ -98,7 +98,7 @@ pub(crate) async fn run(args: CheckArgs) -> anyhow::Result<()> {
             }
         }
     }
-    if collected.failed {
+    if collected.findings.iter().any(|f| f.severity == "error") {
         return Err(AlreadyReported.into());
     }
     if let Some(text) = verbose_summary {
@@ -180,7 +180,6 @@ impl Finding {
 
 struct Collected {
     findings: Vec<Finding>,
-    failed: bool,
     source: SourceText,
     /// The files of a programme in parts, in order.
     parts: Option<Vec<String>>,
@@ -196,7 +195,6 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
     let source = crate::commands::read_source(&args.file)?;
     let mut out = Collected {
         findings: Vec::new(),
-        failed: false,
         parts: crate::commands::parts::is_manifest(&args.file)
             .then(|| source.files().map(String::from).collect()),
         source,
@@ -206,7 +204,6 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
     let (program, map) = match out.source.parse() {
         Ok(parsed) => parsed,
         Err(diagnostics) => {
-            out.failed = true;
             out.findings.extend(
                 diagnostics
                     .into_iter()
@@ -220,7 +217,6 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
     let prepared = match PreparedProgram::new(program) {
         Ok(prepared) => prepared,
         Err(errors) => {
-            out.failed = true;
             out.findings.extend(
                 errors
                     .iter()
@@ -230,7 +226,6 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
         }
     };
     for finding in &morpholog_postgres::validate_declarations(prepared.program()) {
-        out.failed = true;
         out.findings.push(Finding::error(
             CheckCode::ReservedPredicateMisdeclared.code(),
             finding.to_string(),
@@ -238,7 +233,6 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
         ));
     }
     for lint in &morpholog_core::lints(&prepared) {
-        out.failed |= args.strict;
         out.findings.push(Finding::lint(
             lint.code(),
             lint.to_string(),
@@ -249,7 +243,6 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
     let mut others = Vec::new();
     for path in &args.against {
         if let Err(e) = refuse_self_comparison(&args.file, path) {
-            out.failed = true;
             out.findings.push(Finding::error(
                 CheckCode::AgainstItself.code(),
                 e.to_string(),
@@ -259,12 +252,10 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
         }
         match load_against(path) {
             Err(findings) => {
-                out.failed = true;
                 out.findings.extend(findings);
             }
             Ok(other) => {
                 for lint in &morpholog_core::shared_writer_lints(prepared.program(), &other) {
-                    out.failed |= args.strict;
                     out.findings.push(Finding::lint(
                         lint.code(),
                         format!("against {}: {lint}", path.display()),
@@ -273,7 +264,6 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
                     ));
                 }
                 for finding in declaration_conflicts(prepared.program(), &other, path, &map) {
-                    out.failed = true;
                     out.findings.push(finding);
                 }
                 others.push(other);
@@ -289,7 +279,6 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
         });
         let shapes = morpholog_postgres::stored_claim_shapes(&pool).await?;
         for misfit in stored_misfits(&pool, &prepared, &shapes).await? {
-            out.failed = true;
             out.findings.push(Finding::error(
                 stored_code(misfit.kind).code(),
                 misfit.message,
@@ -297,7 +286,6 @@ async fn collect(args: &CheckArgs) -> anyhow::Result<Collected> {
             ));
         }
         for (predicate, claims) in undeclared(prepared.program(), &others, &shapes) {
-            out.failed |= args.strict;
             out.findings.push(Finding::lint(
                 CheckCode::StoredPredicateUndeclared.code(),
                 format!(
@@ -433,7 +421,7 @@ fn load_against(path: &Path) -> Result<Program, Vec<Finding>> {
             })
             .collect::<Vec<_>>()
     })?;
-    let prepared = PreparedProgram::new(program).map_err(|errors| {
+    program.validate().map_err(|errors| {
         errors
             .iter()
             .map(|e| {
@@ -442,7 +430,7 @@ fn load_against(path: &Path) -> Result<Program, Vec<Finding>> {
             })
             .collect::<Vec<_>>()
     })?;
-    let policy = morpholog_postgres::validate_declarations(prepared.program());
+    let policy = morpholog_postgres::validate_declarations(&program);
     if !policy.is_empty() {
         return Err(policy
             .iter()
@@ -456,7 +444,7 @@ fn load_against(path: &Path) -> Result<Program, Vec<Finding>> {
             })
             .collect());
     }
-    Ok(prepared.program().clone())
+    Ok(program)
 }
 
 /// `check --ir`: print the validated programme's internal representation
