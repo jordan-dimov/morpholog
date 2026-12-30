@@ -285,6 +285,59 @@ transformation serial(part, n):
     admit Serial(part, n)
 ";
 
+/// Extrema whose target is computed: a loss at a probe, a target that can
+/// fail, one from outside the body, a call, a unit and a rounded fraction.
+const WORST: &str = "program worst
+predicate Probe(run: Subject, k: Decimal)
+predicate Line(run: Subject, id: Subject, a: Decimal, b: Decimal)
+predicate Price(run: Subject, id: Subject, price: Decimal[EUR], lots: Decimal)
+predicate Most(run: Subject, k: Decimal, r: Decimal)
+predicate Least(run: Subject, k: Decimal, r: Decimal)
+predicate Reduced(run: Subject, k: Decimal, r: Decimal)
+predicate Kept(run: Subject, k: Decimal, r: Decimal)
+predicate Outside(run: Subject, k: Decimal, r: Decimal)
+predicate Called(run: Subject, k: Decimal, r: Decimal)
+predicate Argued(run: Subject, k: Decimal, r: Decimal)
+predicate Dearest(run: Subject, k: Decimal, r: Decimal[EUR])
+predicate Branch(run: Subject, k: Decimal, r: Decimal)
+define loss_at(a, b, k) = (a + b * k)
+define ratio(a, b) = (round(a / b, 0.0001))
+define any_line(r, k) = (max(k | Line(r, _, _, _) and k > -1000))
+derived Most(run, k):
+    over Probe(run, k)
+    value r = max(a + b * k | Line(run, _, a, b))
+derived Least(run, k):
+    over Probe(run, k)
+    value r = min(a + b * k | Line(run, _, a, b))
+derived Reduced(run, k):
+    over Probe(run, k)
+    value r = max(round(a / b, 0.01) | Line(run, _, a, b))
+derived Kept(run, k):
+    over Probe(run, k)
+    value r = max(ratio(a, b) | Line(run, _, a, b) and not (b = 0))
+derived Outside(run, k):
+    over Probe(run, k)
+    value r = min(k * 2 + 1 | Line(run, _, _, _))
+derived Called(run, k):
+    over Probe(run, k)
+    value r = max(loss_at(a, b, k) | Line(run, _, a, b))
+derived Argued(run, k):
+    over Probe(run, k)
+    value r = any_line(run, k + 1)
+derived Dearest(run, k):
+    over Probe(run, k)
+    value r = max(p * n | Price(run, _, p, n))
+derived Branch(run, k):
+    over Probe(run, k)
+    value r = if(Line(run, _, _, _), min(a - b | Line(run, _, a, b)), 0)
+transformation probe(run, k):
+    admit Probe(run, k)
+transformation line(run, id, a, b):
+    admit Line(run, id, a, b)
+transformation price(run, id, price, lots):
+    admit Price(run, id, price, lots)
+";
+
 /// InvenTree's order total (#886): a sum whose target is computed from
 /// each line, a division that does not terminate, and a body that can
 /// raise beside a target that can.
@@ -767,6 +820,7 @@ fn programs() -> Vec<Program> {
         TESTS,
         WAIVED,
         ARGUMENTS,
+        WORST,
     ]
     .iter()
     .map(|s| morpholog_surface::parse_program(s).expect("fragment parses"))
@@ -1891,6 +1945,145 @@ async fn a_figure_called_with_a_computed_argument_is_the_kernels() {
     }
 }
 
+/// The largest and smallest of a calculation are the kernel's: ties, a
+/// negative figure, no match, and a target that cannot be worked out on a
+/// matched row and on an excluded one.
+#[tokio::test]
+async fn an_extremum_of_a_calculation_is_the_kernels() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(WORST).unwrap();
+    let v = program.validated().unwrap();
+    let probe = |k| claim_instance("Probe", &[subj("r"), dec(k)]);
+    let line = |id, a, b| claim_instance("Line", &[subj("r"), subj(id), dec(a), dec(b)]);
+    let price = |id, price, lots| {
+        claim_instance(
+            "Price",
+            &[subj("r"), subj(id), held_in(price, "EUR"), dec(lots)],
+        )
+    };
+    let state = State::from_claims(vec![
+        probe(35),
+        probe(60),
+        probe(-200),
+        line("up", 80, 1),
+        line("down", 150, -1),
+        price("few", "9", 2),
+        price("many", "4", 5),
+    ]);
+    assert_eq!(agree(&pool, &v, &state, "extrema computed").await, 9);
+    for (predicate, expected) in [
+        ("Most", ["350", "115", "140"]),
+        ("Least", ["-120", "115", "90"]),
+        ("Outside", ["-399", "71", "121"]),
+        ("Dearest", ["20", "20", "20"]),
+        ("Reduced", ["80", "80", "80"]),
+    ] {
+        let mut rows = live_rows(&pool, &v, predicate).await;
+        rows.sort_by_key(|(cells, _)| cells[1].parse::<i64>().unwrap());
+        let found: Vec<&str> = rows.iter().map(|(cells, _)| cells[2].as_str()).collect();
+        assert_eq!(found, expected, "{predicate}");
+    }
+
+    // The slope of `flat` is nought, so its ratio cannot be worked out.
+    let state = State::from_claims(vec![probe(1), line("flat", 4, 0), line("up", 6, 2)]);
+    assert_eq!(agree(&pool, &v, &state, "extrema over zero").await, 9);
+    for (predicate, error) in [
+        ("Reduced", Some("value")),
+        ("Kept", None),
+        ("Most", None),
+        ("Dearest", Some("extremum_empty")),
+    ] {
+        assert_eq!(
+            v.enumerate_derived(predicate, &state).is_err(),
+            error.is_some()
+        );
+        assert_eq!(
+            errors_of(&pool, &v, predicate).await,
+            [("r".to_string(), error.map(String::from))],
+            "{predicate}"
+        );
+    }
+
+    // The largest is 7/4, though 8/5 has the larger numerator.
+    let state = State::from_claims(vec![
+        probe(1),
+        line("a", 7, 4),
+        line("b", 8, 5),
+        line("c", -30, 7),
+    ]);
+    assert_eq!(agree(&pool, &v, &state, "extrema of ratios").await, 9);
+    let kept = live_rows(&pool, &v, "Kept").await;
+    assert_eq!(kept[0].0[2], "1.75", "{kept:?}");
+
+    // No decimal holds the largest, though it is worked out exactly.
+    let large = "79228162514264337593543950335";
+    let state = State::from_claims(vec![
+        probe(3),
+        claim_instance(
+            "Line",
+            &[
+                subj("r"),
+                subj("big"),
+                dec(1),
+                morpholog_test_support::dec_str(large),
+            ],
+        ),
+    ]);
+    assert!(v.enumerate_derived("Most", &state).is_err());
+    assert_eq!(agree(&pool, &v, &state, "extrema past a decimal").await, 9);
+    assert_eq!(
+        errors_of(&pool, &v, "Most").await,
+        [("r".to_string(), Some("value".to_string()))]
+    );
+}
+
+/// The targets a live view cannot compute refuse by name.
+#[test]
+fn an_extremum_a_view_cannot_compute_is_refused_by_name() {
+    for (kind, value, message) in [
+        (
+            "Decimal",
+            "max(a / 3 | Line(run, a, _))",
+            "to a written step",
+        ),
+        (
+            "Decimal",
+            "max(if(a > 0, a, 0) | Line(run, a, _))",
+            "with an `if`",
+        ),
+        (
+            "Decimal",
+            "max(a + sum(q | Line(_, q, _)) | Line(run, a, _))",
+            "an aggregate of its own",
+        ),
+        (
+            "Date",
+            "max(d + span(P1M) | Line(run, _, d))",
+            "not an amount",
+        ),
+    ] {
+        let program = morpholog_surface::parse_program(&format!(
+            "program refused
+predicate Line(run: Subject, a: Decimal, d: Date)
+predicate Result(run: Subject, r: {kind})
+derived Result(run):
+    over Line(run, _, _)
+    value r = {value}
+transformation line(run, a, d):
+    admit Line(run, a, d)
+"
+        ))
+        .unwrap();
+        let v = program.validated().unwrap();
+        let found = match render_views(&v, SCHEMA, "sha256:0", &Default::default(), false) {
+            Ok(_) => panic!("{value}: rendered"),
+            Err(e) => format!("{e:?}"),
+        };
+        assert!(found.contains(message), "{value}: {found}");
+        assert!(!found.contains("SumShape"), "{value}: {found}");
+    }
+}
+
 /// What a computed argument cannot reach yet refuses by name.
 #[test]
 fn a_computed_argument_is_refused_where_a_claim_is_matched_on_it() {
@@ -1919,8 +2112,6 @@ transformation line(run, a):
         let found = refusals(figure, "figure(a + 1)");
         assert!(found.contains("a claim matched on"), "{figure}: {found}");
     }
-    let found = refusals("max(k | Rate(_, _) and k > 0)", "figure(a + 1)");
-    assert!(found.contains("an extremum of a figure's"), "{found}");
     let found = refusals("k * 2", "sum(figure(q + 1) | Rate(_, q))");
     assert!(
         found.contains("a call given a computed argument"),

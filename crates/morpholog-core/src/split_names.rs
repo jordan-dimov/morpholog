@@ -312,7 +312,7 @@ impl<'a> Walk<'a> {
                 part.keeps.extend(self.value(left, bound).keeps);
                 part.keeps.extend(self.value(right, bound).keeps);
             }
-            ValueExpr::Sum { value, body, .. } => {
+            ValueExpr::Sum { value, body, .. } | ValueExpr::Extremum { value, body, .. } => {
                 part = self.prop(body, bound);
                 let mut inner = bound.clone();
                 inner.extend(part.binds.keys());
@@ -323,15 +323,8 @@ impl<'a> Walk<'a> {
                         target.push(v);
                     }
                 });
-                // The target is the sum's own, as a quantifier's name is.
+                // The target is the aggregate's own, as a quantifier's name is.
                 for name in target {
-                    part = part.without(name);
-                }
-                part = part.closed(|_| Asks::Unquoted);
-            }
-            ValueExpr::Extremum { value, body, .. } => {
-                part = self.prop(body, bound);
-                if let Term::Var(name) = value {
                     part = part.without(name);
                 }
                 part = part.closed(|_| Asks::Unquoted);
@@ -620,12 +613,11 @@ fn has_own(prop: &Prop, name: &Var) -> bool {
     walk_prop(prop, &mut |node| {
         found |= match node {
             Node::Binder(v) => v == name,
-            Node::Value(ValueExpr::Sum { value, .. }) => {
+            Node::Value(ValueExpr::Sum { value, .. } | ValueExpr::Extremum { value, .. }) => {
                 let mut target = false;
                 walk_value(value, &mut |n| target |= term_of(n).is_some_and(is_name));
                 target
             }
-            Node::Value(ValueExpr::Extremum { value, .. }) => is_name(value),
             Node::Value(_) | Node::Slot(_) | Node::Prop(_) | Node::Stmt(_) => false,
         };
     });

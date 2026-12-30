@@ -221,7 +221,7 @@ fn value_scoped<'a>(
             prop_scoped(body, visit, scope);
         }
         ValueExpr::Extremum { value, body, .. } => {
-            visit(Node::Slot(value), scope);
+            value_scoped(value, visit, scope);
             prop_scoped(body, visit, scope);
         }
         ValueExpr::ValueOf { args, default, .. } => {

@@ -231,12 +231,12 @@ fn encoding_carrier() -> Program {
             eq(
                 ValueExpr::Extremum {
                     op: ExtremumOp::Max,
-                    value: var("n"),
+                    value: Box::new(ValueExpr::Term(var("n"))),
                     body: Box::new(claim("Account", vec![wildcard(), var("n")])),
                 },
                 ValueExpr::Extremum {
                     op: ExtremumOp::Min,
-                    value: var("n"),
+                    value: Box::new(ValueExpr::Term(var("n"))),
                     body: Box::new(claim("Account", vec![wildcard(), var("n")])),
                 },
             ),

@@ -104,11 +104,10 @@ fn resolve_in_value(value: &mut ValueExpr, names: &BTreeSet<String>) {
             resolve_in_value(left, names);
             resolve_in_value(right, names);
         }
-        ValueExpr::Sum { value, body, .. } => {
+        ValueExpr::Sum { value, body, .. } | ValueExpr::Extremum { value, body, .. } => {
             resolve_in_value(value, names);
             resolve_in_prop(body, names);
         }
-        ValueExpr::Extremum { body, .. } => resolve_in_prop(body, names),
         ValueExpr::Cond {
             when,
             then,

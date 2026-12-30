@@ -728,6 +728,7 @@ A new programme does not need a new ledger. Each audit row records the hash of t
 - A row admitted under the old programme keeps the old hash.
 - A receipt names the programme that computed its answer, and verifies against that programme. Keep the old source beside the new one, at its commit, with the release that made the receipt.
 - Claims admitted under the old rules are not checked again because the rules changed. A new or tightened rule judges each later change over the cases that change touches. Where history already breaks the rule in one case, that breach does not refuse a change the rule judges over another case; other rules and gates still judge it as usual. A change that touches the breaking case is refused. A rule checked whole (`cases: whole`) is judged whole, so there one old violation refuses every change that re-checks it.
+- An intent already in the outbox is delivered as it was admitted. The worker asks no rule, and a pending intent cannot be withdrawn. Where a stale approval could do harm, [let a second act queue it](#when-an-approval-may-go-stale).
 
 Before deploying, ask `evaluate`. `morpholog evaluate new.morph` replays the committed log under the new programme's invariants, which are not deployed, and names for each one the past commits it would have refused, where admission would have refused them. With `--pack` it runs offline against an exported pack, which suits CI. The generated client's `evaluate(pack)` returns the same report as a typed `ScoreReport`, and without a pack it reads the client's database. A programme it cannot score, one using `pre(...)` for instance, raises `MorphologError`: that means not evaluated, which is not the same as refused. It scores invariants only; a tightened `require` is a question for `rehearse`, below. A `require` added since the commit is the usual finding there, and `evaluate` does not see it: `evaluate` scores the candidate's invariants commit by commit, `rehearse` re-decides each whole act. It says what the new invariants would have refused in the history you have, not that the new programme is safe to deploy: a reshaped predicate, for one, is outside what it judges.
 
@@ -947,7 +948,7 @@ PostgreSQL refuses a read of it until the first `REFRESH MATERIALIZED VIEW`. It 
 
 **Up to v0.0.24 a derived view read a cache**, unless it was generated with `--derived live`. Such a view has other columns, and PostgreSQL refuses `CREATE OR REPLACE VIEW` when a view's columns change (`cannot drop columns from view`, or `cannot change name of view column`), so the script fails and nothing of it is applied. `migrate` removes the tables behind the cache, so it needs those views gone too: `migrate --check` prints the statements that drop them, your own views over them included ([the upgrade](operating.md#upgrading-to-a-new-release)). Drop them, migrate, apply the script, then recreate your own.
 
-Where the kernel could not compute a row (a sum past the decimal range, a value of another kind in a sum, a comparison in a sum's body over a stored value of another kind, a sum's computed target with a zero divisor, a figure no decimal holds, an operand of another kind, or a result that carries a unit, on one of its rows), the live view does not hide it and does not invent a value: the values that raise are NULL and `_morpholog_error` names the class of failure, `sum_range`, `sum_kind`, `compare`, `value` (a calculation with any part of it that cannot be computed, a raising condition inside it included, a sum's computed target among them, or a key or a value held in another kind or unit than its column), `lookup_none` and `lookup_many` for a `value P(...)` that meets no claim or several, `extremum_empty` for a `max` or `min` over nothing, `extremum_kind` for one over a value of another kind, `scope` for a raising condition inside a sum, a `max` or `min`, or a call, or `domain` for a row the `over` line cannot decide (below); on every row the kernel computes it is NULL. A `max(x | body)` or `min(x | body)` over a decimal, an amount with a unit, a date, an instant or a duration renders as a whole value line or a branch of an `if(...)`; where the body can be empty and "none" has a meaning, say it: `if(sum(1 | body) > 0, max(x | body), 0)`. A number written straight into the table that Morpholog does not read, such as `NaN` or `1e3`, counts as a value of another kind wherever a figure adds it, orders by it or shows it (#1025). Read the two together: an empty sum is a zero, a computed value is a value, and a named failure is neither. `inspect derived` errors in the same case.
+Where the kernel could not compute a row (a sum past the decimal range, a value of another kind in a sum, a comparison in a sum's body over a stored value of another kind, a sum's computed target with a zero divisor, a figure no decimal holds, an operand of another kind, or a result that carries a unit, on one of its rows), the live view does not hide it and does not invent a value: the values that raise are NULL and `_morpholog_error` names the class of failure, `sum_range`, `sum_kind`, `compare`, `value` (a calculation with any part of it that cannot be computed, a raising condition inside it included, a sum's computed target among them, or a key or a value held in another kind or unit than its column), `lookup_none` and `lookup_many` for a `value P(...)` that meets no claim or several, `extremum_empty` for a `max` or `min` over nothing, `extremum_kind` for one over a value of another kind, `scope` for a raising condition inside a sum, a `max` or `min`, or a call, or `domain` for a row the `over` line cannot decide (below); on every row the kernel computes it is NULL. A `max(x | body)` or `min(x | body)` over a decimal, an amount with a unit, a date, an instant or a duration renders as a whole value line or a branch of an `if(...)`. Over a decimal or an amount `x` can be a calculation, `max(a + b * k | Line(run, _, a, b))`; one that divides must be rounded to a step written out, `max(round(a / b, 0.01) | ...)`, and a matched row where it cannot be computed is a `value` failure; where the body can be empty and "none" has a meaning, say it: `if(sum(1 | body) > 0, max(x | body), 0)`. A number written straight into the table that Morpholog does not read, such as `NaN` or `1e3`, counts as a value of another kind wherever a figure adds it, orders by it or shows it (#1025). Read the two together: an empty sum is a zero, a computed value is a value, and a named failure is neither. `inspect derived` errors in the same case.
 
 **A row marked `domain` may not be a row at all, so check for errors before you rely on a total.** An `over` line may compare, as "the terms in force" does:
 
@@ -2157,3 +2158,28 @@ executor  morpholog-executor  m_executor
 Otherwise an agent that learns the executor's password could mark admitted
 intents delivered without anything happening. `scripts/serve_acceptance.sh`
 runs this whole path with separate OS users.
+
+### When an approval may go stale
+
+An approval can wait while the rules change, or the mandate behind it is
+withdrawn. If the approval emitted the intent, the worker sends it all the
+same. So let the approval only record the decision, and let a second act
+emit:
+
+```morph
+transformation release(order):
+    bind Approved(order, trader, qty)
+    require Mandate(trader, max_qty) and qty <= max_qty
+    require not Released(order)
+    admit Released(order)
+    emit PlaceOrder(order, qty)
+```
+
+Propose it when the worker is ready to send, from a process that runs the
+new programme. It is judged by the rules and the record as they are then,
+and a refused release leaves nothing in the outbox. To stop a waiting
+order, withdraw the mandate: the release is then refused.
+
+Nothing is checked after the release. A worker that is down or retrying can
+send much later, so where that matters, the receiver needs a check of its
+own.

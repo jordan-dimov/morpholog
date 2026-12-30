@@ -1961,10 +1961,7 @@ impl CheckCtx<'_> {
                 // Body first, in a clone, as `Sum` does.
                 let mut scoped = scope.clone();
                 self.walk_prop(body, &mut scoped);
-                if let Term::Var(name) = value {
-                    self.use_var(&scoped, name);
-                }
-                let resolved = resolved_term_kind(value, &scoped.kinds);
+                let resolved = self.infer_value(value, &mut scoped);
                 // An extremum yields a member, so it has the member's
                 // kind, which must be ordered.
                 if let InferredKind::Known(actual) = resolved {

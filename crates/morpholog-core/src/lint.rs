@@ -2400,8 +2400,11 @@ fn positive_value_claims(
         // A sum tolerates zero matches, so it requires nothing.
         ValueExpr::Sum { .. } => {}
         // An extremum is the opposite: zero matches is an error, so its
-        // body is required.
-        ValueExpr::Extremum { body, .. } => positive_claims(body, positive, definitions, seen, out),
+        // body is required, and so is what a match's own figure reads.
+        ValueExpr::Extremum { value, body, .. } => {
+            positive_claims(body, positive, definitions, seen, out);
+            positive_value_claims(value, positive, definitions, seen, out);
+        }
         // The condition picks the expected value, so every predicate in
         // it counts, whatever the polarity: retracting a pointer read only
         // here still changes what the rule expects of old records. Either

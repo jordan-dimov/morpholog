@@ -1002,6 +1002,19 @@ fn a_pointer_read_only_as_a_condition_triggers_gate_vs_invariant() {
 }
 
 #[test]
+fn a_pointer_read_only_in_an_extremum_target_triggers_it() {
+    let figure = "if(CurrentDiscount(c, _), 90, 100)";
+    let found = lints_of(&COND_POINTER.replace(figure, &format!("max({figure} | Charge(c, _))")));
+    assert!(
+        found.iter().any(|l| matches!(
+            l,
+            Lint::GateVsInvariant { pointer, .. } if pointer == "CurrentDiscount"
+        )),
+        "the target is part of the expected value: {found:?}"
+    );
+}
+
+#[test]
 fn a_pointer_under_not_in_the_condition_also_triggers_it() {
     let source = COND_POINTER.replace(
         "if(CurrentDiscount(c, _), 90, 100)",

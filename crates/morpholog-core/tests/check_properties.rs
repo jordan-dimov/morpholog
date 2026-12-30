@@ -418,7 +418,7 @@ fn nest_prop(node: usize, depth: usize, leaf: Prop) -> Prop {
 }
 
 /// Wrap a leaf value in `depth` copies of one value node (`Add`, `Sub`,
-/// or `ValueOf` through its `default`), inside a comparator so the
+/// `ValueOf` through its `default`, or an extremum's target), inside a comparator so the
 /// validator sees a proposition.
 fn nest_value(node: usize, depth: usize) -> Prop {
     let filler = || Box::new(ValueExpr::Term(Term::Wildcard));
@@ -435,11 +435,19 @@ fn nest_value(node: usize, depth: usize) -> Prop {
                 left: Box::new(e),
                 right: filler(),
             },
-            _ => ValueExpr::ValueOf {
+            2 => ValueExpr::ValueOf {
                 predicate: "P".into(),
                 args: vec![],
                 extract: 0,
                 default: Some(Box::new(e)),
+            },
+            _ => ValueExpr::Extremum {
+                op: morpholog_core::ExtremumOp::Max,
+                value: Box::new(e),
+                body: Box::new(Prop::Claim {
+                    predicate: "P".into(),
+                    args: vec![],
+                }),
             },
         };
     }
@@ -482,7 +490,7 @@ fn deeply_nested_propositions_are_rejected_not_overflowed() {
 fn deeply_nested_value_expressions_are_rejected_not_overflowed() {
     // The value arms, nested the same way, also come back as a depth refusal.
     const DEPTH: usize = 1024;
-    for node in 0..3 {
+    for node in 0..4 {
         let body = nest_value(node, DEPTH);
         let p = program("deep")
             .invariants(vec![invariant("i", body)])

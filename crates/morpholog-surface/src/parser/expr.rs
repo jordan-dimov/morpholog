@@ -1063,50 +1063,54 @@ where
             });
 
         // `min(a, b)` compares two values; `min(x | body)` aggregates over the body's bindings.
-        // The separator after the first operand decides. Unlike `sum`, the aggregate target is
-        // only a variable or literal: nothing has needed more.
-        let extremum_target = choice((
-            ident.map(|name| Term::Var(name.into())),
-            decimal_or_quantity_term(),
+        // The separator after the first operand decides, so that operand is read once: reading it
+        // again for each shape would double the work at every level of nesting.
+        let min_max_rest = choice((
+            just(Token::Pipe)
+                .ignore_then(prop.clone())
+                .map(MinMaxRest::Aggregate),
+            just(Token::Comma)
+                .ignore_then(value.clone())
+                .map(MinMaxRest::Binary),
         ));
-        let extremum_body = extremum_target
-            .then_ignore(just(Token::Pipe))
-            .then(prop.clone())
-            .map(MinMaxShape::Aggregate);
-        let binary_body = value
-            .clone()
-            .then_ignore(just(Token::Comma))
-            .then(value.clone())
-            .map(MinMaxShape::Binary);
         let min_max_expr = choice((
             just(Token::KwMin).to(ExtremumOp::Min),
             just(Token::KwMax).to(ExtremumOp::Max),
         ))
         .then(
-            choice((extremum_body, binary_body))
+            value
+                .clone()
+                .then(min_max_rest)
                 .delimited_by(just(Token::LParen), just(Token::RParen)),
         )
-        .validate(|(op, shape), e, emitter| match shape {
-            MinMaxShape::Aggregate((target, body)) => {
-                if matches!(&target, Term::Var(n) if n.as_str() == "actor") {
+        .validate(|(op, (first, rest)), e, emitter| match rest {
+            MinMaxRest::Aggregate(body) => {
+                if matches!(&first, ValueExpr::Term(Term::Actor)) {
                     let span: SimpleSpan = e.span();
                     emitter.emit(Rich::custom(
                         span,
                         "`actor` cannot be an aggregate target: `actor` is reserved as the special term that resolves to the proposing transition's actor, not a regular variable",
                     ));
                 }
+                if matches!(&first, ValueExpr::Term(Term::Wildcard)) {
+                    let span: SimpleSpan = e.span();
+                    emitter.emit(Rich::custom(
+                        span,
+                        "`_` cannot be an aggregate target: name the value to compare",
+                    ));
+                }
                 ValueExpr::Extremum {
                     op,
-                    value: target,
+                    value: Box::new(first),
                     body: Box::new(body),
                 }
             }
-            MinMaxShape::Binary((lhs, rhs)) => ValueExpr::Call {
+            MinMaxRest::Binary(second) => ValueExpr::Call {
                 builtin: match op {
                     ExtremumOp::Min => Builtin::Min,
                     ExtremumOp::Max => Builtin::Max,
                 },
-                args: vec![lhs, rhs],
+                args: vec![first, second],
             },
         });
 
@@ -1292,9 +1296,9 @@ fn value_as_term(e: &ValueExpr) -> Option<Term> {
     }
 }
 
-/// Which shape a `min` / `max` call turned out to be, decided by the
-/// separator after its first operand.
-enum MinMaxShape {
-    Aggregate((Term, Prop)),
-    Binary((ValueExpr, ValueExpr)),
+/// What follows the first operand of a `min` / `max` call, decided by the
+/// separator after it.
+enum MinMaxRest {
+    Aggregate(Prop),
+    Binary(ValueExpr),
 }

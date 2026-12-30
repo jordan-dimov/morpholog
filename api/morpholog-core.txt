@@ -2286,7 +2286,7 @@ pub morpholog_core::ValueExpr::Defined::name: morpholog_core::DefinitionName
 pub morpholog_core::ValueExpr::Extremum
 pub morpholog_core::ValueExpr::Extremum::body: alloc::boxed::Box<morpholog_core::Prop>
 pub morpholog_core::ValueExpr::Extremum::op: morpholog_core::ExtremumOp
-pub morpholog_core::ValueExpr::Extremum::value: morpholog_core::Term
+pub morpholog_core::ValueExpr::Extremum::value: alloc::boxed::Box<morpholog_core::ValueExpr>
 pub morpholog_core::ValueExpr::Sum
 pub morpholog_core::ValueExpr::Sum::body: alloc::boxed::Box<morpholog_core::Prop>
 pub morpholog_core::ValueExpr::Sum::seed: morpholog_core::SumSeed
@@ -2366,6 +2366,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::VocabularyKind
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::VocabularyKind
 pub enum morpholog_core::Widening
 pub morpholog_core::Widening::ConditionalValue
+pub morpholog_core::Widening::ExtremumOverExpression
 pub morpholog_core::Widening::In
 pub morpholog_core::Widening::NoCaseVariable(morpholog_core::PredicateName)
 pub morpholog_core::Widening::Or
