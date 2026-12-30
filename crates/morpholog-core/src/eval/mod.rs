@@ -11,7 +11,8 @@
 //! rejection; that is `Outcome::Rejected`.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, Hash, Hasher};
 
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -23,7 +24,9 @@ use crate::ir::{
     Subject, Term, Value, ValueExpr, Var,
 };
 use crate::propose::{Compared, Transition};
-use crate::state::{Bindings, Bound, CandidateBucket, ClaimInstance, EvalValue, State, StateRef};
+use crate::state::{
+    ArgHasher, Bindings, Bound, CandidateBucket, ClaimInstance, EvalValue, State, StateRef,
+};
 
 /// Errors raised by the evaluator and the transformation runner: an
 /// expression or transformation was structurally ill-formed and cannot
@@ -560,9 +563,9 @@ pub(crate) fn definition_call_frame(
     Ok(frame)
 }
 
-/// Past this many distinct matches a defined call checks membership in
-/// a set rather than by scanning.
-const SCAN_UP_TO: usize = 32;
+/// Past this many distinct matches a defined call finds an equal one by
+/// hash rather than by scanning.
+const SCAN_UP_TO: usize = 8;
 
 /// Evaluate a call to a named definition. The body runs under the call
 /// frame (see [`definition_call_frame`]); each body match projects its
@@ -591,20 +594,10 @@ fn find_defined_matches(
         _ => find_matches(body, &ctx.enter_definition(&frame))?,
     };
 
-    // Every match extends the same bindings with the same argument
-    // variables, so two matches are equal exactly when those variables
-    // hold equal values. A large result checks that key in a set; a
-    // small one scans, which allocates nothing.
-    let key = |b: &Bindings| -> Vec<Bound> {
-        args.iter()
-            .filter_map(|arg| match arg {
-                Term::Var(v) => b.get(v).cloned(),
-                Term::Wildcard | Term::Literal(_) | Term::Actor | Term::DecidedAt => None,
-            })
-            .collect()
-    };
-    let mut out: Vec<Bindings> = Vec::new();
-    let mut seen: Option<HashSet<Vec<Bound>>> = None;
+    // Every match extends the same bindings with the arguments the call
+    // left to find, so two matches are equal exactly when those hold equal
+    // values.
+    let mut distinct = Distinct::<ArgHasher>::over(args, ctx.bindings);
     for m in body_matches {
         let mut extended = copy_bindings(ctx.bindings);
         let mut admit = true;
@@ -633,18 +626,89 @@ fn find_defined_matches(
         if !admit {
             continue;
         }
-        let fresh = match &mut seen {
-            Some(set) => set.insert(key(&extended)),
-            None => !out.contains(&extended),
-        };
-        if fresh {
-            out.push(extended);
-            if seen.is_none() && out.len() > SCAN_UP_TO {
-                seen = Some(out.iter().map(key).collect());
-            }
+        distinct.add(extended);
+    }
+    Ok(distinct.rows)
+}
+
+/// Matches kept once each, in the order they came. A few are compared one
+/// by one. Past [`SCAN_UP_TO`] each is found by a hash of its values and
+/// compared where it stands, so none is copied to be looked up.
+struct Distinct<'a, S = ArgHasher> {
+    args: &'a [Term],
+    caller: &'a Bindings,
+    /// The names the call left to find, gathered at the second match.
+    names: Vec<&'a Var>,
+    rows: Vec<Bindings>,
+    /// The last row of each hash, once there are enough to look up.
+    last: Option<HashMap<u64, usize, S>>,
+    /// For each row in `last`, the one before it of the same hash.
+    before: Vec<Option<usize>>,
+}
+
+impl<'a, S: BuildHasher + Clone + Default> Distinct<'a, S> {
+    fn over(args: &'a [Term], caller: &'a Bindings) -> Self {
+        Self {
+            args,
+            caller,
+            names: Vec::new(),
+            rows: Vec::new(),
+            last: None,
+            before: Vec::new(),
         }
     }
-    Ok(out)
+
+    fn add(&mut self, row: Bindings) {
+        if self.rows.is_empty() {
+            self.rows.push(row);
+            return;
+        }
+        if self.rows.len() == 1 && self.names.is_empty() {
+            let caller = self.caller;
+            self.names = self
+                .args
+                .iter()
+                .filter_map(|arg| match arg {
+                    Term::Var(v) if !caller.contains_key(v) => Some(v),
+                    Term::Var(_)
+                    | Term::Wildcard
+                    | Term::Literal(_)
+                    | Term::Actor
+                    | Term::DecidedAt => None,
+                })
+                .collect();
+        }
+        let names = &self.names;
+        let same = |kept: &Bindings| names.iter().all(|name| kept.get(*name) == row.get(*name));
+        if self.rows.len() <= SCAN_UP_TO {
+            if !self.rows.iter().any(same) {
+                self.rows.push(row);
+            }
+            return;
+        }
+        let last = self.last.get_or_insert_default();
+        let hasher = last.hasher().clone();
+        let hash = |row: &Bindings| {
+            let mut state = hasher.build_hasher();
+            for name in names {
+                row.get(*name).hash(&mut state);
+            }
+            state.finish()
+        };
+        for (at, kept) in self.rows.iter().enumerate().skip(self.before.len()) {
+            self.before.push(last.insert(hash(kept), at));
+        }
+        let hash = hash(&row);
+        let mut at = last.get(&hash).copied();
+        while let Some(kept) = at {
+            if same(&self.rows[kept]) {
+                return;
+            }
+            at = self.before[kept];
+        }
+        self.before.push(last.insert(hash, self.rows.len()));
+        self.rows.push(row);
+    }
 }
 
 /// A predicate-shaped truth: the unchanged binding set when `holds`,
