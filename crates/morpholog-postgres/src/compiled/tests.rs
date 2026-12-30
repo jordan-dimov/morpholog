@@ -1535,3 +1535,73 @@ fn a_condition_beside_the_split_is_never_null() {
          AND EXISTS (SELECT 1 FROM morpholog.claims t2 WHERE t2.c))"
     );
 }
+
+/// A rule that sums for each claim of a group asks once a group where
+/// nothing else of the claim is read. Every other rule asks of each claim.
+#[test]
+fn a_sum_is_asked_once_a_group_where_only_the_group_is_read() {
+    let asked = |rule: &str| {
+        let source = format!(
+            "program groups
+predicate Line(line: Subject, book: Subject, day: Date, size: Decimal)
+    unique by (line)
+predicate Cap(book: Subject, cap: Decimal)
+invariant the_rule:
+    {rule}
+transformation add(line, book, day, size):
+    admit Line(line, book, day, size)
+"
+        );
+        let program = morpholog_surface::parse_program(&source).expect("parses");
+        let set = compiled(&program);
+        let rule = set
+            .invariants
+            .iter()
+            .find(|i| i.name.as_str() == "the_rule")
+            .expect("the rule compiles");
+        let sql = rule.violation_sql(Some("the case"));
+        sql.split_once("SELECT DISTINCT ON (").map(|(_, rest)| {
+            // The case is held before the claims are grouped.
+            let (keys, rest) = rest.split_once(") t0.arguments").expect("a key list");
+            let (inside, _) = rest
+                .split_once(") t0, LATERAL")
+                .expect("the grouped claims");
+            assert!(inside.ends_with("\n  AND (the case)"), "{sql}");
+            keys.matches("t0.arguments -> ").count()
+        })
+    };
+    let book = "sum(q | Line(_, book, _, q))";
+    let day = "sum(q | Line(_, book, day, q))";
+    for (rule, keys) in [
+        (
+            format!("Line(_, book, _, _) implies {book} <= 100"),
+            Some(1),
+        ),
+        (
+            format!("Line(_, book, day, _) implies {day} <= 100"),
+            Some(2),
+        ),
+        (
+            format!("Line(line, book, day, size) implies {book} <= 100"),
+            Some(1),
+        ),
+        // Another field of the claim, a claim to a group, no sum.
+        (
+            format!("Line(_, book, _, size) implies size <= {book}"),
+            None,
+        ),
+        (format!("Line(_, book, _, q) implies {book} <= 100"), None),
+        (
+            "Line(line, _, _, _) implies sum(q | Line(line, _, _, q)) <= 100".to_string(),
+            None,
+        ),
+        ("Line(_, book, _, _) implies Cap(book, _)".to_string(), None),
+        // Two claims before the arrow.
+        (
+            format!("Line(_, book, _, _) and Cap(book, cap) implies {book} <= cap"),
+            None,
+        ),
+    ] {
+        assert_eq!(asked(&rule), keys, "{rule}");
+    }
+}

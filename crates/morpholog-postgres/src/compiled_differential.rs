@@ -3765,3 +3765,90 @@ transformation allocate(line, a):
         assert_eq!(governed_contract(&obs), Ok(accepted), "{label}");
     }
 }
+
+/// Rules that sum for every claim of a group, asked of one claim a group.
+/// Over groups that hold, that break a rule and that hold a figure the sum
+/// cannot take, each act is decided as the kernel decides it: the verdict,
+/// the rule, the witness and the error.
+#[tokio::test]
+async fn a_sum_asked_once_a_group_decides_as_the_kernel() {
+    const GROUPS: &str = "program groups
+predicate Line(line: Subject, book: Subject, day: Date, size: Decimal)
+predicate Closed(book: Subject)
+invariant a_day_holds_ten:
+    Line(_, book, day, _) implies sum(q | Line(_, book, day, q)) <= 10
+invariant a_book_holds_twenty:
+    Line(line, book, _, _) implies sum(q | Line(_, book, _, q)) <= 20
+invariant a_closed_book_is_square:
+    Line(_, #b1, day, _) implies sum(q | Line(_, #b1, day, q)) != 7
+transformation add(line, book, day: Date, size):
+    admit Line(line, book, day, size)
+transformation add_two(line, book, other, day: Date, size):
+    admit Line(line, book, day, size)
+    admit Line(line, other, day, size)
+transformation remove(book):
+    for Line(line, book, day, size):
+        if size = 1:
+            retract Line(line, book, day, size)
+";
+    let program = morpholog_surface::parse_program(GROUPS).expect("parses");
+    let sql_set = compile_invariants(&program.validated().expect("validates")).expect("compiles");
+    let grouped = sql_set
+        .invariants
+        .iter()
+        .filter(|i| i.violation_sql(None).contains("DISTINCT ON"));
+    assert_eq!(grouped.count(), 3, "every rule here is asked once a group");
+    let prepared = PreparedProgram::new(program).expect("valid");
+    let pool = test_pool().await;
+    let day = |d: usize| format!("2026-01-0{}", d + 1);
+    let (mut accepted, mut refused, mut raised) = (0, 0, 0);
+    for seed in 0..40usize {
+        reset_db(&pool).await;
+        let rows: Vec<_> = (0..12)
+            .map(|k| {
+                let roll = (seed * 7919 + k * 104_729 + seed * k * 31) % 97;
+                let size = match roll % 9 {
+                    0 if seed % 4 == 0 => subject("no_figure"),
+                    1 if seed % 5 == 0 => decimal("79228162514264337593543950335"),
+                    n => decimal(["1", "2", "-3", "1.0", "4"][n % 5]),
+                };
+                serde_json::json!([
+                    subject(&format!("l{k}")),
+                    subject(&format!("b{}", roll % 3)),
+                    {"type": "date", "value": day(roll / 3 % 2)},
+                    size
+                ])
+            })
+            .collect();
+        insert_rows(&pool, "Line", &rows).await;
+        for (act, args) in [
+            ("add", vec![subj("n"), subj("b1"), date(&day(0)), dec(1)]),
+            ("add", vec![subj("n"), subj("b2"), date(&day(1)), dec(6)]),
+            ("add", vec![subj("n"), subj("b9"), date(&day(1)), dec(11)]),
+            (
+                "add_two",
+                vec![subj("n"), subj("b2"), subj("b0"), date(&day(0)), dec(5)],
+            ),
+            ("remove", vec![subj("b1")]),
+        ] {
+            match probe_raw(&pool, &prepared, &sql_set, act, args).await {
+                Ok(Probe::KernelErrorAgreed) => raised += 1,
+                Ok(Probe::Observed(obs)) => {
+                    if matches!(obs.kernel, Some(Outcome::Accepted { .. })) {
+                        // Groups the act leaves alone may be broken already.
+                        assert!(obs.stage2.is_none(), "seed {seed}, {act}");
+                        accepted += 1;
+                    } else {
+                        assert_eq!(governed_contract(&obs), Ok(false), "seed {seed}, {act}");
+                        refused += 1;
+                    }
+                }
+                other => panic!("seed {seed}, {act}: {}", describe(other)),
+            }
+        }
+    }
+    assert!(
+        accepted > 20 && refused > 20 && raised > 5,
+        "{accepted} accepted, {refused} refused, {raised} raised"
+    );
+}

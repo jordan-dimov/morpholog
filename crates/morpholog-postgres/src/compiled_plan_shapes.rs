@@ -1055,6 +1055,45 @@ pub(crate) async fn rows_handled_with(
     walk(&analyzed_plan(pool, sql, binds).await)
 }
 
+/// A limit on a book's total, written over the book's lines, added up the
+/// whole book for each of its lines: 1.4 seconds for an act on a book of
+/// 1,900 (#639). The check of one act handles each line a few times.
+#[tokio::test]
+async fn a_total_checked_for_every_line_of_a_book_is_worked_out_once() {
+    const BOOKS: &str = "program books
+predicate Line(line: Subject, book: Subject, size: Decimal)
+invariant book_within_limit:
+    Line(_, book, _) implies sum(q | Line(_, book, q)) <= 100000
+transformation add(line, book, size):
+    admit Line(line, book, size)
+";
+    let pool = test_pool().await;
+    reset(&pool).await;
+    let program = morpholog_surface::parse_program(BOOKS).expect("parses");
+    sqlx::query(
+        "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+         SELECT 'Line', jsonb_build_array(
+                    jsonb_build_object('type', 'subject', 'value', 'l' || i),
+                    jsonb_build_object('type', 'subject', 'value', 'b' || i % 5),
+                    jsonb_build_object('type', 'decimal', 'value', '1')),
+                gen_random_uuid()
+         FROM generate_series(1, 2000) i",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let set = compiled_set(&program);
+    let inv = &set.invariants[0];
+    let added = claim_instance("Line", &[subj("l1"), subj("b1"), dec(1)]);
+    let CaseFilter::Bounded(cases) = inv.case_filter(&[added], &[]) else {
+        panic!("a line bounds the rule to its book");
+    };
+    // 400 lines in the book, 2,000 in all, and no index to seek by: a few
+    // walks of the table, not one for each line of the book.
+    let handled = rows_handled(&pool, &inv.violation_sql(Some(&cases.filter()))).await;
+    assert!(handled < 20_000.0, "{handled} rows handled");
+}
+
 /// Ten orders on a resting book compared every buy with every sell on
 /// the contracts they touched: 2.4 seconds at 8,000 orders, and a first
 /// act of 8,000 orders had not ended after ten minutes (#965). Asked for
