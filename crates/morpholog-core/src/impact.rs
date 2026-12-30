@@ -247,64 +247,10 @@ fn written_out(body: &Prop) -> Option<Prop> {
 }
 
 impl ImpactPlan {
-    /// The plan with no definitions to follow: a defined call checks the
-    /// whole invariant.
+    /// The plan with no definitions to follow, for the rule as written: a
+    /// defined call checks the whole invariant.
     pub fn new(inv: &Invariant) -> Self {
-        let case_vars = candidate_case_variables(&inv.body, None);
-        let split = Split::of(&inv.body, None);
-        let antecedent = antecedent_nodes(&inv.body, split.as_ref());
-        let mut occurrences = Vec::new();
-        let mut widening = None;
-        let mut calls = false;
-        walk_prop(&inv.body, &mut |n| match classify_node(&n, &antecedent) {
-            NodeKind::Claim(predicate, args) => {
-                let mut guards = Vec::new();
-                let mut var_map = Vec::new();
-                for (i, term) in args.iter().enumerate() {
-                    match term {
-                        Term::Literal(v) => guards.push((i, v.clone())),
-                        Term::Var(v) if case_vars.contains(v) => var_map.push((i, v.clone())),
-                        Term::Var(_) | Term::Wildcard | Term::Actor | Term::DecidedAt => {}
-                    }
-                }
-                occurrences.push(Occurrence {
-                    predicate: predicate.clone(),
-                    guards,
-                    var_map,
-                });
-            }
-            NodeKind::Call(name, _) | NodeKind::ValueCall(name, _) => {
-                widening.get_or_insert_with(|| Widening::UnfollowedCall(name.clone()));
-                calls = true;
-            }
-            NodeKind::Grid(binder) => {
-                if let Term::Var(v) = binder
-                    && case_vars.contains(v)
-                {
-                    widening.get_or_insert_with(|| Widening::ScopeReadsBeforeBinding(v.clone()));
-                }
-            }
-            NodeKind::Widens(w) => {
-                widening.get_or_insert(w);
-            }
-            NodeKind::Inert => {}
-        });
-        if widening.is_none() {
-            let frame: Frame = case_vars
-                .iter()
-                .map(|v| (v.clone(), Traced::Case(v.clone())))
-                .collect();
-            if let Some(v) = antecedent_scope_read(&inv.body, &frame, None, &mut BTreeSet::new()) {
-                widening = Some(Widening::ScopeReadsBeforeBinding(v));
-            }
-        }
-        Self {
-            occurrences,
-            widening,
-            footprint: if calls { None } else { footprint_of(inv, &[]) },
-            written_out: None,
-            split: split.is_some(),
-        }
+        Self::of_body(inv, &inv.body, &[])
     }
 
     /// The plan following the body's defined calls. A call carries a case
