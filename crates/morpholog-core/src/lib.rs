@@ -111,7 +111,7 @@ pub use explain::{
 pub use guarantees::{Guarantee, guarantees, render_guarantees};
 pub use impact::{Bounding, Impact, ImpactPlan, Widening};
 pub use ir::{
-    ArgDecl, ArithOp, Builtin, Claim, CompareOp, DeclaredKind, Definition, DefinitionBody,
+    ArgDecl, ArithOp, Arity, Builtin, Claim, CompareOp, DeclaredKind, Definition, DefinitionBody,
     DefinitionName, DefinitionOrigin, DerivedClaim, DerivedValue, Discipline, ExtremumOp, Intent,
     IntentDecl, IntentName, Invariant, InvariantName, InvariantOrigin, LiteralDecimal, LoopBinding,
     OrderedDomain, PredicateArgKind, PredicateDecl, PredicateName, Program, Prop, RuleName, Stmt,
@@ -122,14 +122,14 @@ pub use lint::{
     client_refuses_name, lints, shared_writer_lints,
 };
 pub use prepared::PreparedProgram;
-pub use propose::{
-    BindOneOutcome, Compared, ForEachIterationTrace, ForIterationTrace, Outcome, RejectionReason,
-    RequireOutcome, StagedDelta, SubjectSource, TraceEntry, TracedProposal, Transition,
-    WitnessBinding, finish_staged_delta_with,
-};
 #[cfg(any(test, feature = "measure"))]
 #[doc(hidden)]
-pub use propose::{Decided, decide_staged_delta_with};
+pub use propose::decide_staged_delta_with;
+pub use propose::{
+    BindOneOutcome, Compared, Decided, ForEachIterationTrace, ForIterationTrace, Outcome,
+    RejectionReason, RequireOutcome, StagedDelta, SubjectSource, TraceEntry, TracedProposal,
+    Transition, WitnessBinding, finish_staged_delta_with,
+};
 pub use reads::{
     Key, KeyedPattern, KnownTerm, Link, MAX_ELEMENT_KEYS, ReadFilter, ReadPlan, Row, WholeRead,
 };

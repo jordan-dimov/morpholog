@@ -59,6 +59,13 @@ for f in api/*.txt; do
     fi
 done
 
+# A public function whose result cannot be named is no use to a caller. Each
+# crate is checked alone and with its default features: another crate's
+# features, or a test's, would export the name and hide it.
+for crate in "${CRATES[@]}"; do
+    cargo rustc -q -p "$crate" --lib --locked -- -D unnameable_types
+done
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p api
