@@ -1081,8 +1081,9 @@ class GateRejection(FailedGate):
     # that fails for two rows is here twice. At most 100. Two may fail for
     # one reason, and to mend them all may not be enough.
     also_refused: list[FailedGate] = field(default_factory=list)
-    # The search for those stopped early, at the hundredth or at an error.
-    # It does not say that more would be found.
+    # Some of the act was not looked at for those: past the hundredth, past
+    # an error, or past a time window longer than its gate allows. It does
+    # not say that more would be found.
     also_refused_cut: bool = False
 
     @classmethod

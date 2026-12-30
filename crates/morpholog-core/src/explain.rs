@@ -114,8 +114,9 @@ pub struct GateRejection {
     /// enough. Empty for a repeated `emit`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also_refused: Vec<GateRejection>,
-    /// The search for those stopped before the end of the body, at the
-    /// hundredth or at an error. It does not say that more would be found.
+    /// Some of the body was not looked at for those: past the hundredth,
+    /// past an error, or past a window longer than its gate allows. It does
+    /// not say that more would be found.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub also_refused_cut: bool,
 }
@@ -321,7 +322,9 @@ impl Explanation {
                             push_gate(&mut s, "This gate fails too", other);
                         }
                         if gate.also_refused_cut {
-                            s.push_str("\nThe search for other failing gates stopped early.\n");
+                            s.push_str(
+                                "\nSome of the act was not looked at for other failing gates.\n",
+                            );
                         }
                     }
                     Rejection::Invariant(inv) => {

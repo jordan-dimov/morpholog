@@ -244,8 +244,10 @@ Read-only. Exit code is always zero on a parsed-and-validated programme, whether
 **Every gate that fails, not only the first.** An act is refused by the first gate that fails. When that is a `require`, or a `bind` that found nothing, the explanation carries `also_refused`: the act's other gates that fail on the same state and arguments, in the order the act meets them, each with its own witness and compared values. A gate that fails for two rows of a list is there twice, and `index` in the witness says which row. So a form can show every problem at once.
 
 - After a `require` that fails, the act is read on. After a `bind` that finds nothing, the rest of its block is not, because it may use the names the `bind` would have given; the next row of a loop is. A block that ends this way inside an `if` ends the block around it too.
+- A statement that raises an error, such as a division by zero, ends its block in the same way.
+- A `require` on the length of a time window also limits how many `periods(...)` the act may lay out. When it fails, its block is read only as far as the next statement that lays them out.
 - Two entries may have one cause, and mending all of them may not be enough: a rule on the record is checked only once every gate holds. A refusal by such a rule, or by a repeated `emit`, has no list.
-- The list stops at 100 entries, or at an error such as a division by zero. `also_refused_cut` is then `true`. It says the search stopped, not that there is more to find.
+- The list holds at most 100 entries. When it is full, or an error or a refused time window left part of the act unread, `also_refused_cut` is `true`. It says that something was not looked at, not that there is more to find.
 - With `--acts`, the refused act has the list. The acts after it are not judged.
 - Only an explanation has it. `rejected`, the rejection record and evidence packs name the deciding gate alone, as before.
 

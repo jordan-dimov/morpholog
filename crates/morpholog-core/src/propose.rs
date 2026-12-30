@@ -376,20 +376,19 @@ pub(crate) fn bind_item(
 }
 
 /// Bind what a loop over claims leaves to `claim`: each name with no value
-/// yet, the last where it is written twice.
-pub(crate) fn bind_claim(args: &[Term], claim: &ClaimInstance, bindings: &mut Bindings) {
-    let found: Vec<(&Var, &EvalValue)> = args
-        .iter()
-        .zip(&claim.args)
-        .filter_map(|(term, value)| match term {
-            Term::Var(name) if !bindings.contains_key(name) => Some((name, value)),
-            Term::Var(_) | Term::Wildcard | Term::Literal(_) | Term::Actor | Term::DecidedAt => {
-                None
-            }
-        })
-        .collect();
-    for (name, value) in found {
-        bindings.insert(name.clone(), Bound::from(value.clone()));
+/// in `outer`, the last where it is written twice.
+pub(crate) fn bind_claim(
+    args: &[Term],
+    claim: &ClaimInstance,
+    outer: &Bindings,
+    bindings: &mut Bindings,
+) {
+    for (term, value) in args.iter().zip(&claim.args) {
+        if let Term::Var(name) = term
+            && !outer.contains_key(name)
+        {
+            bindings.insert(name.clone(), Bound::from(value.clone()));
+        }
     }
 }
 
@@ -1447,7 +1446,7 @@ pub(crate) fn execute_stmt(
             for claim in claims {
                 crate::state::tally::binding_copy(outer.len());
                 bindings.clone_from(&outer);
-                bind_claim(args, &claim, bindings);
+                bind_claim(args, &claim, &outer, bindings);
                 let mut entries: Vec<TraceEntry> = vec![];
                 let ran = run_block(
                     vocabulary,

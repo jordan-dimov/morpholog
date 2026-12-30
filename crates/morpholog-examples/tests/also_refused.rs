@@ -8,7 +8,7 @@ use morpholog_core::{
     EvalValue, Explanation, GateKind, GateRejection, Rejection, State, Subject, Transition, Verdict,
 };
 use morpholog_surface::parse_program;
-use morpholog_test_support::{coll, explain, fresh};
+use morpholog_test_support::{coll, explain, fresh, ts};
 
 const PREDICATES: &str = "program gates
 predicate Item(serial: Subject, part: Subject)
@@ -234,7 +234,11 @@ fn a_later_error_stops_the_search_and_is_owned_up_to() {
         let refused = gate(&explanation);
         assert_eq!(names(refused), expected);
         assert!(refused.also_refused_cut);
-        assert!(explanation.render().contains("stopped early"));
+        assert!(
+            explanation
+                .render()
+                .contains("Some of the act was not looked at")
+        );
     }
 }
 
@@ -325,12 +329,156 @@ transformation note(serial):
     assert_eq!(names(gate(&run(&["act"])[0])), ["noted"]);
 }
 
-/// Bodies of every kind of statement but a loop, built from a number. Take
+/// An error in one row ends that row. The other rows and what follows the
+/// loop are judged, and the answer says that something was not.
+#[test]
+fn an_error_in_a_row_ends_that_row_alone() {
+    let rows = [0, 4, 0, 5].map(|n| coll(vec![dec(n)]));
+    let explanation = explained(
+        "transformation act(items: Collection(n: Decimal)):
+    require first: 1 = 2
+    for (n) in items:
+        let ratio = 1 / n
+        require whole: 1 <= ratio
+    require last: 2 = 3
+",
+        vec![coll(rows.to_vec())],
+        &[],
+    );
+    let refused = gate(&explanation);
+    assert_eq!(names(refused), ["first", "whole", "whole", "last"]);
+    assert_eq!(value(&refused.also_refused[0], "n"), (dec(4), Some(1)));
+    assert_eq!(value(&refused.also_refused[1], "n"), (dec(5), Some(3)));
+    assert!(refused.also_refused_cut);
+}
+
+/// The witness holds the row as it was when the gate failed, whatever a
+/// later `let` calls by the same name: in the row itself, in a loop
+/// around it, or in a branch.
+#[test]
+fn a_name_given_again_later_is_not_the_witness() {
+    let rows = [1, 2].map(|n| coll(vec![dec(n)]));
+    let explanation = explained(
+        "transformation act(outer: Collection(n: Decimal), inner: Collection(m: Decimal)):
+    require first: 1 = 2
+    for (n) in outer:
+        for (m) in inner:
+            require negative: n + m < 0
+            let m = 98
+            let n = 97
+        if 0 < n:
+            require small: n < 0
+            let n = 96
+        let n = 99
+        require after: n < 0
+",
+        vec![coll(rows.to_vec()), coll(vec![coll(vec![dec(7)])])],
+        &[],
+    );
+    let refused = gate(&explanation);
+    let row = ["negative", "small", "after"];
+    assert_eq!(names(refused), [&["first"][..], &row, &row].concat());
+    for (at, n) in [(0, 1), (3, 2)] {
+        let index = Some(at / 3);
+        let failed = &refused.also_refused[at..at + 3];
+        assert_eq!(value(&failed[0], "n"), (dec(n), index));
+        assert_eq!(value(&failed[0], "m"), (dec(7), Some(0)));
+        assert_eq!(value(&failed[1], "n"), (dec(n), index));
+        assert_eq!(value(&failed[2], "n"), (dec(99), index));
+        for one in failed {
+            let sum = one.compared.as_ref().map(|c| c.left.clone());
+            let named = value(one, "n").0;
+            let expected = if one.rule.as_deref() == Some("negative") {
+                dec(n + 7)
+            } else {
+                named
+            };
+            assert_eq!(sum, Some(expected), "{one:?}");
+        }
+    }
+}
+
+/// A grid of periods may be laid out only behind a gate on its window's
+/// length. Past such a gate that failed none is, however it is written.
+/// The two hours here hold 7,200 seconds, and none of them is judged.
+#[test]
+fn a_window_that_was_refused_is_not_laid_out() {
+    let ticks = "periods(starts_at, ends_at, duration(PT1S))";
+    let absent = "not Seen(at)";
+    for grid in [
+        format!("for at in {ticks}:\n        require tick: {absent}"),
+        format!("let all = {ticks}\n    for at in all:\n        require tick: {absent}"),
+        format!("require ticks: forall at in {ticks}: Seen(at)"),
+        format!("if 1 = 1:\n        for at in {ticks}:\n            require tick: {absent}"),
+    ] {
+        let run = |hours: &str| {
+            let source = format!(
+                "program windows
+predicate Seen(at: Timestamp)
+transformation act(starts_at: Timestamp, ends_at: Timestamp, n: Decimal):
+    require bounded: ends_at - starts_at no_longer_than duration(PT1H)
+    require small: n < 0
+    {grid}
+    require last: n < 1
+"
+            );
+            let program = parse_program(&source).unwrap_or_else(|e| panic!("{e:?}\n{source}"));
+            let transition = Transition {
+                transformation_name: "act".into(),
+                args: vec![ts("2026-01-01T00:00:00Z"), ts(hours), dec(5)],
+                actor: Subject::from("ann"),
+                decided_at: None,
+            };
+            explain(&program, &transition, &State::default(), &mut fresh())
+        };
+        let refused = run("2026-01-01T02:00:00Z");
+        assert_eq!(names(gate(&refused)), ["bounded", "small"], "{grid}");
+        assert!(gate(&refused).also_refused_cut, "{grid}");
+        // Within its bound the grid is laid out, and the act read on.
+        let within = run("2026-01-01T00:00:03Z");
+        assert_eq!(names(gate(&within)).last(), Some(&"last"), "{grid}");
+        assert!(!gate(&within).also_refused_cut, "{grid}");
+    }
+}
+
+/// The bound is one row's own: another row is read whole.
+#[test]
+fn a_window_refused_in_one_row_leaves_the_others() {
+    let source = "program windows
+predicate Seen(at: Timestamp)
+transformation act(windows: Collection(starts_at: Timestamp, ends_at: Timestamp)):
+    for (starts_at, ends_at) in windows:
+        require bounded: ends_at - starts_at no_longer_than duration(PT2S)
+        for at in periods(starts_at, ends_at, duration(PT1S)):
+            require seen: Seen(at)
+    require last: 1 = 2
+";
+    let program = parse_program(source).expect("the programme parses");
+    let window = |from: &str, until: &str| {
+        coll(vec![
+            ts(&format!("2026-01-01T00:00:{from}Z")),
+            ts(&format!("2026-01-01T00:00:{until}Z")),
+        ])
+    };
+    let transition = Transition {
+        transformation_name: "act".into(),
+        args: vec![coll(vec![window("00", "30"), window("40", "42")])],
+        actor: Subject::from("ann"),
+        decided_at: None,
+    };
+    let explanation = explain(&program, &transition, &State::default(), &mut fresh());
+    let refused = gate(&explanation);
+    assert_eq!(names(refused), ["bounded", "seen", "seen", "last"]);
+    assert!(refused.also_refused_cut);
+}
+
+/// Bodies of every kind of statement, built from a number, with a loop
+/// over one row and names given again. Take
 /// the refusing gate out and propose again: the act is refused next by the
 /// next gate in the list, for the same case, until nothing refuses it.
 #[test]
 fn the_list_is_what_refuses_as_each_gate_is_taken_out() {
-    let mut met = [0usize; 4];
+    let mut met = [0usize; 5];
     for seed in 0..600u64 {
         let mut body = generated(seed);
         let claims = [
@@ -339,8 +487,15 @@ fn the_list_is_what_refuses_as_each_gate_is_taken_out() {
             ("Item", vec![subj("s"), subj("a")]),
         ];
         let run = |body: &[String]| {
-            let text = format!("transformation act(p, n: Decimal):\n{}\n", body.join("\n"));
-            explained(&text, vec![subj("a"), dec(5)], &claims)
+            let text = format!(
+                "transformation act(p, n: Decimal, items: Collection(r: Decimal)):\n{}\n",
+                body.join("\n")
+            );
+            explained(
+                &text,
+                vec![subj("a"), dec(5), coll(vec![coll(vec![dec(4)])])],
+                &claims,
+            )
         };
         let first = run(&body);
         let Verdict::Rejected(Rejection::Gate(whole)) = &first.verdict else {
@@ -352,6 +507,7 @@ fn the_list_is_what_refuses_as_each_gate_is_taken_out() {
             .collect();
         listed[0].also_refused.clear();
         listed[0].also_refused_cut = false;
+        let mut ended = false;
         for (at, expected) in listed.iter().enumerate() {
             let now = run(&body);
             let mut refused = gate(&now).clone();
@@ -365,12 +521,28 @@ fn the_list_is_what_refuses_as_each_gate_is_taken_out() {
             );
             let name = expected.rule.as_deref().expect("every gate is named");
             if expected.statement_kind == GateKind::BindOne {
-                assert_eq!(
-                    at + 1,
-                    listed.len(),
-                    "seed {seed}: a failed bind is the last"
-                );
+                let place = body
+                    .iter()
+                    .position(|line| line.contains(&format!("bind {name}:")))
+                    .expect("the bind is in the body");
+                let in_a_loop = body[place].starts_with("        ")
+                    && body[..place]
+                        .iter()
+                        .rfind(|line| !line.starts_with("        "))
+                        .is_some_and(|line| line.starts_with("    for "));
+                if in_a_loop {
+                    // The row ends here and the act goes on.
+                    let rest = body[place..]
+                        .iter()
+                        .take_while(|line| line.starts_with("        "))
+                        .count();
+                    body.drain(place..place + rest);
+                    met[4] += 1;
+                    continue;
+                }
+                assert_eq!(at + 1, listed.len(), "seed {seed}: its block is the last");
                 met[0] += 1;
+                ended = true;
                 break;
             }
             let line = body
@@ -381,10 +553,7 @@ fn the_list_is_what_refuses_as_each_gate_is_taken_out() {
             *line = format!("{}admit Note(#{name})", " ".repeat(indent));
             met[1] += usize::from(at > 0);
         }
-        if listed
-            .last()
-            .is_some_and(|g| g.statement_kind == GateKind::Require)
-        {
+        if !ended {
             match run(&body).verdict {
                 Verdict::Admissible => assert!(!whole.also_refused_cut, "seed {seed}"),
                 Verdict::Rejected(Rejection::Error(_)) => {
@@ -399,7 +568,7 @@ fn the_list_is_what_refuses_as_each_gate_is_taken_out() {
             met[3] += 1;
         }
     }
-    assert!(met.iter().all(|&n| n > 20), "each ending is met: {met:?}");
+    assert!(met.iter().all(|&n| n > 10), "each ending is met: {met:?}");
 }
 
 fn generated(seed: u64) -> Vec<String> {
@@ -418,7 +587,7 @@ fn generated(seed: u64) -> Vec<String> {
         let indent = if inner.is_some() { "        " } else { "    " };
         let name = names[pick(names.len() as u64) as usize].clone();
         let part = ["a", "b", "c"][pick(3) as usize];
-        let line = match pick(12) {
+        let line = match pick(14) {
             0..=3 => format!("require g{k}: {name} < {}", pick(9)),
             4 => format!("require g{k}: Limit(#{part}, m{k}) and {name} <= m{k}"),
             5 => format!("require g{k}: not Item(#s, #{part})"),
@@ -436,9 +605,15 @@ fn generated(seed: u64) -> Vec<String> {
             }
             9 => format!("retract Limit(#{part}, _)"),
             10 => format!("emit Told(#t{k})"),
+            11 => format!("let {name} = {name} + {}", pick(6)),
             _ if inner.is_none() && k < 7 => {
-                lines.push(format!("    if {name} < {}:", pick(9)));
                 inner = Some((k + 2, names.len()));
+                if pick(2) == 0 {
+                    lines.push(format!("    if {name} < {}:", pick(9)));
+                } else {
+                    lines.push(format!("    for (r{k}) in items:"));
+                    names.push(format!("r{k}"));
+                }
                 format!("        admit Note(#n{k})")
             }
             _ => format!("let s{k} = new Subject()"),

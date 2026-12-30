@@ -738,7 +738,7 @@
               "items": { "$ref": "#/$defs/missing_claim" }
             },
             "also_refused": { "description": "The other gates of the act that fail on this state and these arguments, in the order the body meets them, one entry for each failure.", "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/failed_gate" } },
-            "also_refused_cut": { "description": "The search for other failing gates stopped before the end of the act, at the hundredth or at an error. It does not say that more would be found.", "const": true }
+            "also_refused_cut": { "description": "Some of the act was not looked at for other failing gates: past the hundredth, past an error, or past a time window longer than its gate allows. It does not say that more would be found.", "const": true }
           }
         },
         {
