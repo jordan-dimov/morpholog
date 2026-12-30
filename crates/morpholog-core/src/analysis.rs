@@ -141,7 +141,14 @@ pub(crate) fn predicates_referenced_by_value(
     definitions: &[Definition],
     out: &mut BTreeSet<PredicateName>,
 ) {
-    let definitions = DefinitionTable::new(definitions);
+    value_refs(expr, DefinitionTable::new(definitions), out);
+}
+
+pub(crate) fn value_refs(
+    expr: &ValueExpr,
+    definitions: DefinitionTable<'_>,
+    out: &mut BTreeSet<PredicateName>,
+) {
     let seen = &mut BTreeSet::new();
     walk_value(expr, &mut |n| collect_refs(n, definitions, seen, out));
 }

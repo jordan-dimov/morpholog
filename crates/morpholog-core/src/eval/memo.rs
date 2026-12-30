@@ -290,7 +290,7 @@ impl<'p> Memo<'p> {
         }
         if let Some(answer) = facts.shape.as_ref().and_then(|shape| {
             let group = self.group(slot, &facts.mentions, shape, ctx)?;
-            let answer = shape.answer(&group, ctx.bindings)?;
+            let answer = shape.answer(&group, ctx)?;
             self.probes_answered.set(self.probes_answered.get() + 1);
             Some(answer)
         }) {
@@ -367,7 +367,7 @@ impl<'p> Memo<'p> {
         let (slot, facts) = self.entry(&count, ctx);
         let shape = facts.shape.as_ref()?;
         let group = self.group(slot, &facts.mentions, shape, ctx)?;
-        let holds = shape.any_before(&group, ctx.bindings)?;
+        let holds = shape.any_before(&group, ctx)?;
         self.probes_answered.set(self.probes_answered.get() + 1);
         Some(holds)
     }
