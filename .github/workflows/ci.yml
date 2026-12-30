@@ -238,9 +238,9 @@ jobs:
   test-adapter:
     name: test (adapter, postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
-    # Healthy runs reach ten minutes, mostly building and running the
+    # A run takes 11 to 20 minutes, mostly building and running the
     # adapter suite; the limit is for a hang, not for a slow runner.
-    timeout-minutes: 20
+    timeout-minutes: 35
 
     strategy:
       fail-fast: false
@@ -423,9 +423,9 @@ jobs:
     # pull request.
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    # A normal run takes about five minutes. The disk clean-up below
-    # has taken eleven on a slow runner, so the limit leaves room for it.
-    timeout-minutes: 25
+    # A run takes 17 to 25 minutes, since a slow runner needs over half as
+    # long again for the same tests. The disk clean-up below can add more.
+    timeout-minutes: 40
 
     services:
       postgres:
