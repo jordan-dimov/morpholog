@@ -584,3 +584,100 @@ transformation open(day):
     .unwrap();
     assert_eq!(recorded, (3, 3));
 }
+
+const APART: &str = r#"
+program an_act_apart_from_the_rule
+predicate Held(x: Subject)
+predicate Backing(x: Subject, by: Subject)
+predicate Share(x: Subject, n: Decimal)
+predicate Aside(x: Subject)
+define backed(x):
+    Backing(x, by)
+invariant held_is_backed:
+    Held(x) implies backed(x)
+invariant a_share_divides:
+    Share(x, n) implies 10 / n >= 1
+transformation aside(x):
+    admit Aside(x)
+transformation drop_backing(x, by):
+    retract Backing(x, by)
+transformation share(x, n):
+    admit Share(x, n)
+"#;
+
+/// A batch loads once for every act. The first act cannot touch the rule
+/// and a later one reaches it by a retraction alone, through the condition
+/// the rule names, so the batch must hold the rule's claims for the later
+/// act. The interpreter checks every rule here, and each answer is the
+/// kernel's over the whole record: the rule, its witness, or its error.
+#[tokio::test]
+async fn a_later_act_finds_the_rule_the_first_act_could_not_touch() {
+    let program = parse_program(APART).unwrap();
+    let prepared = || morpholog_core::PreparedProgram::new(program.clone()).unwrap();
+    let pg = PgProgram::interpreted(prepared());
+    let claim = |predicate: &str, args: &[EvalValue]| ClaimInstance {
+        predicate: predicate.into(),
+        args: args.to_vec(),
+    };
+    let held = [
+        claim("Held", &[subj("a")]),
+        claim("Held", &[subj("b")]),
+        claim("Backing", &[subj("a"), subj("p")]),
+        claim("Backing", &[subj("b"), subj("q")]),
+    ];
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    seed_claims(&pool, &held).await;
+
+    let transition = |name: &str, args: Vec<EvalValue>| Transition {
+        transformation_name: name.into(),
+        args,
+        actor: Subject::from("alex"),
+        decided_at: None,
+    };
+    let aside = || act("aside", vec![subj("z")]);
+    let drop_b = transition("drop_backing", vec![subj("b"), subj("q")]);
+    let whole = prepared().explain(
+        &drop_b,
+        &State::from_claims(held.to_vec()),
+        &mut morpholog_test_support::differential::same_subjects(),
+    );
+    assert_eq!(refused_by(&whole).as_deref(), Some("held_is_backed"));
+
+    let explained = explain(&pool, &pg, &[aside(), Proposal::gateway(&drop_b)]).await;
+    assert_eq!(explained.len(), 2);
+    assert_eq!(refused_by(&explained[0]), None);
+    assert_eq!(explained[1].verdict, whole.verdict);
+
+    let outcome = propose_all_against_pg(&pool, &pg, &[aside(), Proposal::gateway(&drop_b)])
+        .await
+        .unwrap();
+    let PgAtomicOutcome::Rejected {
+        act: row,
+        rule,
+        witness,
+        ..
+    } = outcome
+    else {
+        panic!("the retraction leaves `b` held and unbacked: {outcome:?}");
+    };
+    assert_eq!((row, rule.as_deref()), (2, Some("held_is_backed")));
+    assert_eq!(witness, [WitnessBinding::new("x".into(), subj("b"))]);
+
+    let nothing_to_divide = transition("share", vec![subj("a"), dec(0)]);
+    let raised = propose_all_against_pg(
+        &pool,
+        &pg,
+        &[aside(), Proposal::gateway(&nothing_to_divide)],
+    )
+    .await;
+    let whole = prepared().propose(
+        &nothing_to_divide,
+        &State::from_claims(held.to_vec()),
+        &mut morpholog_test_support::differential::same_subjects(),
+    );
+    match (raised, whole) {
+        (Err(PgError::Kernel(raised)), Err(whole)) => assert_eq!(raised, whole),
+        other => panic!("both divide by zero: {other:?}"),
+    }
+}

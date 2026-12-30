@@ -340,6 +340,21 @@ impl ImpactPlan {
         }
     }
 
+    /// Whether a change to `predicate` can touch the invariant. Where it
+    /// answers false of everything an act writes, [`Self::classify`] finds
+    /// that act's delta `Untouched`, so its claims need not be loaded.
+    pub fn may_read(&self, predicate: &PredicateName) -> bool {
+        if self.widening.is_some() {
+            return self
+                .footprint
+                .as_ref()
+                .is_none_or(|footprint| footprint.contains(predicate));
+        }
+        self.occurrences
+            .iter()
+            .any(|occ| occ.predicate == *predicate)
+    }
+
     /// The cases the delta can affect.
     pub fn classify(&self, asserted: &[ClaimInstance], retracted: &[ClaimInstance]) -> Impact {
         // Nothing changed, so nothing is affected, whatever the body holds.
@@ -350,16 +365,14 @@ impl ImpactPlan {
             // A delta outside everything the body reads changes no claim
             // the body can see, so the truth it had over the pre-state is
             // its truth over the candidate, whatever the shape.
-            let outside = self.footprint.as_ref().is_some_and(|footprint| {
-                asserted
-                    .iter()
-                    .chain(retracted)
-                    .all(|claim| !footprint.contains(&claim.predicate))
-            });
-            return if outside {
-                Impact::Untouched
-            } else {
+            let touched = asserted
+                .iter()
+                .chain(retracted)
+                .any(|claim| self.may_read(&claim.predicate));
+            return if touched {
                 Impact::Unbounded
+            } else {
+                Impact::Untouched
             };
         }
         // Occurrence order, each case once. A delta names few cases, so

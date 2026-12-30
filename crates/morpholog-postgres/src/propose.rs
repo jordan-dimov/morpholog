@@ -8,7 +8,7 @@ use crate::sql_quote::quote_literal;
 use crate::txn::{LoginRole, begin_authorised_proposal_tx};
 use morpholog_core::{
     Admission, ClaimInstance, Compared, Definition, EffectiveDelta, EvalError, EvalValue,
-    IntentInstance, Invariant, InvariantName, Key, MAX_ELEMENT_KEYS, PredicateName,
+    ImpactPlan, IntentInstance, Invariant, InvariantName, Key, MAX_ELEMENT_KEYS, PredicateName,
     PreparedProgram, Program, ReadFilter, ReadPlan, RejectionReason, RuleName, StagedDelta, State,
     Subject, SubjectSource, TraceEntry, TracedProposal, Transformation, TransformationName,
     Transition, WitnessBinding, execution,
@@ -521,6 +521,7 @@ async fn propose_against_pg_run_pausing(
 
     let scope = load_scope(
         prepared.program(),
+        prepared.impact_plans(),
         &plan.keys,
         transformation,
         transition,
@@ -696,9 +697,10 @@ async fn body_refusal(
     steps: &[DeltaStep],
 ) -> Result<Refused, PgError> {
     let (transformation, _, _) = resolve(prepared, &transition.transformation_name)?;
-    let program = prepared.program();
-    let wider = describing_scope(program, keys, transformation, transition, Reads::BODY);
-    if wider == load_scope(program, keys, transformation, transition, Reads::BODY) {
+    let (program, impact) = (prepared.program(), prepared.impact_plans());
+    let reads = Reads::BODY;
+    let wider = describing_scope(program, impact, keys, transformation, transition, reads);
+    if wider == load_scope(program, impact, keys, transformation, transition, reads) {
         return Ok(Refused {
             reason,
             state: None,
@@ -815,6 +817,7 @@ pub(crate) async fn propose_against_pg_with_trace_inner(
     // Always interpreted, so the trace shows the specification's own steps.
     let scope = describing_scope(
         prepared.program(),
+        prepared.impact_plans(),
         &plan.keys,
         transformation,
         transition,
@@ -1696,23 +1699,38 @@ impl LoadScope {
 /// - every predicate the body reads, keyed by the coordinates its
 ///   patterns fix before the body runs (see [`morpholog_core::ReadPlan`]),
 ///   or whole when a pattern fixes none;
-/// - with [`Reads::BodyAndInvariants`], also every predicate the
-///   invariants reference, whole, and every predicate the body admits,
-///   keyed the same way (the interpreter decides from its state whether
-///   an admit changed anything).
+/// - every predicate read by an invariant the interpreter checks, whole,
+///   where the body writes something that can touch that invariant. The
+///   kernel skips an invariant the delta leaves untouched, so one the body
+///   cannot touch is never evaluated;
+/// - with [`Reads::BodyAndInvariants`], where the interpreter checks every
+///   invariant, also every predicate the body admits, keyed as the body's
+///   reads are (it decides from its state whether an admit changed
+///   anything).
+///
+/// `impact` is the programme's impact plans, one per invariant, in order.
 ///
 /// The promise is equivalence: proposing against this projection decides
 /// as against full state, pinned by the scope differential. What a
 /// refusal says takes [`describing_scope`].
 pub(crate) fn load_scope(
     program: &Program,
+    impact: &[ImpactPlan],
     keys: &UniqueKeys,
     transformation: &Transformation,
     transition: &Transition,
     reads: Reads<'_>,
 ) -> LoadScope {
     let plan = ReadPlan::of(transformation, &program.definitions);
-    scope_of_plan(&plan, program, keys, transformation, transition, reads)
+    scope_of_plan(
+        &plan,
+        program,
+        impact,
+        keys,
+        transformation,
+        transition,
+        reads,
+    )
 }
 
 /// [`load_scope`] of a programme that has no plan.
@@ -1724,25 +1742,46 @@ pub(crate) fn compute_load_scope(
     reads: Reads<'_>,
 ) -> LoadScope {
     let keys = UniqueKeys::of(program);
-    load_scope(program, &keys, transformation, transition, reads)
+    let impact = impact_plans(program);
+    load_scope(program, &impact, &keys, transformation, transition, reads)
+}
+
+/// The impact plans of a programme that has not been prepared.
+#[cfg(test)]
+pub(crate) fn impact_plans(program: &Program) -> Vec<ImpactPlan> {
+    program
+        .invariants
+        .iter()
+        .map(|inv| ImpactPlan::with_definitions(inv, &program.definitions))
+        .collect()
 }
 
 /// [`load_scope`] for a load a refusal is described from: it also
 /// holds every row matched before the conjunct that fails.
 pub(crate) fn describing_scope(
     program: &Program,
+    impact: &[ImpactPlan],
     keys: &UniqueKeys,
     transformation: &Transformation,
     transition: &Transition,
     reads: Reads<'_>,
 ) -> LoadScope {
     let plan = ReadPlan::in_order(transformation, &program.definitions);
-    scope_of_plan(&plan, program, keys, transformation, transition, reads)
+    scope_of_plan(
+        &plan,
+        program,
+        impact,
+        keys,
+        transformation,
+        transition,
+        reads,
+    )
 }
 
 fn scope_of_plan(
     plan: &ReadPlan,
     program: &Program,
+    impact: &[ImpactPlan],
     keys: &UniqueKeys,
     transformation: &Transformation,
     transition: &Transition,
@@ -1760,18 +1799,24 @@ fn scope_of_plan(
     for (predicate, filter) in &plan.reads {
         scope.add(predicate.clone(), resolve(filter));
     }
-    let interpreted: Vec<&Invariant> = match reads {
+    let interpreted: Vec<usize> = match reads {
         Reads::BodyAndInvariants => {
             for (predicate, filter) in &plan.admits {
                 scope.add(predicate.clone(), resolve(filter));
             }
-            invariants.iter().collect()
+            (0..invariants.len()).collect()
         }
-        Reads::BodyAnd(indices) => indices.iter().map(|i| &invariants[*i]).collect(),
+        Reads::BodyAnd(indices) => indices.to_vec(),
     };
     let mut referenced = std::collections::BTreeSet::new();
-    for inv in interpreted {
-        morpholog_core::predicates_referenced_by_prop(&inv.body, definitions, &mut referenced);
+    if !interpreted.is_empty() {
+        let written = morpholog_core::predicates_written_by(transformation);
+        for i in interpreted {
+            if written.iter().any(|p| impact[i].may_read(p)) {
+                let body = &invariants[i].body;
+                morpholog_core::predicates_referenced_by_prop(body, definitions, &mut referenced);
+            }
+        }
     }
     for predicate in referenced {
         scope.add(predicate, LoadFilter::Whole);

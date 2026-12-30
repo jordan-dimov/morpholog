@@ -3047,6 +3047,7 @@ pub fn morpholog_core::ImpactPlan::body<'a>(&'a self, &'a morpholog_core::Invari
 pub fn morpholog_core::ImpactPlan::bounding(&self) -> morpholog_core::Bounding
 pub fn morpholog_core::ImpactPlan::case_shapes(&self) -> alloc::collections::btree::set::BTreeSet<alloc::collections::btree::set::BTreeSet<morpholog_core::Var>>
 pub fn morpholog_core::ImpactPlan::classify(&self, &[morpholog_core::ClaimInstance], &[morpholog_core::ClaimInstance]) -> morpholog_core::Impact
+pub fn morpholog_core::ImpactPlan::may_read(&self, &morpholog_core::PredicateName) -> bool
 pub fn morpholog_core::ImpactPlan::new(&morpholog_core::Invariant) -> Self
 pub fn morpholog_core::ImpactPlan::with_definitions(&morpholog_core::Invariant, &[morpholog_core::Definition]) -> Self
 impl core::clone::Clone for morpholog_core::ImpactPlan

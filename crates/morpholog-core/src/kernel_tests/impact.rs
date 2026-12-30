@@ -126,6 +126,15 @@ fn assert_never_narrower_over(
                     .collect(),
             );
             let impact = plan.classify(&asserted, &retracted);
+            assert!(
+                impact == Impact::Untouched
+                    || asserted
+                        .iter()
+                        .chain(&retracted)
+                        .any(|c| plan.may_read(&c.predicate)),
+                "{}: {impact:?}, but the plan says nothing written can touch it",
+                inv.name
+            );
             let act =
                 format!("admitting {asserted:?} and retracting {retracted:?} over {pre_claims:?}");
             assert!(
