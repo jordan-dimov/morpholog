@@ -13,6 +13,9 @@
 //! `7.0` are equal to the kernel and different keys here, so a result
 //! never carries another binding's scale.
 //!
+//! A call of a named condition that finds many rows keeps them too, so
+//! the sums that range over one set read the state once.
+//!
 //! A prepared programme numbers its aggregates once (see [`Numbering`]),
 //! so an evaluation finds a node's entry by its number instead of hashing
 //! the node, and learns what the node mentions without walking it.
@@ -24,8 +27,8 @@ use std::sync::Arc;
 
 use crate::definitions::DefinitionTable;
 use crate::fold::{Node, walk_prop, walk_stmt, walk_value};
-use crate::ir::{Program, Prop, Term, Unit, ValueExpr, Var};
-use crate::state::EvalValue;
+use crate::ir::{Definition, DefinitionName, Program, Prop, Term, Unit, ValueExpr, Var};
+use crate::state::{Bindings, EvalValue};
 
 use super::prefix::{Group, Shape, exists_as_count, might_be_ordered, recognise};
 use super::{EvalContext, EvalError};
@@ -195,13 +198,24 @@ pub(crate) struct Memo<'p> {
     /// order. The address saves hashing the node on every call; the node
     /// is compared on a hit, since a freed address can be reused.
     exists: RefCell<HashMap<usize, ExistsEntry>>,
+    /// For each condition, the last call that matched much and what its
+    /// body matched.
+    matches: RefCell<HashMap<DefinitionName, KeptMatches>>,
     computed: Cell<usize>,
+    matches_reused: Cell<usize>,
     groups_built: Cell<usize>,
     probes_answered: Cell<usize>,
 }
 
+type KeptMatches = (Key, Rc<Vec<Bindings>>);
+
 /// An `exists`, and the count it is answered through, if any.
 type ExistsEntry = (Prop, Option<Rc<ValueExpr>>);
+
+/// A call keeps its matches past this many. To keep them costs about an
+/// eighth more than to use each and let it go, so the many small calls a
+/// rule makes, one a case, keep nothing.
+pub(super) const KEEP_OVER: usize = 256;
 
 #[derive(Default)]
 struct Entry {
@@ -339,6 +353,39 @@ impl<'p> Memo<'p> {
         }
     }
 
+    /// What the body of `def` matched, if the call `inside` is the context
+    /// of is the one kept. A body sees nothing but the call's own values
+    /// and the state, so those are the key.
+    pub(crate) fn matches(
+        &self,
+        def: &Definition,
+        inside: &EvalContext<'_>,
+    ) -> Option<Rc<Vec<Bindings>>> {
+        let kept = self.matches.borrow();
+        let (call, matches) = kept.get(&def.name)?;
+        if *call != key(&def.parameters, inside, &[]) {
+            return None;
+        }
+        self.matches_reused.set(self.matches_reused.get() + 1);
+        Some(Rc::clone(matches))
+    }
+
+    /// Keep a call's matches in place of the last the condition kept: a
+    /// rule that calls it for a thousand cases holds one case's rows.
+    pub(crate) fn keep_matches(
+        &self,
+        def: &Definition,
+        inside: &EvalContext<'_>,
+        matches: Vec<Bindings>,
+    ) -> Rc<Vec<Bindings>> {
+        let matches = Rc::new(matches);
+        self.matches.borrow_mut().insert(
+            def.name.clone(),
+            (key(&def.parameters, inside, &[]), Rc::clone(&matches)),
+        );
+        matches
+    }
+
     /// Whether `exists` holds, answered from the sorted group of the
     /// count it asks, or `None` for the direct path.
     pub(crate) fn exists(&self, exists: &Prop, ctx: &EvalContext<'_>) -> Option<bool> {
@@ -410,6 +457,12 @@ impl<'p> Memo<'p> {
         self.computed.get()
     }
 
+    /// How many calls were answered by matches already kept.
+    #[cfg(test)]
+    pub(crate) fn matches_reused(&self) -> usize {
+        self.matches_reused.get()
+    }
+
     /// How many sorted groups it built, and how many sums they answered.
     #[cfg(test)]
     pub(crate) fn prefix_work(&self) -> (usize, usize) {
@@ -444,7 +497,8 @@ mod tests {
     use crate::eval::{EvalContext, eval_value, find_matches};
     use crate::ir::{Definition, Prop, ValueExpr};
     use crate::ir_builder::{
-        add, and, claim, definition, eq, forall, le, or, params, pre, sum, term, var, wildcard,
+        add, and, claim, defined, definition, eq, forall, le, or, params, pre, sum, term, var,
+        wildcard,
     };
     use crate::state::{Bindings, Bound, ClaimInstance, EvalValue, State};
 
@@ -815,5 +869,179 @@ mod tests {
         let definitions = [reach];
         assert!(holds(&rule, &state, &definitions, false).0);
         assert!(holds(&rule, &state, &definitions, true).0);
+    }
+
+    /// Rows of `R(g, id, q)`: `size` for each group, their figures from
+    /// `first` up.
+    fn grouped(groups: &[(EvalValue, usize)], size: usize) -> Vec<ClaimInstance> {
+        let mut out = Vec::new();
+        for (group, first) in groups {
+            for i in 0..size {
+                let figure = decimal(&(first + i).to_string());
+                out.push(row(
+                    "R",
+                    vec![group.clone(), subject(&format!("r{i}")), figure],
+                ));
+            }
+        }
+        out
+    }
+
+    /// Every prop in turn under one memo, against no memo at all: the same
+    /// bindings in the same order, or the same error. Gives how many calls
+    /// were answered by matches already kept.
+    fn reused(props: &[Prop], state: &State, pre: Option<&State>, defs: &[Definition]) -> usize {
+        let memo = Memo::default();
+        let empty = Bindings::new();
+        for prop in props {
+            let bare = EvalContext::new(state, pre, &empty, None, DefinitionTable::new(defs));
+            let plain = find_matches(prop, &bare).map(in_name_order);
+            let kept = find_matches(prop, &bare.with_memo(&memo)).map(in_name_order);
+            assert_eq!(format!("{kept:?}"), format!("{plain:?}"), "{prop:?}");
+        }
+        memo.matches_reused()
+    }
+
+    fn in_name_order(rows: Vec<Bindings>) -> Vec<std::collections::BTreeMap<String, String>> {
+        let written = |row: Bindings| {
+            row.iter()
+                .map(|(name, value)| (name.to_string(), format!("{:?}", **value)))
+                .collect()
+        };
+        rows.into_iter().map(written).collect()
+    }
+
+    const MANY: usize = super::KEEP_OVER + 1;
+
+    /// `rows(g, id, q)`: the rows of a group.
+    fn rows_of_a_group() -> Definition {
+        definition(
+            "rows",
+            params(&["g", "id", "q"]),
+            claim("R", vec![var("g"), var("id"), var("q")]),
+        )
+    }
+
+    fn rows(g: &str, id: crate::ir::Term, q: crate::ir::Term) -> Prop {
+        defined("rows", vec![crate::ir_builder::subj(g), id, q])
+    }
+
+    /// A second call for the same rows reads what the first found, under
+    /// whatever names it gives them: the same, others, a wildcard, or one
+    /// name twice.
+    #[test]
+    fn a_call_repeated_reads_the_rows_already_found() {
+        let state = State::from_claims(grouped(&[(subject("a"), 0), (subject("b"), 9)], MANY));
+        let defs = [rows_of_a_group()];
+        let a = rows("a", var("id"), var("q"));
+        let same = [
+            a.clone(),
+            a.clone(),
+            rows("a", var("other"), wildcard()),
+            rows("a", var("x"), var("x")),
+        ];
+        assert_eq!(reused(&same, &state, None, &defs), 3);
+        // A value the call gives is part of what it asks.
+        let given = rows("a", var("id"), crate::ir_builder::dec("5"));
+        assert_eq!(reused(&[a.clone(), given], &state, None, &defs), 0);
+        // One result is kept, the last.
+        let b = rows("b", var("id"), var("q"));
+        let turns = [a.clone(), b.clone(), b.clone(), b, a];
+        assert_eq!(reused(&turns, &state, None, &defs), 2);
+    }
+
+    /// A condition that calls itself is kept when it is finished. The call
+    /// inside it reads the rows found so far, which are never kept.
+    #[test]
+    fn a_condition_that_calls_itself_is_kept_whole() {
+        // Three steps out from `n0`, each finding many: each step reads
+        // what the one before it found.
+        let name = |step: usize, i: usize| match step {
+            0 => subject("n0"),
+            _ => subject(&format!("n{step}_{i}")),
+        };
+        let links = (0..3).flat_map(|step| {
+            (0..MANY).map(move |i| row("Link", vec![name(step, i), name(step + 1, i)]))
+        });
+        let state = State::from_claims(links.collect());
+        let defs = [definition(
+            "reaches",
+            params(&["from", "to"]),
+            or(vec![
+                claim("Link", vec![var("from"), var("to")]),
+                and(vec![
+                    defined("reaches", vec![var("from"), var("mid")]),
+                    claim("Link", vec![var("mid"), var("to")]),
+                ]),
+            ]),
+        )];
+        let all = defined("reaches", vec![crate::ir_builder::subj("n0"), var("to")]);
+        let empty = Bindings::new();
+        let ctx = EvalContext::new(&state, None, &empty, None, DefinitionTable::new(&defs));
+        assert_eq!(find_matches(&all, &ctx).unwrap().len(), 3 * MANY);
+        assert_eq!(reused(&[all.clone(), all], &state, None, &defs), 1);
+    }
+
+    /// Few rows are found again, not kept.
+    #[test]
+    fn a_call_that_finds_few_rows_keeps_none() {
+        let few = State::from_claims(grouped(&[(subject("a"), 0)], MANY - 1));
+        let a = rows("a", var("id"), var("q"));
+        assert_eq!(reused(&[a.clone(), a], &few, None, &[rows_of_a_group()]), 0);
+    }
+
+    /// The key is a value as written, as it is for a figure: `7` and
+    /// `7.0` find the same rows, each for itself.
+    #[test]
+    fn a_kept_call_is_asked_again_in_another_spelling() {
+        let state = State::from_claims(grouped(&[(decimal("7"), 0)], MANY));
+        let call = |g: &str| {
+            let g = crate::ir_builder::dec(g);
+            defined("rows", vec![g, var("id"), var("q")])
+        };
+        let calls = [call("7"), call("7.0"), call("7.0"), call("7")];
+        assert_eq!(reused(&calls, &state, None, &[rows_of_a_group()]), 1);
+    }
+
+    /// The rows before an act are not the rows after it.
+    #[test]
+    fn a_kept_call_answers_for_one_state() {
+        let after = State::from_claims(grouped(&[(subject("a"), 0)], MANY));
+        let before = State::from_claims(grouped(&[(subject("a"), 50)], MANY));
+        let some = |q: &str| rows("a", var("id"), var(q));
+        // Before the act the first figure is 50, and after it 0.
+        let holds = |figure: &str| {
+            and(vec![
+                some("q"),
+                eq(term(var("q")), term(crate::ir_builder::dec(figure))),
+            ])
+        };
+        let calls = [holds("0"), pre(holds("0")), pre(holds("50")), holds("0")];
+        let defs = [rows_of_a_group()];
+        assert_eq!(reused(&calls, &after, Some(&before), &defs), 1);
+    }
+
+    /// A body that raises raises on every call, and a call after one that
+    /// raised still finds its rows.
+    #[test]
+    fn a_call_that_raises_keeps_nothing() {
+        let mut claims = grouped(&[(subject("a"), 0), (subject("b"), 0)], MANY);
+        let bad = vec![subject("b"), subject("bad"), subject("no number")];
+        claims.push(row("R", bad));
+        let state = State::from_claims(claims);
+        let defs = [definition(
+            "rows",
+            params(&["g", "id", "q"]),
+            and(vec![
+                claim("R", vec![var("g"), var("id"), var("q")]),
+                le(term(crate::ir_builder::dec("0")), term(var("q"))),
+            ]),
+        )];
+        let (a, b) = (
+            rows("a", var("id"), var("q")),
+            rows("b", var("id"), var("q")),
+        );
+        let turns = [a.clone(), b.clone(), b, a];
+        assert_eq!(reused(&turns, &state, None, &defs), 1);
     }
 }

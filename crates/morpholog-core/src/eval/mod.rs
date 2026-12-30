@@ -588,17 +588,31 @@ fn find_defined_matches(
         )));
     };
     let frame = definition_call_frame(def, args, ctx)?;
-    let body_matches = match ctx.tables {
-        Some(tables) if tables.answers(name) => tables.read(def, &frame),
-        _ if crate::recursion::asks_itself(def) => recursion::solve(def, body, &frame, ctx)?,
-        _ => find_matches(body, &ctx.enter_definition(&frame))?,
-    };
+    let inside = ctx.enter_definition(&frame);
+    // Kept only for a call with a value left to find: any other has one
+    // row at most. A condition that calls itself is solved without a memo,
+    // so what is kept of it is its whole answer.
+    let memo = ctx.memo.filter(|_| frame.len() < def.parameters.len());
+    let mut kept = memo.and_then(|memo| memo.matches(def, &inside));
+    let mut fresh = Vec::new();
+    if kept.is_none() {
+        fresh = match ctx.tables {
+            Some(tables) if tables.answers(name) => tables.read(def, &frame),
+            _ if crate::recursion::asks_itself(def) => recursion::solve(def, body, &frame, ctx)?,
+            _ => find_matches(body, &inside)?,
+        };
+        if let Some(memo) = memo
+            && fresh.len() > memo::KEEP_OVER
+        {
+            kept = Some(memo.keep_matches(def, &inside, std::mem::take(&mut fresh)));
+        }
+    }
 
     // Every match extends the same bindings with the arguments the call
     // left to find, so two matches are equal exactly when those hold equal
     // values.
     let mut distinct = Distinct::<ArgHasher>::over(args, ctx.bindings);
-    for m in body_matches {
+    let mut project = |m: &Bindings| -> Result<(), EvalError> {
         let mut extended = copy_bindings(ctx.bindings);
         let mut admit = true;
         for (param, arg) in def.parameters.iter().zip(args) {
@@ -624,9 +638,17 @@ fn find_defined_matches(
             }
         }
         if !admit {
-            continue;
+            return Ok(());
         }
         distinct.add(extended);
+        Ok(())
+    };
+    // Fresh matches are let go one by one, which keeps the memory warm.
+    for m in fresh {
+        project(&m)?;
+    }
+    for m in kept.iter().flat_map(|kept| kept.iter()) {
+        project(m)?;
     }
     Ok(distinct.rows)
 }
