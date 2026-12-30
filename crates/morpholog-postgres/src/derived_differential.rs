@@ -2004,16 +2004,16 @@ async fn an_extremum_of_a_calculation_is_the_kernels() {
         );
     }
 
-    // By numerator 7/4 is above 9/5, and by text 10 is below 9.
+    // The largest is 7/4, though 8/5 has the larger numerator.
     let state = State::from_claims(vec![
         probe(1),
         line("a", 7, 4),
-        line("b", 9, 5),
+        line("b", 8, 5),
         line("c", -30, 7),
     ]);
     assert_eq!(agree(&pool, &v, &state, "extrema of ratios").await, 9);
     let kept = live_rows(&pool, &v, "Kept").await;
-    assert_eq!(kept[0].0[2], "1.8", "{kept:?}");
+    assert_eq!(kept[0].0[2], "1.75", "{kept:?}");
 
     // No decimal holds the largest, though it is worked out exactly.
     let large = "79228162514264337593543950335";
