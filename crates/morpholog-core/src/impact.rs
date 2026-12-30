@@ -73,6 +73,7 @@ pub enum Widening {
     ValueLookup,
     ConditionalValue,
     SumOverExpression,
+    ExtremumOverExpression,
     UnfollowedCall(DefinitionName),
     /// A condition that calls itself: a change to a claim it reads can
     /// reach a case any number of calls away.
@@ -98,6 +99,7 @@ impl fmt::Display for Widening {
             Widening::ValueLookup => f.write_str("`value`"),
             Widening::ConditionalValue => f.write_str("`if`"),
             Widening::SumOverExpression => f.write_str("a sum over an expression"),
+            Widening::ExtremumOverExpression => f.write_str("a `max` or `min` over an expression"),
             Widening::UnfollowedCall(name) => {
                 write!(f, "`{name}` is a call that could not be followed")
             }
@@ -814,19 +816,23 @@ fn classify_node<'a>(n: &Node<'a>, antecedent: &HashSet<*const Prop>) -> NodeKin
             | Prop::Neq(_, _)
             | Prop::Compare { .. },
         ) => NodeKind::Inert,
-        // Arithmetic, an extremum and a builtin read nothing themselves;
-        // their children are walked on their own.
-        Node::Value(
-            ValueExpr::Term(_)
-            | ValueExpr::Arith { .. }
-            | ValueExpr::Extremum { .. }
-            | ValueExpr::Call { .. },
-        ) => NodeKind::Inert,
+        // Arithmetic and a builtin read nothing themselves; their children
+        // are walked on their own.
+        Node::Value(ValueExpr::Term(_) | ValueExpr::Arith { .. } | ValueExpr::Call { .. }) => {
+            NodeKind::Inert
+        }
         Node::Value(ValueExpr::Sum { value, .. }) => {
             if matches!(**value, ValueExpr::Term(_)) {
                 NodeKind::Inert
             } else {
                 NodeKind::Widens(Widening::SumOverExpression)
+            }
+        }
+        Node::Value(ValueExpr::Extremum { value, .. }) => {
+            if matches!(**value, ValueExpr::Term(_)) {
+                NodeKind::Inert
+            } else {
+                NodeKind::Widens(Widening::ExtremumOverExpression)
             }
         }
         Node::Value(ValueExpr::ValueOf { .. }) => NodeKind::Widens(Widening::ValueLookup),

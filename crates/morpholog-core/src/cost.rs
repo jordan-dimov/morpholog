@@ -295,12 +295,14 @@ impl<'a> Walk<'a> {
                 self.within(grids, |w| w.value(value));
                 self.prop(body);
             }
-            ValueExpr::Extremum { op, body, .. } => {
+            ValueExpr::Extremum { op, value, body } => {
                 let kind = match op {
                     ExtremumOp::Min => "min",
                     ExtremumOp::Max => "max",
                 };
                 self.aggregate(expr, kind, body);
+                let grids = self.memberships(body);
+                self.within(grids, |w| w.value(value));
                 self.prop(body);
             }
             ValueExpr::ValueOf { default, .. } => {

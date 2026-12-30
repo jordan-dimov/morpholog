@@ -1485,7 +1485,7 @@ fn eval_value_computed(e: &ValueExpr, ctx: &EvalContext<'_>) -> Result<EvalValue
             let matches = find_matches(body, ctx)?;
             let mut best: Option<EvalValue> = None;
             for m in matches {
-                let next = resolve_term(value, &m, ctx.transition)?;
+                let next = eval_value(value, &ctx.with_bindings(&m))?;
                 best = Some(match best {
                     None => {
                         // Check the first one too, or a single unordered

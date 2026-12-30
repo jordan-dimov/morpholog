@@ -13,9 +13,9 @@
 //! assertion here first.
 
 use morpholog_core::{
-    CoverageTracker, PredicateName, PreparedProgram, Program, Stmt, controls,
-    format::format_program, grid_costs, lints, predicates_referenced_by_prop, related_parameters,
-    transformation_param_kinds,
+    CoverageTracker, EvalValue, Outcome, PredicateName, PreparedProgram, Program, State, Stmt,
+    controls, format::format_program, grid_costs, lints, predicates_referenced_by_prop,
+    related_parameters, transformation_param_kinds,
 };
 use morpholog_surface::parse_program;
 
@@ -37,6 +37,26 @@ transformation declare(cap):
 transformation load(p, qty):
     require Capacity(_)
     admit Parcel(p, qty)
+";
+
+/// Claims read only from inside an extremum's target, one through a call
+/// and one by a sum whose empty total carries a unit.
+const EXTREMUM_TARGET_READS: &str = "\
+program extremum_target_reads
+predicate Leg(p: Subject, qty: Decimal[t], grade: Subject)
+predicate Factor(grade: Subject, factor: Decimal)
+predicate Topping(p: Subject, extra: Decimal[t])
+predicate Capacity(cap: Decimal[t])
+define factor_of(g) = (value Factor(g, _))
+invariant largest_leg_within_capacity:
+    Capacity(cap) implies max(q * factor_of(g) + sum(x | Topping(p, x)) | Leg(p, q, g)) <= cap
+transformation declare(p, qty, grade, factor, cap):
+    require not Capacity(_)
+    admit Leg(p, qty, grade)
+    admit Factor(grade, factor)
+    admit Capacity(cap)
+transformation top_up(p, extra):
+    admit Topping(p, extra)
 ";
 
 /// `pre(...)` wrapping a defined call, once in a consequent and once in an
@@ -627,6 +647,7 @@ transformation complete(order, allow):
 fn corpus() -> Vec<(&'static str, &'static str)> {
     vec![
         ("sum_through_defined_chain", SUM_THROUGH_DEFINED_CHAIN),
+        ("extremum_target_reads", EXTREMUM_TARGET_READS),
         ("pre_around_defined", PRE_AROUND_DEFINED),
         ("chain_in_forall_and_defined", CHAIN_IN_FORALL_AND_DEFINED),
         ("named_patterns", NAMED_PATTERNS),
@@ -784,6 +805,26 @@ fn the_grid_cost_reaches_every_nested_figure() {
             )
         ]
     );
+}
+
+/// A sum in an extremum's target runs once for each point the body takes.
+#[test]
+fn the_grid_cost_of_an_extremums_target_is_multiplied_by_its_points() {
+    let program = parsed(
+        "peak_hour",
+        "program peak_hour
+predicate Load(at: Timestamp, load: Decimal)
+predicate Peak(day: Subject, load: Decimal)
+transformation peak(day, starts_at, ends_at):
+    require ends_at - starts_at no_longer_than duration(PT2H)
+    let hours = periods(starts_at, ends_at, duration(PT1H))
+    let worst = max(sum(m | Load(h, m)) | h in hours)
+    admit Peak(day, worst)
+",
+    );
+    let costs = grid_costs(&program);
+    assert_eq!(costs.len(), 1, "{costs:?}");
+    assert!(costs[0].1.contains("1 sum over Load"), "{costs:?}");
 }
 
 fn parsed(name: &str, source: &str) -> Program {
@@ -951,6 +992,49 @@ fn the_expression_target_keeps_its_lookup_in_the_footprint() {
         footprint.contains(&PredicateName::from("Haircut")),
         "the lookup inside the target is in the footprint: {footprint:?}"
     );
+}
+
+#[test]
+fn an_extremums_target_is_read_and_its_empty_sum_keeps_its_unit() {
+    let program = parsed("extremum_target_reads", EXTREMUM_TARGET_READS);
+    let mut footprint = std::collections::BTreeSet::new();
+    predicates_referenced_by_prop(
+        &program.invariants[0].body,
+        &program.definitions,
+        &mut footprint,
+    );
+    for predicate in ["Leg", "Factor", "Topping"] {
+        assert!(
+            footprint.contains(&PredicateName::from(predicate)),
+            "{predicate}: {footprint:?}"
+        );
+    }
+    let ex = morpholog_test_support::Example::new(&program);
+    let tonnes = |n: i64| EvalValue::Quantity {
+        amount: n.into(),
+        unit: "t".into(),
+    };
+    let subj = morpholog_test_support::subj;
+    let declared = ex.must_accept(
+        &program.transformations[0],
+        vec![
+            subj("leg"),
+            tonnes(3),
+            subj("wet"),
+            morpholog_test_support::dec(2),
+            tonnes(7),
+        ],
+        State::default(),
+    );
+    let top_up = |n| {
+        ex.propose(
+            &program.transformations[1],
+            vec![subj("leg"), tonnes(n)],
+            &declared,
+        )
+    };
+    assert!(matches!(top_up(1), Ok(Outcome::Accepted { .. })));
+    assert!(matches!(top_up(2), Ok(Outcome::Rejected { .. })));
 }
 
 #[test]
@@ -1184,6 +1268,7 @@ fn the_split_name_lint_reaches_every_place_a_proposition_stands() {
         "invariant r: forall k in Q(k, _): {}",
         "invariant r: Q(k, _) implies sum(q | Q(k, q) and {}) <= 5",
         "invariant r: Q(k, _) implies max(q | Q(k, q) and {}) <= 5",
+        "invariant r: Q(k, _) implies max(q + if({}, 1, 2) | Q(k, q)) <= 5",
         "invariant r: Q(k, q) implies if({}, q, 1) <= abs(5)",
         "invariant r: Q(k, q) implies q <= 5 + abs(sum(p | Q(k, p) and {}))",
         "define d(k): Q(k, _) and {}",

@@ -381,26 +381,13 @@ pub(super) fn substitute_in_value(
             value: target,
             body,
             ..
-        } => {
-            substitute_in_value(target, name, value, binding, errors);
-            substitute_in_prop(body, name, value, binding, errors);
         }
-        ValueExpr::Extremum {
-            op,
+        | ValueExpr::Extremum {
             value: target,
             body,
+            ..
         } => {
-            substitute_term_slot(
-                target,
-                name,
-                value,
-                binding,
-                match op {
-                    morpholog_core::ExtremumOp::Max => "as a max target",
-                    morpholog_core::ExtremumOp::Min => "as a min target",
-                },
-                errors,
-            );
+            substitute_in_value(target, name, value, binding, errors);
             substitute_in_prop(body, name, value, binding, errors);
         }
         ValueExpr::Cond {

@@ -367,13 +367,12 @@ pub(crate) enum GenerateCmd {
     #[command(name = "python-client")]
     PythonClient(GeneratePythonClientArgs),
 
-    /// Emit a typed, read-only SQL view surface over `morpholog.claims`
-    /// for the programme's base predicates: one `CREATE OR REPLACE VIEW`
-    /// per declared base predicate, columns cast to natural PostgreSQL
+    /// Emit a typed, read-only SQL view surface over `morpholog.claims`:
+    /// one `CREATE OR REPLACE VIEW` per declared base predicate and per
+    /// derived claim, computed when it is read, columns cast to natural PostgreSQL
     /// types, plus a model-hash catalogue - all in a single atomic
     /// (`BEGIN; ... COMMIT;`) script. Non-updatable by construction;
-    /// regenerate-and-diff for drift, like `python-client`. Derived
-    /// claims are read via `inspect derived`, not views.
+    /// regenerate-and-diff for drift, like `python-client`.
     Views(GenerateViewsArgs),
 
     /// Emit `propose --batch` rows that publish a zone's local days,

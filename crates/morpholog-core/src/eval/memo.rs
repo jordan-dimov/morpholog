@@ -581,7 +581,7 @@ mod tests {
         let state = State::from_claims(vec![row("One", vec![subject("x")])]);
         let figure = ValueExpr::Extremum {
             op: crate::ir::ExtremumOp::Max,
-            value: var("k"),
+            value: Box::new(ValueExpr::Term(var("k"))),
             body: Box::new(claim("One", vec![var("x")])),
         };
         let memo = Memo::default();

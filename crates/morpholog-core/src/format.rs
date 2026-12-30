@@ -720,7 +720,7 @@ pub(crate) fn fmt_value(e: &ValueExpr, ctx: FormatContext) -> String {
             format!(
                 "{}({} | {})",
                 op.as_str(),
-                format_term(value),
+                fmt_value(value, ctx),
                 fmt_prop(body, ctx)
             )
         }

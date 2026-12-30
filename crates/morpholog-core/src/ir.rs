@@ -347,8 +347,10 @@ pub enum ValueExpr {
         seed: SumSeed,
     },
     /// The largest or smallest `value` over the bindings satisfying
-    /// `body`. "The version in force at this date" is the greatest
-    /// `effective_from` not after it.
+    /// `body`, evaluated once per witness: a variable, a literal, or a
+    /// computed value (`max(a + b * k | Line(run, _, a, b))`). "The
+    /// version in force at this date" is the greatest `effective_from` not
+    /// after it.
     ///
     /// Like [`ValueExpr::Sum`] without a seed: an empty extremum has no
     /// answer, so it raises [`crate::EvalError::EmptyExtremum`]. To reject
@@ -359,7 +361,7 @@ pub enum ValueExpr {
     /// same-unit quantities. Validation refuses any other kind.
     Extremum {
         op: ExtremumOp,
-        value: Term,
+        value: Box<ValueExpr>,
         body: Box<Prop>,
     },
     /// Reads exactly one matching claim and yields the argument at

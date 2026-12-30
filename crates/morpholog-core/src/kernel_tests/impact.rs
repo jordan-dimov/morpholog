@@ -938,7 +938,7 @@ fn an_extremum_over_a_domain_is_bounded_to_the_case_its_body_binds() {
             le(
                 ValueExpr::Extremum {
                     op: ExtremumOp::Max,
-                    value: Term::Var(Var::from("v")),
+                    value: Box::new(ValueExpr::Term(Term::Var(Var::from("v")))),
                     body: Box::new(claim("Observation", vec![var("account"), var("v")])),
                 },
                 term(var("limit")),
@@ -1034,6 +1034,20 @@ fn bounding_names_the_construct_that_checks_a_rule_whole() {
         (
             implies(a(), le(sum(add(v(), v()), b()), v())),
             Widening::SumOverExpression,
+        ),
+        (
+            implies(
+                a(),
+                le(
+                    ValueExpr::Extremum {
+                        op: ExtremumOp::Max,
+                        value: Box::new(add(v(), v())),
+                        body: Box::new(b()),
+                    },
+                    v(),
+                ),
+            ),
+            Widening::ExtremumOverExpression,
         ),
     ];
     for (body, expected) in shapes {

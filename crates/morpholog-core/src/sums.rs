@@ -96,8 +96,11 @@ fn stamp_value(expr: &mut ValueExpr, seeds: &Seeds) {
             stamp_value(right, seeds);
         }
         // An empty extremum has no value to type, but a sum can sit in
-        // its body.
-        ValueExpr::Extremum { body, .. } => stamp_prop(body, seeds),
+        // its body or its target.
+        ValueExpr::Extremum { value, body, .. } => {
+            stamp_prop(body, seeds);
+            stamp_value(value, seeds);
+        }
         ValueExpr::Sum { value, body, seed } => {
             stamp_prop(body, seeds);
             stamp_value(value, seeds);

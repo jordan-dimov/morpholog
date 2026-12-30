@@ -14,16 +14,17 @@
 use std::fmt::Write as _;
 
 use morpholog_core::{
-    DerivedClaim, ExtremumOp, PredicateArgKind, PredicateDecl, PredicateName, Prop, Term, Value,
-    ValueExpr,
+    Builtin, DerivedClaim, ExtremumOp, PredicateArgKind, PredicateDecl, PredicateName, Prop, Term,
+    Value, ValueExpr,
 };
 
-use super::arith::unit_sql;
+use super::arith::{self, unit_sql};
 use super::keys::UniqueKeys;
 use super::{
     Bound, CALL_TABLE_PREFIX, ColRef, CompileReason, Ctx, Env, ErrorReport, Pending, Rendered,
     ScopeDraft, from_list, joined, lift, nested_scope, or_all, outside_consequent, quote_literal,
-    render_claim, render_prop, seek_sql, tagged_sql, value_call_frame, value_sql, violated,
+    range_error_sql, render_claim, render_prop, seek_sql, tagged_sql, value_call_frame, value_sql,
+    violated,
 };
 use crate::sql_quote::quote_ident;
 use crate::sql_views::{column_sql_at, shown_test};
@@ -677,11 +678,12 @@ fn computed_value(
 /// `max(x | body)` or `min(x | body)` as a whole value line, or a branch
 /// of one: the extremum of an ordered position over the body's matches, as
 /// a LATERAL aggregate. The kernel raises where the body does, where a
-/// target is of another kind, and where nothing matches, in that order,
-/// and the row names each. Inside arithmetic it stays refused.
+/// target is of another kind or cannot be computed, and where nothing
+/// matches, in that order, and the row names each. Inside arithmetic it
+/// stays refused.
 fn extremum_value(
     op: ExtremumOp,
-    value: &Term,
+    value: &ValueExpr,
     body: &Prop,
     kind: &PredicateArgKind,
     env: &Env,
@@ -721,32 +723,47 @@ fn extremum_value(
         from_list(&r),
         ctx.where_read(r.conjunction())
     );
+    let mut target_failed = "extremum_kind";
     let (target, kind_test) = match value {
-        Term::Var(v) => match r.env.get(v) {
-            // As for a sum: over outer columns alone, PostgreSQL gives the
-            // aggregate to the outer query.
-            Some(Bound::Col(col)) => {
-                let (target, foreign) = column_value(col, kind)?;
-                rows = format!("(SELECT {target} AS v, {foreign} AS f FROM {rows}) v");
-                ("v.v".to_string(), "bool_or(v.f)".to_string())
+        ValueExpr::Term(Term::Var(v)) if !matches!(r.env.get(v), Some(Bound::Computed(_))) => {
+            match r.env.get(v) {
+                // As for a sum: over outer columns alone, PostgreSQL gives the
+                // aggregate to the outer query.
+                Some(Bound::Col(col)) => {
+                    let (target, foreign) = column_value(col, kind)?;
+                    rows = format!("(SELECT {target} AS v, {foreign} AS f FROM {rows}) v");
+                    ("v.v".to_string(), "bool_or(v.f)".to_string())
+                }
+                Some(Bound::Lit(value)) => (literal_value(value, kind)?.sql, "false".to_string()),
+                Some(Bound::Computed(_)) | None => {
+                    return Err(CompileReason::UnvalidatedShape {
+                        detail: format!("extremum target unbound: {v}"),
+                    });
+                }
             }
-            Some(Bound::Lit(value)) => (literal_value(value, kind)?.sql, "false".to_string()),
-            Some(Bound::Computed(_)) => {
-                return Err(CompileReason::Construct {
-                    construct: "an extremum of a figure's computed argument",
-                });
-            }
-            None => {
-                return Err(CompileReason::UnvalidatedShape {
-                    detail: format!("extremum target unbound: {v}"),
-                });
-            }
-        },
-        Term::Literal(value) => (literal_value(value, kind)?.sql, "false".to_string()),
-        Term::Actor | Term::DecidedAt | Term::Wildcard => {
+        }
+        ValueExpr::Term(Term::Literal(value)) => {
+            (literal_value(value, kind)?.sql, "false".to_string())
+        }
+        ValueExpr::Term(Term::Actor | Term::DecidedAt | Term::Wildcard) => {
             return Err(CompileReason::Construct {
                 construct: "extremum of a target that is not a value",
             });
+        }
+        // NULL exactly on a row the kernel cannot compute, which the flag
+        // reports.
+        ValueExpr::Term(Term::Var(_))
+        | ValueExpr::Arith { .. }
+        | ValueExpr::Call { .. }
+        | ValueExpr::Defined { .. }
+        | ValueExpr::Sum { .. }
+        | ValueExpr::Extremum { .. }
+        | ValueExpr::ValueOf { .. }
+        | ValueExpr::Cond { .. } => {
+            let (amount, target) = computed_target(value, kind, &r.env, ctx)?;
+            rows = format!("(SELECT {amount} AS v FROM {rows} OFFSET 0) v");
+            target_failed = "value";
+            (target, "bool_or(v.v IS NULL)".to_string())
         }
     };
     let alias = format!("l{}", ctx.counter);
@@ -763,12 +780,83 @@ fn extremum_value(
         .into_iter()
         .map(|probe| (probe.condition, class_of(&probe.report)))
         .collect();
-    failures.push((format!("{alias}.f"), "extremum_kind"));
+    failures.push((format!("{alias}.f"), target_failed));
     failures.push((format!("{alias}.n = 0"), "extremum_empty"));
+    if target_failed == "value" {
+        failures.push((range_error_sql(&format!("{alias}.m")), "value"));
+    }
     Ok(LiveValue {
         sql: format!("{alias}.m"),
         failures,
     })
+}
+
+/// An extremum's target computed per matched row, over amounts alone: the
+/// amount, and what of it, read as `v.v`, is compared. `max` would order a
+/// fraction's exact form by its numerator, so one is refused unless it is
+/// rounded to a written step, which has at most 28 places.
+fn computed_target(
+    expr: &ValueExpr,
+    kind: &PredicateArgKind,
+    env: &Env,
+    ctx: &mut Ctx<'_>,
+) -> Result<(String, String), CompileReason> {
+    let unit = match kind {
+        PredicateArgKind::Decimal => None,
+        PredicateArgKind::Quantity(unit) => Some(unit),
+        PredicateArgKind::Subject
+        | PredicateArgKind::Bool
+        | PredicateArgKind::Date
+        | PredicateArgKind::Timestamp
+        | PredicateArgKind::Duration
+        | PredicateArgKind::CalendarSpan
+        | PredicateArgKind::Collection
+        | PredicateArgKind::Any => {
+            return Err(CompileReason::Construct {
+                construct: "an extremum of a calculation that is not an amount",
+            });
+        }
+    };
+    let target = arith::row_target(expr, unit, env, ctx);
+    let (amount, fraction) = match target {
+        // Its own words, without the lead that names a sum.
+        Err(CompileReason::SumShape { detail }) => {
+            return Err(CompileReason::Construct { construct: detail });
+        }
+        target => target?,
+    };
+    let compared = if !fraction {
+        "v.v"
+    } else if rounded_to_a_written_step(expr, ctx) {
+        "trim_scale(div(v.v[1] * 1e28, v.v[2]) * 1e-28)"
+    } else {
+        return Err(CompileReason::Construct {
+            construct: "an extremum of a fraction not rounded to a written step",
+        });
+    };
+    Ok((amount, compared.to_string()))
+}
+
+/// Whether `expr`, or the figure it calls, is `round(_, <literal>)`.
+fn rounded_to_a_written_step(expr: &ValueExpr, ctx: &Ctx<'_>) -> bool {
+    match expr {
+        ValueExpr::Call {
+            builtin: Builtin::Round,
+            args,
+        } => matches!(args.as_slice(), [_, ValueExpr::Term(Term::Literal(_))]),
+        ValueExpr::Defined { name, .. } => ctx
+            .defs
+            .get(name.as_str())
+            .and_then(|definition| definition.body.as_value())
+            .is_some_and(|body| rounded_to_a_written_step(body, ctx)),
+        ValueExpr::Term(_)
+        | ValueExpr::Arith { .. }
+        | ValueExpr::Call { .. }
+        | ValueExpr::Sum { .. }
+        | ValueExpr::Extremum { .. }
+        | ValueExpr::ValueOf { .. }
+        | ValueExpr::Cond { .. } => false,
+    }
 }
 
 /// The class a live row names for a way of raising.

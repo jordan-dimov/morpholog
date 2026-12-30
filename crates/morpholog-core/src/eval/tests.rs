@@ -30,7 +30,7 @@ fn an_extremum_picks_the_same_member_whatever_the_match_order() {
     };
     let aggregate = |op| ValueExpr::Extremum {
         op,
-        value: Term::Var(Var::from("d")),
+        value: Box::new(ValueExpr::Term(Term::Var(Var::from("d")))),
         body: Box::new(crate::ir_builder::claim(
             "Rate",
             vec![Term::Var(Var::from("d")), Term::Wildcard],
@@ -100,7 +100,7 @@ fn an_unordered_candidate_is_refused_however_many_there_are() {
             );
             let expr = ValueExpr::Extremum {
                 op: ExtremumOp::Max,
-                value: Term::Var(Var::from("v")),
+                value: Box::new(ValueExpr::Term(Term::Var(Var::from("v")))),
                 body: Box::new(crate::ir_builder::claim(
                     "Thing",
                     vec![Term::Var(Var::from("v"))],
@@ -191,7 +191,7 @@ fn every_ordered_kind_yields_its_largest_member() {
         );
         let expr = ValueExpr::Extremum {
             op: ExtremumOp::Max,
-            value: Term::Var(Var::from("v")),
+            value: Box::new(ValueExpr::Term(Term::Var(Var::from("v")))),
             body: Box::new(crate::ir_builder::claim(
                 "Thing",
                 vec![Term::Var(Var::from("v"))],
@@ -223,7 +223,7 @@ fn an_extremum_over_nothing_refuses_by_name() {
     );
     let expr = ValueExpr::Extremum {
         op: ExtremumOp::Max,
-        value: Term::Var(Var::from("d")),
+        value: Box::new(ValueExpr::Term(Term::Var(Var::from("d")))),
         body: Box::new(crate::ir_builder::claim(
             "Rate",
             vec![Term::Var(Var::from("d"))],

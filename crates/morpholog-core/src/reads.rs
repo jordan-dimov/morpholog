@@ -958,11 +958,10 @@ impl Walker<'_> {
                 self.value(left, known, seen);
                 self.value(right, known, seen);
             }
-            ValueExpr::Sum { value, body, .. } => {
+            ValueExpr::Sum { value, body, .. } | ValueExpr::Extremum { value, body, .. } => {
                 self.value(value, known, seen);
                 self.prop(body, known, seen);
             }
-            ValueExpr::Extremum { body, .. } => self.prop(body, known, seen),
             ValueExpr::Cond {
                 when,
                 then,

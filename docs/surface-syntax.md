@@ -330,7 +330,8 @@ binding of the body and is the typed zero when nothing matches, so
 sum by that count: they are `sum(1 | body)` and
 `sum(target | body) / sum(1 | body)` written short, so an average over
 nothing divides by zero, and one that is stored is rounded first;
-`max(target | body)` and `min(target | body)` pick an end and have no
+`max(target | body)` and `min(target | body)` pick an end, of a field or
+of a calculation as in `max(a + b * k | Line(run, _, a, b))`, and have no
 answer for nothing. `value P(args)` reads one field of one claim, `_`
 marking the field wanted, with an optional `default expr` for when there
 is none. `if(test, then, otherwise)` evaluates only the branch it
