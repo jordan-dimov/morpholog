@@ -312,6 +312,9 @@ impl RejectionReason {
     /// at, and leaves the list out: the proposal's arguments hold it. An
     /// inner loop over the item takes it for a list, so it is put back. A
     /// name an inner loop gave again keeps the inner item: that one failed.
+    /// A gate that failed inside a named condition names the condition's
+    /// parameters, so one spelt like the item is the item only where it
+    /// holds the act's own value; another value stays beside it.
     pub(crate) fn at_item(
         &mut self,
         item: &LoopBinding,
@@ -326,12 +329,19 @@ impl RejectionReason {
             return;
         };
         witness.retain(|bound| {
+            let named = item.names().any(|name| *name == bound.var)
+                || matches!(list, ValueExpr::Term(Term::Var(v)) if *v == bound.var);
             bound.index.is_some()
-                || (!item.names().any(|name| *name == bound.var)
-                    && !matches!(list, ValueExpr::Term(Term::Var(v)) if *v == bound.var))
+                || !named
+                || bindings
+                    .get(&bound.var)
+                    .is_none_or(|own| **own != bound.value)
         });
         for name in item.names() {
-            if witness.iter().any(|bound| bound.var == *name) {
+            if witness
+                .iter()
+                .any(|bound| bound.var == *name && bound.index.is_some())
+            {
                 continue;
             }
             if let Some(value) = bindings.get(name) {
@@ -1097,6 +1107,8 @@ pub(crate) fn finish_staged_inner(
     })
 }
 
+/// Run one statement. A refusal leaves `bindings` as they were where it
+/// happened, so a loop around it names the values that failed.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a distinct input the caller already holds"
@@ -1284,8 +1296,8 @@ pub(crate) fn execute_stmt(
                 return Err(EvalError::TypeMismatch("For expects a collection".into()));
             };
             // Each iteration starts from the outer bindings, restored on
-            // exit. Split on tracing so the untraced path allocates
-            // nothing per iteration.
+            // exit unless it refused. Split on tracing so the untraced
+            // path allocates nothing per iteration.
             let outer = bindings.clone();
             if trace.is_on() {
                 let mut iterations: Vec<ForIterationTrace> = vec![];
@@ -1345,7 +1357,6 @@ pub(crate) fn execute_stmt(
                                     binding: binding.to_string(),
                                     iterations,
                                 });
-                                *bindings = outer;
                                 return Ok(StmtOutcome::Rejected(r));
                             }
                         }
@@ -1381,7 +1392,6 @@ pub(crate) fn execute_stmt(
                             StmtOutcome::Continue => {}
                             StmtOutcome::Rejected(mut r) => {
                                 r.at_item(binding, bindings, collection, index);
-                                *bindings = outer;
                                 return Ok(StmtOutcome::Rejected(r));
                             }
                         }
@@ -1400,8 +1410,8 @@ pub(crate) fn execute_stmt(
                 .with_memo(memo);
             let taken = !find_matches(when, &ctx)?.is_empty();
             let branch = if taken { then } else { otherwise };
-            // The branch binds for itself alone: the outer bindings come
-            // back whatever it did.
+            // The branch binds for itself alone, so the outer bindings come
+            // back when it ends.
             let outer = bindings.clone();
             crate::state::tally::binding_copy(outer.len());
             let mut entries: Vec<TraceEntry> = vec![];
@@ -1419,7 +1429,9 @@ pub(crate) fn execute_stmt(
                 trace.is_on().then_some(&mut entries),
                 subjects,
             );
-            *bindings = outer;
+            if !matches!(result, Ok(StmtOutcome::Rejected(_))) {
+                *bindings = outer;
+            }
             if trace.is_on() {
                 trace.push(TraceEntry::If {
                     expression: format::format_prop_inline(when),
@@ -1476,7 +1488,9 @@ pub(crate) fn execute_stmt(
                     }
                 }
             }
-            *bindings = outer;
+            if !matches!(result, Ok(StmtOutcome::Rejected(_))) {
+                *bindings = outer;
+            }
             if trace.is_on() {
                 trace.push(TraceEntry::ForEach {
                     predicate: predicate.clone(),
