@@ -4,11 +4,12 @@
 //! cases.
 //!
 //! When in doubt, the answer widens toward the whole invariant; it never
-//! misses a touched case. A delta against a body holding `pre`, `or`,
+//! misses a touched case. A delta against a body holding `pre`,
 //! `xor`, membership, a value lookup, a conditional value or a sum over
 //! an expression checks the whole invariant, and so does a defined call
-//! unless the plan was built with the definitions to follow. Arithmetic,
-//! an extremum or a builtin over terms reads nothing, so it widens
+//! unless the plan was built with the definitions to follow. An `or` on
+//! a rule's left side does too, unless every arm binds a name in common.
+//! Arithmetic, an extremum or a builtin over terms reads nothing, so it widens
 //! nothing. A delta that touches no predicate a state rule reads leaves
 //! the rule's truth where it was, whatever its shape; a rule over `pre`
 //! judges the change itself, so only an empty delta escapes it.
@@ -18,7 +19,7 @@ use std::fmt;
 
 use crate::analysis::predicates_referenced_by_prop;
 use crate::definitions::DefinitionTable;
-use crate::fold::{Node, mentions_pre, walk_prop, walk_value};
+use crate::fold::{Node, conjuncts, mentions_pre, walk_prop, walk_value};
 use crate::ir::{
     Definition, DefinitionName, Invariant, PredicateName, Prop, Term, Value, ValueExpr, Var,
 };
@@ -133,6 +134,97 @@ pub struct ImpactPlan {
     /// The rule with the rules nested in it written out, when the plan is
     /// for that form.
     written_out: Option<Prop>,
+    /// The cases are taken through an `or` on the left side (see [`Split`]).
+    split: bool,
+}
+
+/// The `or` a rule's left side takes its cases through: the left side
+/// itself, or its one conjunct that is an `or`, where every arm binds a
+/// name in common. A case binds those names, and is checked by the whole
+/// rule, every arm, so one still broken through the arm a change did not
+/// touch is refused.
+struct Split<'a> {
+    left: &'a Prop,
+    /// The `or`, with any that is an arm of it.
+    ors: Vec<&'a Prop>,
+    arms: Vec<&'a Prop>,
+    shared: BTreeSet<Var>,
+}
+
+impl<'a> Split<'a> {
+    fn of(body: &'a Prop, table: Option<DefinitionTable<'_>>) -> Option<Self> {
+        fn arms<'a>(p: &'a Prop, ors: &mut Vec<&'a Prop>, out: &mut Vec<&'a Prop>) {
+            if let Prop::Or(ps) = p {
+                ors.push(p);
+                ps.iter().for_each(|arm| arms(arm, ors, out));
+            } else {
+                out.push(p);
+            }
+        }
+        let (left, _) = sides(body)?;
+        let mut found = conjuncts(left)
+            .into_iter()
+            .filter(|p| matches!(p, Prop::Or(_)));
+        let (Some(or), None) = (found.next(), found.next()) else {
+            return None;
+        };
+        let mut split = Split {
+            left,
+            ors: Vec::new(),
+            arms: Vec::new(),
+            shared: BTreeSet::new(),
+        };
+        arms(or, &mut split.ors, &mut split.arms);
+        split.shared = split
+            .arms
+            .iter()
+            .map(|arm| bound_by(arm, table))
+            .reduce(|a, b| a.intersection(&b).cloned().collect())?;
+        (!split.shared.is_empty()).then_some(split)
+    }
+
+    /// The left side with each arm in turn standing where the `or` does.
+    fn lefts(&self) -> impl Iterator<Item = Prop> {
+        self.arms.iter().map(|arm| {
+            Prop::And(
+                conjuncts(self.left)
+                    .into_iter()
+                    .flat_map(|p| {
+                        if matches!(p, Prop::Or(_)) {
+                            conjuncts(arm)
+                        } else {
+                            vec![p]
+                        }
+                    })
+                    .cloned()
+                    .collect(),
+            )
+        })
+    }
+}
+
+/// A rule's two sides, a `forall` read as the rule it is.
+fn sides(p: &Prop) -> Option<(&Prop, &Prop)> {
+    match p {
+        Prop::Implies { left, right }
+        | Prop::Forall {
+            source: left,
+            body: right,
+            ..
+        } => Some((left, right)),
+        Prop::Claim { .. }
+        | Prop::Defined { .. }
+        | Prop::Exists { .. }
+        | Prop::And(_)
+        | Prop::Or(_)
+        | Prop::Not(_)
+        | Prop::Pre(_)
+        | Prop::Xor(..)
+        | Prop::Eq(..)
+        | Prop::Neq(..)
+        | Prop::Compare { .. }
+        | Prop::In(..) => None,
+    }
 }
 
 /// `A implies (B implies C)` as `A and B implies C`, however deep, a
@@ -140,28 +232,6 @@ pub struct ImpactPlan {
 /// second has every name a case can carry on its left. `None` when no rule
 /// is nested in this one.
 fn written_out(body: &Prop) -> Option<Prop> {
-    fn sides(p: &Prop) -> Option<(&Prop, &Prop)> {
-        match p {
-            Prop::Implies { left, right }
-            | Prop::Forall {
-                source: left,
-                body: right,
-                ..
-            } => Some((left, right)),
-            Prop::Claim { .. }
-            | Prop::Defined { .. }
-            | Prop::Exists { .. }
-            | Prop::And(_)
-            | Prop::Or(_)
-            | Prop::Not(_)
-            | Prop::Pre(_)
-            | Prop::Xor(..)
-            | Prop::Eq(..)
-            | Prop::Neq(..)
-            | Prop::Compare { .. }
-            | Prop::In(..) => None,
-        }
-    }
     let (outer, mut right) = sides(body)?;
     let mut left = vec![outer];
     while let Some((inner, rest)) = sides(right) {
@@ -179,7 +249,8 @@ impl ImpactPlan {
     /// whole invariant.
     pub fn new(inv: &Invariant) -> Self {
         let case_vars = candidate_case_variables(&inv.body, None);
-        let antecedent = antecedent_nodes(&inv.body);
+        let split = Split::of(&inv.body, None);
+        let antecedent = antecedent_nodes(&inv.body, split.as_ref());
         let mut occurrences = Vec::new();
         let mut widening = None;
         let mut calls = false;
@@ -230,6 +301,7 @@ impl ImpactPlan {
             widening,
             footprint: if calls { None } else { footprint_of(inv, &[]) },
             written_out: None,
+            split: split.is_some(),
         }
     }
 
@@ -241,12 +313,13 @@ impl ImpactPlan {
     /// widens to the whole invariant when touched.
     ///
     /// A rule nested in the rule is written out first, unless that widens
-    /// it: an `or` on an inner left side, for one, widens a rule only where
-    /// it is moved out. Then the plan is for the body as it stands.
+    /// it or brings an `or` to its left side, which alters what a rule is
+    /// checked over only where the author wrote it there. Then the plan is
+    /// for the body as it stands.
     pub fn with_definitions(inv: &Invariant, definitions: &[Definition]) -> Self {
         if let Some(body) = written_out(&inv.body) {
             let mut plan = Self::of_body(inv, &body, definitions);
-            if plan.widening.is_none() {
+            if plan.widening.is_none() && !plan.split {
                 plan.written_out = Some(body);
                 return plan;
             }
@@ -260,8 +333,29 @@ impl ImpactPlan {
         self.written_out.as_ref().unwrap_or(&inv.body)
     }
 
+    /// [`Self::body`], once for each arm of the `or` it takes its cases
+    /// through: together they forbid what it forbids, over the same cases.
+    /// The body alone where there is no such `or`.
+    pub fn arms(&self, inv: &Invariant, definitions: &[Definition]) -> Vec<Prop> {
+        let body = self.body(inv);
+        match (
+            Split::of(body, Some(DefinitionTable::new(definitions))),
+            sides(body),
+        ) {
+            (Some(split), Some((_, right))) if self.split => split
+                .lefts()
+                .map(|left| Prop::Implies {
+                    left: Box::new(left),
+                    right: Box::new(right.clone()),
+                })
+                .collect(),
+            _ => vec![body.clone()],
+        }
+    }
+
     fn of_body(inv: &Invariant, body: &Prop, definitions: &[Definition]) -> Self {
         let table = DefinitionTable::new(definitions);
+        let split = Split::of(body, Some(table));
         let frame: Frame = candidate_case_variables(body, Some(table))
             .into_iter()
             .map(|v| (v.clone(), Traced::Case(v)))
@@ -271,6 +365,7 @@ impl ImpactPlan {
             widening: None,
             footprint: footprint_of(inv, definitions),
             written_out: None,
+            split: split.is_some(),
         };
         follow(
             Body::Prop(body),
@@ -278,7 +373,7 @@ impl ImpactPlan {
             table,
             &mut BTreeSet::new(),
             &mut out,
-            &antecedent_nodes(body),
+            &antecedent_nodes(body, split.as_ref()),
         );
         if out.widening.is_none()
             && let Some(v) = antecedent_scope_read(body, &frame, Some(table), &mut BTreeSet::new())
@@ -296,6 +391,29 @@ impl ImpactPlan {
             .iter()
             .map(|occ| occ.var_map.iter().map(|(_, var)| var.clone()).collect())
             .collect()
+    }
+
+    /// What checking `cases` reads: for each claim pattern in the body, its
+    /// predicate, and the values the cases hold at each position where they
+    /// all hold one. No position means the whole predicate. A claim outside
+    /// it could be retracted without touching a case, so none is missed.
+    pub fn reads_of<'a>(
+        &'a self,
+        cases: &'a [BTreeMap<Var, EvalValue>],
+    ) -> impl Iterator<Item = (&'a PredicateName, Vec<(usize, Vec<EvalValue>)>)> {
+        self.occurrences.iter().map(move |occ| {
+            let held = occ.var_map.iter().filter_map(|(position, var)| {
+                let mut values: Vec<EvalValue> = Vec::new();
+                for case in cases {
+                    let value = case.get(var)?;
+                    if !values.contains(value) {
+                        values.push(value.clone());
+                    }
+                }
+                Some((*position, values))
+            });
+            (&occ.predicate, held.collect())
+        })
     }
 
     /// The plan's one claim pattern, when admission bounds every delta
@@ -539,7 +657,7 @@ fn follow_call(
         // figure's body has none.
         let inner = match &def.body {
             crate::ir::DefinitionBody::Prop(body) if in_antecedent => every_node(body),
-            crate::ir::DefinitionBody::Prop(body) => antecedent_nodes(body),
+            crate::ir::DefinitionBody::Prop(body) => antecedent_nodes(body, None),
             crate::ir::DefinitionBody::Value(_) => HashSet::new(),
         };
         follow(Body::of(&def.body), &callee, table, seen, out, &inner);
@@ -622,12 +740,12 @@ fn call_terms(args: &[ValueExpr]) -> Option<Vec<Term>> {
 }
 
 /// Every proposition node inside the top-level antecedent, the one
-/// place a disjunction takes part in which cases exist. An `or`
-/// anywhere else is a truth test over the case's claims: its branches'
-/// occurrences bind the case variables at their own positions, as a
-/// conjunct's do, so it widens nothing.
-fn antecedent_nodes(body: &Prop) -> HashSet<*const Prop> {
-    match body {
+/// place a disjunction takes part in which cases exist, but for the `or`
+/// the cases are taken through. An `or` anywhere else is a truth test over
+/// the case's claims: its branches' occurrences bind the case variables at
+/// their own positions, as a conjunct's do, so it widens nothing.
+fn antecedent_nodes(body: &Prop, split: Option<&Split<'_>>) -> HashSet<*const Prop> {
+    let mut nodes = match body {
         Prop::Implies { left, .. } => every_node(left),
         Prop::Forall { source, .. } => every_node(source),
         Prop::Claim { .. }
@@ -642,7 +760,11 @@ fn antecedent_nodes(body: &Prop) -> HashSet<*const Prop> {
         | Prop::Neq(..)
         | Prop::Compare { .. }
         | Prop::In(..) => HashSet::new(),
+    };
+    for or in split.iter().flat_map(|s| &s.ors) {
+        nodes.remove(&std::ptr::from_ref::<Prop>(or));
     }
+    nodes
 }
 
 fn every_node(p: &Prop) -> HashSet<*const Prop> {
@@ -770,6 +892,7 @@ pub(crate) fn may_fix(matched: &Prop, names: &[&Var], definitions: &[Definition]
         widening: None,
         footprint: None,
         written_out: None,
+        split: false,
     };
     follow(
         Body::Prop(matched),
@@ -938,12 +1061,26 @@ fn case_read(n: &Node<'_>, frame: &Frame, bound: &BTreeSet<Var>) -> Option<Var> 
     }
 }
 
-/// The case variables: those the top-level antecedent's claim patterns
-/// bind, reached through conjunction and, where `table` follows it, through
-/// a call whose body's own conjunction binds the parameter. A negated
+/// The case variables: those the top-level antecedent binds, and those
+/// every arm of the `or` it takes its cases through binds. A negated
 /// top-level body binds through the conjunction it forbids; any other shape
 /// has none.
 fn candidate_case_variables(body: &Prop, table: Option<DefinitionTable<'_>>) -> BTreeSet<Var> {
+    let mut vars = match (body, sides(body)) {
+        (Prop::Not(inner), _) => bound_by(inner.inside_exists(), table),
+        (_, Some((left, _))) => bound_by(left, table),
+        (_, None) => BTreeSet::new(),
+    };
+    if let Some(split) = Split::of(body, table) {
+        vars.extend(split.shared);
+    }
+    vars
+}
+
+/// The variables the claim patterns of a conjunction bind, reached where
+/// `table` follows it through a call whose body's own conjunction binds the
+/// parameter.
+fn bound_by(p: &Prop, table: Option<DefinitionTable<'_>>) -> BTreeSet<Var> {
     fn through_and(
         p: &Prop,
         table: Option<DefinitionTable<'_>>,
@@ -992,26 +1129,9 @@ fn candidate_case_variables(body: &Prop, table: Option<DefinitionTable<'_>>) -> 
             | Prop::In(..) => {}
         }
     }
-    let mut vars = BTreeSet::new();
-    let mut seen = BTreeSet::new();
-    match body {
-        Prop::Implies { left: from, .. } | Prop::Forall { source: from, .. } => {
-            through_and(from, table, &mut seen, &mut vars)
-        }
-        Prop::Not(inner) => through_and(inner.inside_exists(), table, &mut seen, &mut vars),
-        Prop::Claim { .. }
-        | Prop::Defined { .. }
-        | Prop::Exists { .. }
-        | Prop::And(_)
-        | Prop::Or(_)
-        | Prop::Pre(_)
-        | Prop::Xor(..)
-        | Prop::Eq(..)
-        | Prop::Neq(..)
-        | Prop::Compare { .. }
-        | Prop::In(..) => {}
-    }
-    vars
+    let mut out = BTreeSet::new();
+    through_and(p, table, &mut BTreeSet::new(), &mut out);
+    out
 }
 
 /// Whether the bounding proof compares a literal of this kind against a

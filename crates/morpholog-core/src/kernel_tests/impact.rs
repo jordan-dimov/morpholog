@@ -6,23 +6,14 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::derive::{eval_invariant, eval_invariant_cases};
+use crate::derive::{eval_invariant, eval_invariant_cases, invariant_witness_cases};
 use crate::impact::{Bounding, Widening};
-use crate::ir::{Definition, DefinitionOrigin, Var};
+use crate::ir::{Definition, Var};
 use crate::ir_builder::{
-    and, claim, defined, implies, invariant, params, subj as lit, term, var, wildcard,
+    and, claim, defined, implies, invariant, subj as lit, term, var, wildcard,
 };
 
-use super::support::{claim_instance, dec, subj};
-
-fn def(name: &str, parameters: &[&str], body: Prop) -> Definition {
-    Definition {
-        name: name.into(),
-        parameters: params(parameters),
-        body: crate::ir::DefinitionBody::Prop(body),
-        origin: DefinitionOrigin::default(),
-    }
-}
+use super::support::{claim_instance, dec, def, subj};
 
 fn positive(v: &str) -> Prop {
     gt_(
@@ -72,7 +63,7 @@ fn assert_never_narrower(inv: &Invariant, defs: &[Definition], universe: &[Claim
 }
 
 /// [`assert_never_narrower`] over the case variables the fixture names.
-fn assert_never_narrower_over(
+pub(super) fn assert_never_narrower_over(
     inv: &Invariant,
     defs: &[Definition],
     universe: &[ClaimInstance],
@@ -172,6 +163,32 @@ fn assert_never_narrower_over(
                     eval_invariant_cases(inv, &post, None, defs, cases) != Ok(false),
                     "{}: {act} leaves the whole rule holding, but the bounded check over \
                      {cases:?} refused it",
+                    inv.name,
+                );
+            }
+            // The rows the plan says the check reads give it the answer and
+            // the witness the whole state does.
+            if let Impact::Bounded(cases) = &impact {
+                let read = |claim: &ClaimInstance| {
+                    plan.reads_of(cases).any(|(predicate, held)| {
+                        *predicate == claim.predicate
+                            && held
+                                .iter()
+                                .all(|(at, values)| values.contains(&claim.args[*at]))
+                    })
+                };
+                let mut rows: Vec<ClaimInstance> = post.claims().iter().cloned().collect();
+                rows.retain(read);
+                let answer = |state: &State| {
+                    let held = eval_invariant_cases(inv, state, None, defs, cases);
+                    let witness = (held == Ok(false))
+                        .then(|| invariant_witness_cases(inv, state, None, defs, cases));
+                    format!("{held:?} {witness:?}")
+                };
+                assert_eq!(
+                    answer(&State::from_claims(rows)),
+                    answer(&post),
+                    "{}: {act}, from what {cases:?} reads",
                     inv.name,
                 );
             }
@@ -710,8 +727,8 @@ fn a_delta_outside_the_footprint_touches_nothing_even_when_the_body_is_checked_w
     }
 }
 
-/// An `or` in the antecedent takes part in which cases exist, so it
-/// still widens; a consequent `or` whose branch binds no case variable
+/// An `or` in the antecedent gives the cases every arm binds (what else it
+/// can do is in `cases_through_or`); a consequent `or` whose branch binds no case variable
 /// is whole on that pattern's touch and bounded on the others; and the
 /// consequent `or` stays bounded through a definition the plan follows.
 #[test]
@@ -734,8 +751,11 @@ fn an_or_widens_only_where_it_decides_the_cases() {
         ImpactPlan::new(&in_antecedent),
         ImpactPlan::with_definitions(&in_antecedent, &[]),
     ] {
-        assert_eq!(plan.bounding(), Bounding::Whole(Widening::Or));
-        assert_eq!(admitted(&plan, universe[0].clone()), Impact::Unbounded);
+        assert_eq!(plan.bounding(), Bounding::Bound);
+        assert_eq!(
+            admitted(&plan, universe[0].clone()),
+            Impact::Bounded(vec![case(&[("x", subj("a"))])])
+        );
     }
 
     let free_branch = invariant(
@@ -995,7 +1015,7 @@ fn bounding_names_the_construct_that_checks_a_rule_whole() {
     let shapes: Vec<(Prop, Widening)> = vec![
         (implies(pre(b()), b()), Widening::Pre),
         (
-            implies(or(vec![a(), claim("C", vec![var("x")])]), b()),
+            implies(or(vec![a(), claim("C", vec![var("y")])]), b()),
             Widening::Or,
         ),
         (

@@ -130,3 +130,12 @@ pub(crate) fn must_accept(
         }
     }
 }
+
+pub(crate) fn def(name: &str, parameters: &[&str], body: crate::Prop) -> Definition {
+    Definition {
+        name: name.into(),
+        parameters: crate::ir_builder::params(parameters),
+        body: crate::ir::DefinitionBody::Prop(body),
+        origin: crate::ir::DefinitionOrigin::default(),
+    }
+}

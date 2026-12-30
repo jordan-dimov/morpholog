@@ -191,7 +191,7 @@ predicate A(x: Subject)
 predicate B(x: Subject)
 
 invariant uses_or:
-    (A(x) or B(x)) implies A(x)
+    (A(x) or B(x)) and (B(x) or A(x)) implies A(x)
 
 invariant uses_pre:
     pre(A(x)) implies A(x)
@@ -1136,6 +1136,7 @@ invariant or_under_exists:
         "branch_with_a_comparison",
         "after_a_binding_conjunct",
         "or_in_a_nested_consequent",
+        "or_in_an_antecedent",
     ] {
         assert!(
             !by_name.contains_key(compiled),
@@ -1158,11 +1159,7 @@ invariant or_under_exists:
         by_name["or_under_not"],
         &CompileReason::Construct { construct: "or" }
     );
-    for outside in [
-        "or_in_an_antecedent",
-        "or_in_a_nested_consequent_under_not",
-        "or_under_exists",
-    ] {
+    for outside in ["or_in_a_nested_consequent_under_not", "or_under_exists"] {
         assert_eq!(
             by_name[outside],
             &CompileReason::Construct { construct: "or" },

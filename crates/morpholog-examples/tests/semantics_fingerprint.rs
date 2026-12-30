@@ -472,6 +472,74 @@ transformation refund(order):
         }
     }
 
+    // An `or` on the left side, over a history that breaks the rule at `a`:
+    // version 13 found no case in it and refused the change at `b` as well.
+    // And over a lawful one, an act that breaks it at `b` and then at `a`:
+    // version 13 named `a`, the first in state order.
+    let program = morpholog_surface::parse_program(
+        "
+program antecedent_or
+
+predicate Shipped(order: Subject)
+predicate Collected(order: Subject)
+predicate Paid(order: Subject)
+
+invariant gone_orders_are_paid:
+    Shipped(order) or Collected(order) implies Paid(order)
+
+transformation collect(order):
+    admit Collected(order)
+
+transformation refund(order):
+    retract Paid(order)
+
+transformation refund_both(one, other):
+    retract Paid(one)
+    retract Paid(other)
+",
+    )
+    .unwrap();
+    let held = |rows: &[(&str, &str)]| {
+        let rows = rows.iter();
+        State::from_claims(
+            rows.map(|(p, order)| morpholog_test_support::claim_instance(p, &[subj(order)]))
+                .collect(),
+        )
+    };
+    let dirty = held(&[
+        ("Shipped", "a"),
+        ("Paid", "b"),
+        ("Shipped", "c"),
+        ("Collected", "c"),
+        ("Paid", "c"),
+    ]);
+    let lawful = held(&[
+        ("Shipped", "a"),
+        ("Collected", "b"),
+        ("Paid", "a"),
+        ("Paid", "b"),
+    ]);
+    for (case, act, orders, state) in [
+        ("untouched_case_admits", "collect", vec!["b"], &dirty),
+        ("touched_case_is_judged", "refund", vec!["c"], &dirty),
+        (
+            "first_touched_is_named",
+            "refund_both",
+            vec!["b", "a"],
+            &lawful,
+        ),
+    ] {
+        let t = program.transformation(act).unwrap();
+        let args = orders.into_iter().map(subj).collect();
+        let (input, decided) = proposal_case(&program, t, args, state);
+        record(
+            out,
+            format!("fixture/antecedent_or/{case}"),
+            &input,
+            &decided,
+        );
+    }
+
     // A negated rule whose `or` arm reads its case variable inside a
     // scope before the rule binds it: no `X` at all is part of the rule,
     // so retracting the last `X` breaks it at another case. Version 7
