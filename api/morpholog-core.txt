@@ -628,6 +628,31 @@ impl core::marker::Unpin for morpholog_core::ArithOp
 impl core::marker::UnsafeUnpin for morpholog_core::ArithOp
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::ArithOp
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::ArithOp
+pub enum morpholog_core::Arity
+pub morpholog_core::Arity::AtLeast(usize)
+pub morpholog_core::Arity::Exact(usize)
+impl morpholog_core::Arity
+pub fn morpholog_core::Arity::accepts(self, usize) -> bool
+impl core::clone::Clone for morpholog_core::Arity
+pub fn morpholog_core::Arity::clone(&self) -> morpholog_core::Arity
+impl core::clone::TrivialClone for morpholog_core::Arity
+impl core::cmp::Eq for morpholog_core::Arity
+pub fn morpholog_core::Arity::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_core::Arity
+pub fn morpholog_core::Arity::eq(&self, &morpholog_core::Arity) -> bool
+impl core::fmt::Debug for morpholog_core::Arity
+pub fn morpholog_core::Arity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for morpholog_core::Arity
+pub fn morpholog_core::Arity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for morpholog_core::Arity
+impl core::marker::StructuralPartialEq for morpholog_core::Arity
+impl core::marker::Freeze for morpholog_core::Arity
+impl core::marker::Send for morpholog_core::Arity
+impl core::marker::Sync for morpholog_core::Arity
+impl core::marker::Unpin for morpholog_core::Arity
+impl core::marker::UnsafeUnpin for morpholog_core::Arity
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::Arity
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::Arity
 pub enum morpholog_core::BindOneOutcome
 pub morpholog_core::BindOneOutcome::Bound
 pub morpholog_core::BindOneOutcome::Bound::bindings: alloc::vec::Vec<morpholog_core::WitnessBinding>
@@ -686,7 +711,7 @@ pub morpholog_core::Builtin::PeriodStartOf
 pub morpholog_core::Builtin::Periods
 pub morpholog_core::Builtin::Round
 impl morpholog_core::Builtin
-pub fn morpholog_core::Builtin::arity(self) -> morpholog_core::ir::Arity
+pub fn morpholog_core::Builtin::arity(self) -> morpholog_core::Arity
 pub fn morpholog_core::Builtin::name(self) -> &'static str
 impl core::clone::Clone for morpholog_core::Builtin
 pub fn morpholog_core::Builtin::clone(&self) -> morpholog_core::Builtin
@@ -1982,7 +2007,7 @@ pub morpholog_core::ValidationError::BoundInSomeBranches::variable: alloc::strin
 pub morpholog_core::ValidationError::BuiltinArity
 pub morpholog_core::ValidationError::BuiltinArity::builtin: &'static str
 pub morpholog_core::ValidationError::BuiltinArity::context: morpholog_core::ValidationContext
-pub morpholog_core::ValidationError::BuiltinArity::expected: morpholog_core::ir::Arity
+pub morpholog_core::ValidationError::BuiltinArity::expected: morpholog_core::Arity
 pub morpholog_core::ValidationError::BuiltinArity::found: usize
 pub morpholog_core::ValidationError::BuiltinKind
 pub morpholog_core::ValidationError::BuiltinKind::builtin: &'static str
