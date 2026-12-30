@@ -652,6 +652,99 @@ transformation post(entry, number, account, d, c):
     admit Line(entry, number, account, d, c)
 ";
 
+/// Figures called with a computed argument: a caller's names meeting the
+/// figure's the other way round, an argument read twice, one read only in
+/// a branch, a call in a branch, calls inside calls, a
+/// fraction, a sum, a quantity, and the argument inside a sum's body, as
+/// its target, in a test and alone.
+const ARGUMENTS: &str = "program arguments
+predicate Line(run: Subject, a: Decimal, b: Decimal)
+predicate Part(run: Subject, id: Subject, q: Decimal)
+predicate Price(run: Subject, price: Decimal[EUR])
+predicate Height(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Turned(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Squared(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Unread(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Picked(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Guarded(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Within(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Crossing(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Thirds(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Signed(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Summed(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Above(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Repeated(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Tested(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Alone(run: Subject, a: Decimal, b: Decimal, r: Decimal)
+predicate Owed(run: Subject, price: Decimal[EUR], r: Decimal[EUR])
+define height(x, y) = (x * y)
+define less(a, b) = (a * 1 - b)
+define in_euros(x) = (x + 0 EUR)
+define square(x) = (x * x)
+define pick(x, y) = (if(x > 0, x, y))
+define quotient(x, y) = ((x - x % y) / y)
+define first_change(a, b, cap, last) = (if(b > 0, 1 + quotient(cap - a, b), last - quotient(cap - a - b * last, -b)))
+define tripled(x) = (x * 3)
+define same(x) = (if(x = x, x, 0))
+define sign(x) = (if(x > 0, 1, 0))
+define above(r, k) = (sum(q | Part(r, _, q) and q > k))
+define for_each(r, k) = (sum(k | Part(r, _, _)))
+derived Height(run, a, b):
+    over Line(run, a, b)
+    value r = height(a + 1, b)
+derived Turned(run, a, b):
+    over Line(run, a, b)
+    value r = less(b + 1, a * 2)
+derived Squared(run, a, b):
+    over Line(run, a, b)
+    value r = square(a - b)
+derived Unread(run, a, b):
+    over Line(run, a, b)
+    value r = pick(a, 1 / b)
+derived Picked(run, a, b):
+    over Line(run, a, b)
+    value r = 1 + pick(a, 1 / b)
+derived Guarded(run, a, b):
+    over Line(run, a, b)
+    value r = if(b = 0, a, pick(a, 1 / b))
+derived Within(run, a, b):
+    over Line(run, a, b)
+    value r = 1 + if(b = 0, a, pick(a, 1 / b))
+derived Crossing(run, a, b):
+    over Line(run, a, b)
+    value r = if(b = 0, 0, first_change(a, b, 10, 4))
+derived Thirds(run, a, b):
+    over Line(run, a, b)
+    value r = tripled(a / 3)
+derived Signed(run, a, b):
+    over Line(run, a, b)
+    value r = 1 + sign(a / 3)
+derived Summed(run, a, b):
+    over Line(run, a, b)
+    value r = less(sum(q | Part(run, _, q)), b)
+derived Above(run, a, b):
+    over Line(run, a, b)
+    value r = above(run, a + 1)
+derived Repeated(run, a, b):
+    over Line(run, a, b)
+    value r = for_each(run, a + 1)
+derived Tested(run, a, b):
+    over Line(run, a, b)
+    value r = if(pick(a, 1 / b) > 3, 1, 0)
+derived Alone(run, a, b):
+    over Line(run, a, b)
+    value r = same(a + 1)
+derived Owed(run, price):
+    over Price(run, price)
+    value r = in_euros(price * 2)
+transformation line(run, a, b):
+    admit Line(run, a, b)
+transformation part(run, id, q):
+    admit Part(run, id, q)
+transformation price(run, price):
+    admit Price(run, price)
+";
+
 fn programs() -> Vec<Program> {
     let mut out: Vec<Program> = [
         SPIKE,
@@ -673,6 +766,7 @@ fn programs() -> Vec<Program> {
         DATED,
         TESTS,
         WAIVED,
+        ARGUMENTS,
     ]
     .iter()
     .map(|s| morpholog_surface::parse_program(s).expect("fragment parses"))
@@ -1742,6 +1836,96 @@ async fn a_choice_raises_only_in_its_test_or_its_chosen_branch() {
     assert_eq!(agree(&pool, &v, &state, "choices test raises").await, 5);
     let rows = live_rows(&pool, &v, "Guarded").await;
     assert_eq!(rows[0].1.as_deref(), Some("sum_kind"), "{rows:?}");
+}
+
+/// A figure called with a computed argument is the kernel's. An argument
+/// that cannot be computed fails the call though the branch that reads it is not chosen, and
+/// fails nothing where the call itself is in one.
+#[tokio::test]
+async fn a_figure_called_with_a_computed_argument_is_the_kernels() {
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(ARGUMENTS).unwrap();
+    let v = program.validated().unwrap();
+    let line = |run, a, b| claim_instance("Line", &[subj(run), dec(a), dec(b)]);
+    let parts = [("p1", 1), ("p2", 3), ("p3", 7)]
+        .map(|(id, q)| claim_instance("Part", &[subj("up"), subj(id), dec(q)]));
+    let lines = [
+        ("up", 2, 3),
+        ("down", 30, -7),
+        ("whole", 9, 3),
+        ("below", -2, 5),
+    ];
+    let mut claims: Vec<ClaimInstance> = lines.iter().map(|(r, a, b)| line(r, *a, *b)).collect();
+    claims.extend(parts);
+    claims.push(claim_instance("Price", &[subj("up"), held_in("4", "EUR")]));
+    let state = State::from_claims(claims);
+    assert_eq!(agree(&pool, &v, &state, "arguments built").await, 16);
+    let result = |predicate| live_rows(&pool, &v, predicate);
+    for (predicate, expected) in [("Height", "9"), ("Turned", "0"), ("Above", "7")] {
+        let rows = result(predicate).await;
+        assert!(
+            rows.contains(&(["up", "2", "3", expected].map(String::from).to_vec(), None)),
+            "{predicate}: {rows:?}"
+        );
+    }
+
+    let state = State::from_claims(vec![line("zero", 4, 0)]);
+    assert_eq!(agree(&pool, &v, &state, "arguments over zero").await, 16);
+    for (predicate, error) in [
+        ("Height", None),
+        ("Unread", Some("value")),
+        ("Picked", Some("value")),
+        ("Tested", Some("value")),
+        ("Guarded", None),
+        ("Within", None),
+    ] {
+        assert_eq!(
+            v.enumerate_derived(predicate, &state).is_err(),
+            error.is_some()
+        );
+        assert_eq!(
+            errors_of(&pool, &v, predicate).await,
+            [("zero".to_string(), error.map(String::from))],
+            "{predicate}"
+        );
+    }
+}
+
+/// What a computed argument cannot reach yet refuses by name.
+#[test]
+fn a_computed_argument_is_refused_where_a_claim_is_matched_on_it() {
+    let refusals = |figure: &str, value: &str| {
+        let program = morpholog_surface::parse_program(&format!(
+            "program refused
+predicate Line(run: Subject, a: Decimal)
+predicate Rate(k: Decimal, rate: Decimal)
+predicate Result(run: Subject, a: Decimal, r: Decimal)
+define figure(k) = ({figure})
+derived Result(run, a):
+    over Line(run, a)
+    value r = {value}
+transformation line(run, a):
+    admit Line(run, a)
+"
+        ))
+        .unwrap();
+        let v = program.validated().unwrap();
+        match render_views(&v, SCHEMA, "sha256:0", &Default::default(), false) {
+            Ok(_) => panic!("{figure}: rendered"),
+            Err(e) => format!("{e:?}"),
+        }
+    };
+    for figure in ["value Rate(k, _)", "sum(r | Rate(k, r))"] {
+        let found = refusals(figure, "figure(a + 1)");
+        assert!(found.contains("a claim matched on"), "{figure}: {found}");
+    }
+    let found = refusals("max(k | Rate(_, _) and k > 0)", "figure(a + 1)");
+    assert!(found.contains("an extremum of a figure's"), "{found}");
+    let found = refusals("k * 2", "sum(figure(q + 1) | Rate(_, q))");
+    assert!(
+        found.contains("a call given a computed argument"),
+        "{found}"
+    );
 }
 
 /// A user holds a grant through either branch of the condition, and one

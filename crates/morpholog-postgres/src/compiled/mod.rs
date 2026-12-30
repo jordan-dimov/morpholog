@@ -1663,6 +1663,9 @@ impl Chosen {
                 })?;
                 Ok(serde_json::from_value(args[col.position].clone())?)
             }
+            Bound::Computed(_) => Err(PgError::InvalidState(
+                "a check bound a computed argument".to_string(),
+            )),
         }
     }
 }
@@ -2213,18 +2216,27 @@ pub(crate) fn compile_invariants(
 }
 
 /// What a variable stands for while a scope renders: a column of a
-/// joined claim, or, inside a definition body, the literal a call bound
-/// its parameter to.
+/// joined claim, or, inside a definition body, the literal or the computed
+/// value a call bound its parameter to.
 #[derive(Debug, Clone)]
 enum Bound {
     Col(ColRef),
     Lit(Value),
+    /// Only in a live view: a compiled check reports a figure's inputs to
+    /// the kernel as stored values.
+    Computed(arith::Computed),
+}
+
+fn matched_on_a_computed_argument() -> CompileReason {
+    CompileReason::Construct {
+        construct: "a claim matched on a figure's computed argument",
+    }
 }
 
 impl Bound {
     fn column(&self) -> Option<&ColRef> {
         match self {
-            Bound::Lit(_) => None,
+            Bound::Lit(_) | Bound::Computed(_) => None,
             Bound::Col(col) => Some(col),
         }
     }
@@ -2233,6 +2245,7 @@ impl Bound {
         Ok(match self {
             Bound::Lit(v) => format!("morpholog.claim_digest({})", literal_key(v)?),
             Bound::Col(col) => seek_sql(col),
+            Bound::Computed(_) => return Err(matched_on_a_computed_argument()),
         })
     }
 }
@@ -2245,7 +2258,7 @@ fn columns(env: &Env) -> BTreeMap<Var, ColRef> {
     env.iter()
         .filter_map(|(v, b)| match b {
             Bound::Col(col) => Some((v.clone(), col.clone())),
-            Bound::Lit(_) => None,
+            Bound::Lit(_) | Bound::Computed(_) => None,
         })
         .collect()
 }
@@ -3552,38 +3565,67 @@ fn condition_body(def: &Definition) -> Result<&Prop, CompileReason> {
         })
 }
 
+/// A call to a figure: its body, the frame its arguments give, and the
+/// tests that an argument could not be computed, in the order the kernel
+/// computes them.
+struct ValueCall<'a> {
+    body: &'a ValueExpr,
+    frame: Env,
+    failed: Vec<String>,
+}
+
+fn all_terms(args: &[ValueExpr]) -> bool {
+    args.iter().all(|a| matches!(a, ValueExpr::Term(_)))
+}
+
 /// The figure a called definition names, rendered under the frame its
-/// arguments give: every argument must be a term, since an expression
-/// has no column to bind a parameter to.
+/// arguments give. A computed argument is computed where the call stands,
+/// once, whether or not the body reads it; the items that do are queued.
+/// A compiled check refuses one: it has no stored value to report.
 fn value_call_frame<'a>(
     name: &DefinitionName,
     args: &[ValueExpr],
     env: &Env,
-    ctx: &Ctx<'a>,
-) -> Result<(&'a ValueExpr, Env), CompileReason> {
+    ctx: &mut Ctx<'a>,
+) -> Result<ValueCall<'a>, CompileReason> {
+    if !ctx.live && !all_terms(args) {
+        return Err(CompileReason::Construct {
+            construct: "a figure called with an expression argument",
+        });
+    }
     let terms: Vec<Term> = args
         .iter()
         .map(|a| match a {
-            ValueExpr::Term(t) => Ok(t.clone()),
+            ValueExpr::Term(t) => t.clone(),
             ValueExpr::Arith { .. }
             | ValueExpr::Sum { .. }
             | ValueExpr::Extremum { .. }
             | ValueExpr::ValueOf { .. }
             | ValueExpr::Cond { .. }
             | ValueExpr::Call { .. }
-            | ValueExpr::Defined { .. } => Err(CompileReason::Construct {
-                construct: "a figure called with an expression argument",
-            }),
+            | ValueExpr::Defined { .. } => Term::Wildcard,
         })
-        .collect::<Result<_, _>>()?;
-    let (def, frame) = call_frame(name, &terms, env, ctx)?;
+        .collect();
+    let (def, mut frame) = call_frame(name, &terms, env, ctx)?;
+    let mut failed = Vec::new();
+    for (param, arg) in def.parameters.iter().zip(args) {
+        if !matches!(arg, ValueExpr::Term(_)) {
+            let computed = arith::argument(arg, env, ctx)?;
+            failed.push(computed.failed());
+            frame.insert(param.clone(), Bound::Computed(computed));
+        }
+    }
     let body = def
         .body
         .as_value()
         .ok_or_else(|| CompileReason::UnvalidatedShape {
             detail: format!("{} names a condition, not a figure", def.name),
         })?;
-    Ok((body, frame))
+    Ok(ValueCall {
+        body,
+        frame,
+        failed,
+    })
 }
 
 /// A call's definition and the frame its body renders under: each
@@ -3783,6 +3825,7 @@ fn render_inlined(
                 ctx.kernel_names_errors |= truth.has_errors();
                 where_.push(matched(earlier, generated, ctx));
             }
+            Some(Bound::Computed(_)) => return Err(matched_on_a_computed_argument()),
             Some(Bound::Lit(_)) => {
                 return Err(CompileReason::UnvalidatedShape {
                     detail: format!("{x} is bound to a literal outside a call"),
@@ -3944,6 +3987,7 @@ fn render_binding_call(
                     kinds[i].get_or_insert_with(|| col.kind.clone());
                     parts.push(tagged_sql(col));
                 }
+                Some(Bound::Computed(_)) => return Err(matched_on_a_computed_argument()),
                 Some(Bound::Lit(value)) => {
                     let ev = EvalValue::from(value);
                     kinds[i].get_or_insert_with(|| ev.kind());
@@ -4177,6 +4221,7 @@ fn render_claim(
                 Some(Bound::Lit(value)) => {
                     where_.push(literal_filter(&col, value, beside_key(i), ctx)?);
                 }
+                Some(Bound::Computed(_)) => return Err(matched_on_a_computed_argument()),
                 None => {
                     env.insert(v.clone(), Bound::Col(col));
                 }
@@ -4523,6 +4568,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             let col = match env.get(v) {
                 Some(Bound::Col(col)) => col,
                 Some(Bound::Lit(value)) => return literal_operand(value),
+                Some(Bound::Computed(_)) => return arith::computed_operand(expr, env, ctx),
                 None => {
                     return Err(CompileReason::UnvalidatedShape {
                         detail: format!("unbound variable in value position: {v}"),
@@ -4616,7 +4662,9 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             let mut rat = false;
             let mut computed = false;
             let (val, kind_test, can_meet_foreign): (String, String, bool) = match value.as_ref() {
-                ValueExpr::Term(Term::Var(v)) => {
+                ValueExpr::Term(Term::Var(v))
+                    if !matches!(r.env.get(v), Some(Bound::Computed(_))) =>
+                {
                     let Some(Bound::Col(col)) = r.env.get(v) else {
                         return Err(CompileReason::UnvalidatedShape {
                             detail: format!("sum target unbound: {v}"),
@@ -4649,7 +4697,10 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
                 ),
                 // NULL exactly on a row the kernel cannot compute, so the
                 // row drops out of the total and its flag reports it.
-                ValueExpr::Arith { .. } | ValueExpr::Call { .. } | ValueExpr::Defined { .. }
+                ValueExpr::Term(Term::Var(_))
+                | ValueExpr::Arith { .. }
+                | ValueExpr::Call { .. }
+                | ValueExpr::Defined { .. }
                     if ctx.live =>
                 {
                     let (amount, exact) = arith::row_target(value, unit, &r.env, ctx)?;
@@ -4779,9 +4830,13 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             })
         }
         ValueExpr::Arith { .. } | ValueExpr::Call { .. } => arith::computed_operand(expr, env, ctx),
+        // An argument that fails fails the call, whatever the body reads.
+        ValueExpr::Defined { args, .. } if ctx.live && !all_terms(args) => {
+            arith::computed_operand(expr, env, ctx)
+        }
         ValueExpr::Defined { name, args } => {
-            let (body, frame) = value_call_frame(name, args, env, ctx)?;
-            value_sql(body, &frame, ctx)
+            let call = value_call_frame(name, args, env, ctx)?;
+            value_sql(call.body, &call.frame, ctx)
         }
         ValueExpr::Extremum { .. } => Err(CompileReason::Construct {
             construct: "extremum",

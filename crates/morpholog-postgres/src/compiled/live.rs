@@ -410,8 +410,22 @@ fn live_value(
         // The body under the frame its arguments give, as the kernel
         // evaluates it.
         ValueExpr::Defined { name, args } => {
-            let (body, frame) = value_call_frame(name, args, env, ctx)?;
-            live_value(body, kind, &frame, ctx, laterals)
+            let start = ctx.pending.len();
+            let call = value_call_frame(name, args, env, ctx)?;
+            for pending in ctx.pending.drain(start..).collect::<Vec<_>>() {
+                match pending {
+                    Pending::Covered(lateral) => laterals.push(lateral),
+                    Pending::Sum(_) | Pending::Value(_) => {
+                        return Err(CompileReason::UnvalidatedShape {
+                            detail: "a figure's argument leaving a value unclosed".to_string(),
+                        });
+                    }
+                }
+            }
+            let mut value = live_value(call.body, kind, &call.frame, ctx, laterals)?;
+            let arguments = call.failed.into_iter().map(|failed| (failed, "value"));
+            value.failures.splice(0..0, arguments);
+            Ok(value)
         }
         ValueExpr::ValueOf {
             predicate,
@@ -444,6 +458,7 @@ fn live_value(
                     failures: Vec::new(),
                 })
             }
+            Some(Bound::Computed(_)) => number(expr, kind, env, ctx, laterals),
             None => Err(CompileReason::UnvalidatedShape {
                 detail: format!("unbound variable in value position: {v}"),
             }),
@@ -452,20 +467,32 @@ fn live_value(
         | ValueExpr::Arith { .. }
         | ValueExpr::Call { .. }
         | ValueExpr::Sum { .. }
-        | ValueExpr::Cond { .. } => match kind {
-            PredicateArgKind::Decimal => computed_value(expr, None, env, ctx, laterals),
-            PredicateArgKind::Quantity(unit) => {
-                computed_value(expr, Some(unit.as_str()), env, ctx, laterals)
-            }
-            PredicateArgKind::Subject
-            | PredicateArgKind::Bool
-            | PredicateArgKind::Date
-            | PredicateArgKind::Timestamp
-            | PredicateArgKind::Duration
-            | PredicateArgKind::CalendarSpan
-            | PredicateArgKind::Collection
-            | PredicateArgKind::Any => Err(CompileReason::ValueKind { kind: kind.clone() }),
-        },
+        | ValueExpr::Cond { .. } => number(expr, kind, env, ctx, laterals),
+    }
+}
+
+/// [`computed_value`] in the unit the column is declared in, a column of
+/// another kind refused.
+fn number(
+    expr: &ValueExpr,
+    kind: &PredicateArgKind,
+    env: &Env,
+    ctx: &mut Ctx<'_>,
+    laterals: &mut Vec<String>,
+) -> Result<LiveValue, CompileReason> {
+    match kind {
+        PredicateArgKind::Decimal => computed_value(expr, None, env, ctx, laterals),
+        PredicateArgKind::Quantity(unit) => {
+            computed_value(expr, Some(unit.as_str()), env, ctx, laterals)
+        }
+        PredicateArgKind::Subject
+        | PredicateArgKind::Bool
+        | PredicateArgKind::Date
+        | PredicateArgKind::Timestamp
+        | PredicateArgKind::Duration
+        | PredicateArgKind::CalendarSpan
+        | PredicateArgKind::Collection
+        | PredicateArgKind::Any => Err(CompileReason::ValueKind { kind: kind.clone() }),
     }
 }
 
@@ -704,6 +731,11 @@ fn extremum_value(
                 ("v.v".to_string(), "bool_or(v.f)".to_string())
             }
             Some(Bound::Lit(value)) => (literal_value(value, kind)?.sql, "false".to_string()),
+            Some(Bound::Computed(_)) => {
+                return Err(CompileReason::Construct {
+                    construct: "an extremum of a figure's computed argument",
+                });
+            }
             None => {
                 return Err(CompileReason::UnvalidatedShape {
                     detail: format!("extremum target unbound: {v}"),

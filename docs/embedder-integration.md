@@ -974,6 +974,8 @@ Arithmetic is for decimals and amounts with a unit. A subject, a flag, a date, a
 
 **A figure several derived claims need is a value definition they all call.** A derived claim cannot read another derived claim, so the way to share a figure is not to compute it in one and read it from the other: name it once, `define completed_of(part) = (sum(q | Build(b, part) and Output(b, q)))`, and call `completed_of(part)` in each derived claim's `value` line. The kernel and a live view compute it the same way, so the figure is spelt once, and a derived claim that calls it renders live when the figure's body and the claim's own domain and values do.
 
+A decimal or an amount can be calculated where the call is written: `height(a + 1, b)`. As in the kernel, it is computed once, before the figure, so one that cannot be computed fails the call even where the figure would not have read it. A figure that matches a claim on such an argument, `value Rate(k, _)` called with `k + 1`, is refused by name, and so is a sum that calls a figure this way for each row.
+
 **A filtered list beside a live figure.** With `on_hand` as a live view and `item` as a base view, this can take seconds where the list without its filter takes milliseconds:
 
 ```sql
