@@ -312,7 +312,13 @@ impl RejectionReason {
     /// at, and leaves the list out: the proposal's arguments hold it. An
     /// inner loop over the item takes it for a list, so it is put back. A
     /// name an inner loop gave again keeps the inner item: that one failed.
-    fn at_item(&mut self, item: &LoopBinding, bindings: &Bindings, list: &ValueExpr, index: usize) {
+    pub(crate) fn at_item(
+        &mut self,
+        item: &LoopBinding,
+        bindings: &Bindings,
+        list: &ValueExpr,
+        index: usize,
+    ) {
         let (Self::Require { witness, .. }
         | Self::BindNone { witness, .. }
         | Self::RepeatedIntent { witness, .. }) = self
@@ -341,7 +347,7 @@ impl RejectionReason {
 
 /// Bind what a loop names at `item`. A row's shape was held to its
 /// declaration before the body ran; a list that is not one is refused.
-fn bind_item(
+pub(crate) fn bind_item(
     binding: &LoopBinding,
     item: EvalValue,
     bindings: &mut Bindings,
@@ -367,6 +373,23 @@ fn bind_item(
         }
     }
     Ok(())
+}
+
+/// Bind what a loop over claims leaves to `claim`: each name with no value
+/// in `outer`, the last where it is written twice.
+pub(crate) fn bind_claim(
+    args: &[Term],
+    claim: &ClaimInstance,
+    outer: &Bindings,
+    bindings: &mut Bindings,
+) {
+    for (term, value) in args.iter().zip(&claim.args) {
+        if let Term::Var(name) = term
+            && !outer.contains_key(name)
+        {
+            bindings.insert(name.clone(), Bound::from(value.clone()));
+        }
+    }
 }
 
 /// Whether `value` is a row of `fields`: a list with one value per
@@ -638,7 +661,7 @@ impl<'a> Vocabulary<'a> {
             .map(|d| d.args.as_slice())
     }
 
-    fn numbering(self) -> Option<&'a crate::eval::Numbering> {
+    pub(crate) fn numbering(self) -> Option<&'a crate::eval::Numbering> {
         self.0.map(crate::PreparedProgram::numbering)
     }
 }
@@ -1423,13 +1446,7 @@ pub(crate) fn execute_stmt(
             for claim in claims {
                 crate::state::tally::binding_copy(outer.len());
                 bindings.clone_from(&outer);
-                for (term, value) in args.iter().zip(&claim.args) {
-                    if let Term::Var(name) = term
-                        && !outer.contains_key(name)
-                    {
-                        bindings.insert(name.clone(), Bound::from(value.clone()));
-                    }
-                }
+                bind_claim(args, &claim, &outer, bindings);
                 let mut entries: Vec<TraceEntry> = vec![];
                 let ran = run_block(
                     vocabulary,

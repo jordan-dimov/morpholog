@@ -788,10 +788,39 @@ class Explanations(unittest.TestCase):
         unnamed = envelopes.Explanation.from_json(golden("explanation_gate.json")).rejection
         assert isinstance(unnamed, envelopes.GateRejection)
         self.assertIsNone(unnamed.related_parameters)
+        self.assertEqual((unnamed.also_refused, unnamed.also_refused_cut), ([], False))
         invariant = golden("explanation_invariant.json")
         invariant["verdict"]["rejected"]["related_parameters"] = ["a"]
         with self.assertRaises(envelopes.EnvelopeError):
             envelopes.Explanation.from_json(invariant)
+
+
+    def test_every_failing_gate_is_read(self):
+        payload = golden("explanation_gate_also_refused.json")
+        gate = envelopes.Explanation.from_json(payload).rejection
+        assert isinstance(gate, envelopes.GateRejection)
+        self.assertEqual(gate.rule, "amount_positive")
+        self.assertEqual([other.gate for other in gate.also_refused], ["Account(account)"])
+        self.assertEqual(
+            gate.also_refused[0].directly_missing_claims[0].candidate_supplier_transformations,
+            ["open"],
+        )
+        self.assertTrue(gate.also_refused_cut)
+        # An entry is one gate: it has no list of its own, and no kind.
+        for key, value in [("also_refused", []), ("kind", "gate")]:
+            nested = golden("explanation_gate_also_refused.json")
+            nested["verdict"]["rejected"]["also_refused"][0][key] = value
+            with self.assertRaises(envelopes.EnvelopeError):
+                envelopes.Explanation.from_json(nested)
+        for key, value in [
+            ("also_refused", []),
+            ("also_refused", payload["verdict"]["rejected"]["also_refused"] * 101),
+            ("also_refused_cut", False),
+        ]:
+            wrong = golden("explanation_gate_also_refused.json")
+            wrong["verdict"]["rejected"][key] = value
+            with self.assertRaises(envelopes.EnvelopeError):
+                envelopes.Explanation.from_json(wrong)
 
 
 class BatchReceipts(unittest.TestCase):

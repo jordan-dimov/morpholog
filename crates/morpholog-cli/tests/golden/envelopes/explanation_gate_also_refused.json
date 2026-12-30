@@ -1,0 +1,81 @@
+{
+  "transition": {
+    "actor": "alex",
+    "args": [
+      "acct_1",
+      "0"
+    ],
+    "transformation": "transfer"
+  },
+  "verdict": {
+    "rejected": {
+      "also_refused": [
+        {
+          "directly_missing_claims": [
+            {
+              "candidate_supplier_transformations": [
+                "open"
+              ],
+              "predicate": "Account",
+              "rendered": "Account(acct_1)"
+            }
+          ],
+          "gate": "Account(account)",
+          "statement_kind": "require",
+          "witness": [
+            {
+              "value": {
+                "type": "subject",
+                "value": "acct_1"
+              },
+              "var": "account"
+            },
+            {
+              "value": {
+                "type": "decimal",
+                "value": "0"
+              },
+              "var": "amount"
+            }
+          ]
+        }
+      ],
+      "also_refused_cut": true,
+      "compared": {
+        "left": {
+          "type": "decimal",
+          "value": "0"
+        },
+        "op": "<",
+        "right": {
+          "type": "decimal",
+          "value": "0"
+        }
+      },
+      "directly_missing_claims": [],
+      "gate": "0 < amount",
+      "kind": "gate",
+      "related_parameters": [
+        "amount"
+      ],
+      "rule": "amount_positive",
+      "statement_kind": "require",
+      "witness": [
+        {
+          "value": {
+            "type": "subject",
+            "value": "acct_1"
+          },
+          "var": "account"
+        },
+        {
+          "value": {
+            "type": "decimal",
+            "value": "0"
+          },
+          "var": "amount"
+        }
+      ]
+    }
+  }
+}

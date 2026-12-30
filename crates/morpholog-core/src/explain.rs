@@ -17,9 +17,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::PreparedProgram;
+use crate::also_refused::{self, Recording};
 use crate::analysis::{related_parameters, transformations_asserting};
-use crate::eval::{RenderedClaim, render_eval_value};
-use crate::ir::Program;
+use crate::eval::render_eval_value;
+use crate::ir::{Program, Transformation};
 use crate::propose::{
     BindOneOutcome, Compared, Outcome, RejectionReason, RequireOutcome, SubjectSource, TraceEntry,
     TracedProposal, Transition, Vocabulary, WitnessBinding, propose_with_trace,
@@ -106,6 +107,18 @@ pub struct GateRejection {
     /// for an unnamed gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub related_parameters: Option<Vec<String>>,
+    /// The other gates of the act that fail on this state and these
+    /// arguments, in the order the body meets them; one that fails for two
+    /// rows is here twice. At most 100, and none of them has a list of its
+    /// own. Two may fail for one reason, and to mend them all may not be
+    /// enough. Empty for a repeated `emit`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_refused: Vec<GateRejection>,
+    /// Some of the body was not looked at for those: past the hundredth,
+    /// past an error, or past a window longer than its gate allows. It does
+    /// not say that more would be found.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub also_refused_cut: bool,
 }
 
 /// Which kind of gate rejected.
@@ -219,13 +232,14 @@ fn explain_step(
         return (explanation, None);
     };
 
+    let mut subjects = Recording::of(subjects);
     let traced = propose_with_trace(
         Vocabulary::of(prepared),
         transformation,
         transition,
         pre_state,
         &prepared.admission(),
-        subjects,
+        &mut subjects,
     );
     let mut after = None;
     let verdict = match traced {
@@ -247,16 +261,33 @@ fn explain_step(
             outcome: Outcome::Rejected { reason },
             trace,
         } => {
-            let mut verdict = verdict_from_rejection(program, &reason, &trace);
-            // Only a gate's verdict names the parameters it reads; an
-            // invariant sharing the gate's name has no such field.
-            if let Verdict::Rejected(Rejection::Gate(gate)) = &mut verdict {
-                gate.related_parameters = gate
-                    .rule
-                    .as_deref()
-                    .and_then(|rule| related_parameters(transformation, rule));
+            let mut rejection = rejection_of(program, transformation, &reason, &trace);
+            if let Rejection::Gate(gate) = &mut rejection
+                && gate.statement_kind != GateKind::Emit
+            {
+                let failures = also_refused::failures(
+                    Vocabulary::of(prepared),
+                    transformation,
+                    transition,
+                    pre_state,
+                    &program.definitions,
+                    &mut subjects.replayed(),
+                );
+                // The first is this refusal, met again.
+                gate.also_refused = failures
+                    .found
+                    .into_iter()
+                    .skip(1)
+                    .filter_map(|(reason, entry)| {
+                        match rejection_of(program, transformation, &reason, &[entry]) {
+                            Rejection::Gate(gate) => Some(gate),
+                            Rejection::Invariant(_) | Rejection::Error(_) => None,
+                        }
+                    })
+                    .collect();
+                gate.also_refused_cut = failures.cut;
             }
-            verdict
+            Verdict::Rejected(rejection)
         }
     };
 
@@ -286,25 +317,14 @@ impl Explanation {
                 let mut s = format!("Rejected: {head}\n");
                 match rejection {
                     Rejection::Gate(gate) => {
-                        s.push_str(&format!("\nGate not satisfied:\n  {}\n", gate.gate));
-                        push_witness(&mut s, &gate.witness);
-                        push_compared(&mut s, gate.compared.as_ref(), &gate.compared_branches);
-                        if !gate.directly_missing_claims.is_empty() {
-                            s.push_str("\nDirectly missing claims:\n");
-                            for claim in &gate.directly_missing_claims {
-                                s.push_str(&format!("  - {}\n", claim.rendered));
-                                if claim.candidate_supplier_transformations.is_empty() {
-                                    s.push_str(&format!(
-                                        "      (no transformation in this model asserts {})\n",
-                                        claim.predicate,
-                                    ));
-                                } else {
-                                    s.push_str("      candidate supplier transformations:\n");
-                                    for supplier in &claim.candidate_supplier_transformations {
-                                        s.push_str(&format!("        - {supplier}\n"));
-                                    }
-                                }
-                            }
+                        push_gate(&mut s, "Gate not satisfied", gate);
+                        for other in &gate.also_refused {
+                            push_gate(&mut s, "This gate fails too", other);
+                        }
+                        if gate.also_refused_cut {
+                            s.push_str(
+                                "\nSome of the act was not looked at for other failing gates.\n",
+                            );
                         }
                     }
                     Rejection::Invariant(inv) => {
@@ -335,86 +355,73 @@ impl Explanation {
 /// the reason itself, the one descent the refusal made; the trace
 /// supplies the missing claims. The reason's text is the fallback for
 /// the case where no entry is found, which should not happen.
-fn verdict_from_rejection(
+fn rejection_of(
     program: &Program,
+    transformation: &Transformation,
     reason: &RejectionReason,
     trace: &[TraceEntry],
-) -> Verdict {
+) -> Rejection {
     let witness = reason.witness().to_vec();
     let (compared, branches) = reason.compared();
-    let compared = (compared.cloned(), branches.to_vec());
-    if let RejectionReason::RepeatedIntent { rendered, .. } = reason {
-        return gate_verdict(
-            program,
-            rendered,
-            None,
-            GateKind::Emit,
-            &[],
-            witness,
-            compared,
-        );
-    }
-    match failing_entry(trace) {
-        Some(TraceEntry::Require {
-            expression,
-            name,
-            outcome:
-                RequireOutcome::Rejected {
-                    directly_missing_claims,
-                    ..
-                },
-        }) => gate_verdict(
-            program,
+    let (compared, compared_branches) = (compared.cloned(), branches.to_vec());
+    let (gate, rule, statement_kind, missing) = match (reason, failing_entry(trace)) {
+        (RejectionReason::RepeatedIntent { rendered, .. }, _) => {
+            (rendered, None, GateKind::Emit, [].as_slice())
+        }
+        (
+            _,
+            Some(TraceEntry::Require {
+                expression,
+                name,
+                outcome:
+                    RequireOutcome::Rejected {
+                        directly_missing_claims,
+                        ..
+                    },
+            }),
+        ) => (
             expression,
             name.as_deref(),
             GateKind::Require,
-            directly_missing_claims,
-            witness,
-            compared,
+            directly_missing_claims.as_slice(),
         ),
-        Some(TraceEntry::BindOne {
-            expression,
-            name,
-            outcome:
-                BindOneOutcome::NoMatch {
-                    directly_missing_claims,
-                    ..
-                },
-        }) => gate_verdict(
-            program,
+        (
+            _,
+            Some(TraceEntry::BindOne {
+                expression,
+                name,
+                outcome:
+                    BindOneOutcome::NoMatch {
+                        directly_missing_claims,
+                        ..
+                    },
+            }),
+        ) => (
             expression,
             name.as_deref(),
             GateKind::BindOne,
-            directly_missing_claims,
-            witness,
-            compared,
+            directly_missing_claims.as_slice(),
         ),
-        Some(TraceEntry::InvariantCheck {
-            name, expression, ..
-        }) => Verdict::Rejected(Rejection::Invariant(InvariantRejection {
-            name: name.to_string(),
-            rule: expression.clone(),
-            witness,
-            compared: compared.0,
-            compared_branches: compared.1,
-        })),
-        _ => Verdict::Rejected(Rejection::Error(ErrorRejection {
-            message: reason.to_string(),
-        })),
-    }
-}
-
-/// Build a [`Rejection::Gate`], attaching candidate suppliers to each
-/// directly-missing claim by its predicate.
-fn gate_verdict(
-    program: &Program,
-    gate: &str,
-    rule: Option<&str>,
-    statement_kind: GateKind,
-    missing: &[RenderedClaim],
-    witness: Vec<WitnessBinding>,
-    (compared, compared_branches): (Option<Compared>, Vec<Compared>),
-) -> Verdict {
+        (
+            _,
+            Some(TraceEntry::InvariantCheck {
+                name, expression, ..
+            }),
+        ) => {
+            return Rejection::Invariant(InvariantRejection {
+                name: name.to_string(),
+                rule: expression.clone(),
+                witness,
+                compared,
+                compared_branches,
+            });
+        }
+        _ => {
+            return Rejection::Error(ErrorRejection {
+                message: reason.to_string(),
+            });
+        }
+    };
     let directly_missing_claims = missing
         .iter()
         .map(|claim| MissingClaim {
@@ -426,16 +433,18 @@ fn gate_verdict(
             ),
         })
         .collect();
-    Verdict::Rejected(Rejection::Gate(GateRejection {
-        gate: gate.to_string(),
+    Rejection::Gate(GateRejection {
+        gate: gate.clone(),
         rule: rule.map(ToString::to_string),
         statement_kind,
         directly_missing_claims,
         witness,
         compared,
         compared_branches,
-        related_parameters: None,
-    }))
+        related_parameters: rule.and_then(|rule| related_parameters(transformation, rule)),
+        also_refused: Vec::new(),
+        also_refused_cut: false,
+    })
 }
 
 /// Find the trace entry that caused a rejection: a rejecting `Require`, a
@@ -500,6 +509,31 @@ fn push_witness(s: &mut String, witness: &[WitnessBinding]) {
             w.var,
             render_eval_value(&w.value)
         ));
+    }
+}
+
+/// A failing gate, the case it failed for and the claims it did not find.
+fn push_gate(s: &mut String, heading: &str, gate: &GateRejection) {
+    s.push_str(&format!("\n{heading}:\n  {}\n", gate.gate));
+    push_witness(s, &gate.witness);
+    push_compared(s, gate.compared.as_ref(), &gate.compared_branches);
+    if gate.directly_missing_claims.is_empty() {
+        return;
+    }
+    s.push_str("\nDirectly missing claims:\n");
+    for claim in &gate.directly_missing_claims {
+        s.push_str(&format!("  - {}\n", claim.rendered));
+        if claim.candidate_supplier_transformations.is_empty() {
+            s.push_str(&format!(
+                "      (no transformation in this model asserts {})\n",
+                claim.predicate,
+            ));
+        } else {
+            s.push_str("      candidate supplier transformations:\n");
+            for supplier in &claim.candidate_supplier_transformations {
+                s.push_str(&format!("        - {supplier}\n"));
+            }
+        }
     }
 }
 

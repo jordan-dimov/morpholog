@@ -3014,6 +3014,8 @@ impl core::marker::UnsafeUnpin for morpholog_core::GateRef
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::GateRef
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::GateRef
 pub struct morpholog_core::GateRejection
+pub morpholog_core::GateRejection::also_refused: alloc::vec::Vec<morpholog_core::GateRejection>
+pub morpholog_core::GateRejection::also_refused_cut: bool
 pub morpholog_core::GateRejection::compared: core::option::Option<morpholog_core::Compared>
 pub morpholog_core::GateRejection::compared_branches: alloc::vec::Vec<morpholog_core::Compared>
 pub morpholog_core::GateRejection::directly_missing_claims: alloc::vec::Vec<morpholog_core::MissingClaim>

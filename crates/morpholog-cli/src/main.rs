@@ -174,8 +174,8 @@ enum Command {
     /// Preview whether a change would be admitted or refused, and why.
     ///
     /// Nothing is committed and nothing is recorded: this is a
-    /// dry-run diagnosis against live state. Renders the gate that
-    /// would fail with the directly-missing claims, the violated
+    /// dry-run diagnosis against live state. Renders each gate
+    /// that would fail with the directly-missing claims, the violated
     /// invariant, or admissibility - as plain prose, or as JSON with
     /// `--json`. The verdict does not affect the exit code (zero on
     /// both admissible and refused); only operational failures exit

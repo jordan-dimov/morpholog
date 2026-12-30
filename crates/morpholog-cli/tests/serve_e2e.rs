@@ -34,9 +34,16 @@ predicate Account(account: Subject, opened_on: Date)
 
 transformation open_account(account, opened_on):
     admit Account(account, opened_on)
+
+transformation close_account(account):
+    require is_manager: actor = #manager
+    require is_open: Account(account, _)
+    retract Account(account, _)
 ";
 
 const OPEN: &str = r#"{"actor":"teller","args_named":{"account":"acct_1","opened_on":"2026-01-15"},"op":"propose","transformation":"open_account"}"#;
+
+const CLOSE: &str = r#"{"actor":"teller","args_named":{"account":"nowhere"},"op":"propose","transformation":"close_account"}"#;
 
 /// The uid this test runs as, read from a file it just created.
 fn own_uid() -> u32 {
@@ -330,6 +337,10 @@ async fn reads_and_explanations_need_a_grant() {
     let with_explanation = OPEN.replace(r#""op""#, r#""explain_on_reject":true,"op""#);
     let answer = ask(&mut conn, &with_explanation);
     assert_eq!(answer["code"], "invalid_request", "{answer}");
+    // Refused without the grant, a caller hears of the first gate alone.
+    let refused = ask(&mut conn, CLOSE);
+    assert_eq!(refused["rule"], "is_manager", "{refused}");
+    assert!(!refused.to_string().contains("is_open"), "{refused}");
     assert_eq!(ask(&mut conn, r#"{"op":"ping"}"#)["status"], "ready");
     drop(conn);
     drop(served);
@@ -344,6 +355,12 @@ async fn reads_and_explanations_need_a_grant() {
         &OPEN.replace(r#""op":"propose""#, r#""op":"explain""#),
     );
     assert!(explanation.get("code").is_none(), "{explanation}");
+    // With it, the caller hears of the gate behind the authority check.
+    let closing = CLOSE.replace(r#""op":"propose""#, r#""op":"explain""#);
+    let refused = ask(&mut conn, &closing);
+    let gate = &refused["verdict"]["rejected"];
+    assert_eq!(gate["rule"], "is_manager", "{refused}");
+    assert_eq!(gate["also_refused"][0]["rule"], "is_open", "{refused}");
     let act = OPEN.replace(r#","op":"propose""#, "");
     let explained = ask(
         &mut conn,

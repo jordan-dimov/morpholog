@@ -178,6 +178,10 @@ pub(crate) fn resolve<'a>(
 /// convention for every identifier it mints. The kernel takes whatever it
 /// is given; the clock and randomness live here.
 pub fn runtime_subjects() -> impl SubjectSource {
+    minted()
+}
+
+fn minted() -> impl Iterator<Item = Subject> {
     std::iter::repeat_with(|| Subject::from(Uuid::now_v7().to_string()))
 }
 
@@ -267,7 +271,9 @@ impl RejectionStateOutcome {
             prepared.explain(
                 &transition,
                 state,
-                &mut self.drawn_subjects.clone().into_iter(),
+                // Past the refusal the body is only explained, and what it
+                // draws there is in no record.
+                &mut self.drawn_subjects.clone().into_iter().chain(minted()),
             )
         })
     }
