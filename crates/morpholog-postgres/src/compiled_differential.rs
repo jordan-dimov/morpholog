@@ -168,9 +168,11 @@ pub(crate) async fn judge(
         asserted: asserted.clone(),
     }];
     let admission = prepared.admission();
+    let keys = crate::compiled::keys::UniqueKeys::of(prepared.program());
     let fallback = crate::compiled::KernelFallback {
         admission: &admission,
         effective: &effective,
+        keys: &keys,
     };
     let mut sets = Vec::new();
     for sql_set in sql_sets {

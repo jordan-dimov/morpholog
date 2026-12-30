@@ -33,6 +33,8 @@ mod as_of;
 mod attestation;
 mod audit;
 mod audit_pages;
+#[cfg(test)]
+mod cases_through_or;
 mod checkpoints;
 mod claim_key;
 mod claims;

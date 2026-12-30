@@ -6,6 +6,7 @@ mod admission;
 mod calendar_properties;
 mod canonical;
 mod case_bound;
+mod cases_through_or;
 mod checked_arith;
 mod cond_semantics;
 mod copies;

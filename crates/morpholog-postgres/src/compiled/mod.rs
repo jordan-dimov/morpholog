@@ -69,15 +69,16 @@ use std::fmt::Write as _;
 
 use morpholog_core::{Admission, EffectiveDelta, State, execution};
 use morpholog_core::{
-    ClaimInstance, CompareOp, Compared, Definition, DefinitionName, EvalError, EvalValue, Impact,
-    ImpactPlan, Invariant, InvariantName, OrderedDomain, PredicateArgKind, PredicateDecl,
-    PredicateName, Prop, RejectionReason, SumSeed, Term, Unit, ValidatedProgram, Value, ValueExpr,
-    Var, WitnessBinding, ordered_compare_error,
+    Bounding, ClaimInstance, CompareOp, Compared, Definition, DefinitionName, EvalError, EvalValue,
+    Impact, ImpactPlan, Invariant, InvariantName, Key, MAX_ELEMENT_KEYS, OrderedDomain,
+    PredicateArgKind, PredicateDecl, PredicateName, Prop, RejectionReason, SumSeed, Term, Unit,
+    ValidatedProgram, Value, ValueExpr, Var, Widening, WitnessBinding, ordered_compare_error,
 };
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::error::{PgError, classify};
+use crate::propose::{LoadFilter, LoadScope};
 use crate::sql_quote::{quote_ident, quote_literal};
 
 use extremes::Extremes;
@@ -239,29 +240,25 @@ impl From<SqlViolation> for RejectionReason {
 pub(crate) struct KernelFallback<'a> {
     pub(crate) admission: &'a Admission<'a>,
     pub(crate) effective: &'a EffectiveDelta,
+    pub(crate) keys: &'a UniqueKeys,
 }
 
 impl KernelFallback<'_> {
-    /// The kernel's verdict on the invariant `name`, case-local over this
-    /// act's effective delta, from the state before it.
+    /// The kernel's verdict on one invariant, case-local over this act's
+    /// effective delta, from what its touched cases read of the state
+    /// before it.
     async fn verdict(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        name: &InvariantName,
+        inv: &CompiledInvariant,
         steps: &[DeltaStep],
     ) -> Result<Option<SqlViolation>, PgError> {
         let invariants = self.admission.invariants();
         let index = invariants
             .iter()
-            .position(|i| &i.name == name)
-            .ok_or_else(|| PgError::InvalidState(format!("no invariant {name} to decide")))?;
-        let mut predicates = BTreeSet::new();
-        morpholog_core::predicates_referenced_by_prop(
-            &invariants[index].body,
-            self.admission.definitions(),
-            &mut predicates,
-        );
-        let pre = self.pre_state(tx, &predicates, steps).await?;
+            .position(|i| i.name == inv.name)
+            .ok_or_else(|| PgError::InvalidState(format!("no invariant {} to decide", inv.name)))?;
+        let pre = self.pre_state(tx, &self.reads(inv), steps).await?;
         let refusal = execution::refusal_under_effective_delta(
             &self.effective.asserted,
             &self.effective.retracted,
@@ -291,7 +288,52 @@ impl KernelFallback<'_> {
         }
     }
 
-    /// The claims of `predicates` as the kernel held them before this act:
+    /// What the kernel reads to decide `inv` for this act: the rows its
+    /// touched cases can match, or its predicates whole where every case is
+    /// checked.
+    pub(crate) fn reads(&self, inv: &CompiledInvariant) -> LoadScope {
+        let mut scope = LoadScope {
+            keys: self.keys.clone(),
+            ..LoadScope::default()
+        };
+        let impact = inv
+            .plan
+            .classify(&self.effective.asserted, &self.effective.retracted);
+        if let Impact::Bounded(cases) = &impact {
+            for (predicate, held) in inv.plan.reads_of(cases) {
+                let narrow = held
+                    .iter()
+                    .all(|(_, values)| values.len() <= MAX_ELEMENT_KEYS);
+                let filter = if narrow && !held.is_empty() {
+                    let held = held
+                        .into_iter()
+                        .map(|(at, values)| (at, Key::OneOf(values)));
+                    LoadFilter::Keyed(vec![held.collect()])
+                } else {
+                    LoadFilter::Whole
+                };
+                scope.add(predicate.clone(), filter);
+            }
+        } else {
+            let mut predicates = BTreeSet::new();
+            for rule in self.admission.invariants() {
+                if rule.name == inv.name {
+                    morpholog_core::predicates_referenced_by_prop(
+                        &rule.body,
+                        self.admission.definitions(),
+                        &mut predicates,
+                    );
+                }
+            }
+            for predicate in predicates {
+                scope.add(predicate, LoadFilter::Whole);
+            }
+        }
+        scope.within_parameter_budget();
+        scope
+    }
+
+    /// The claims of `scope` as the kernel held them before this act:
     /// the table, which already holds the act's delta, with the act's
     /// admissions taken out and its retractions put back. In the kernel's
     /// order: what this transaction's acts did not write, by key, then each
@@ -299,19 +341,10 @@ impl KernelFallback<'_> {
     async fn pre_state(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        predicates: &BTreeSet<PredicateName>,
+        scope: &LoadScope,
         steps: &[DeltaStep],
     ) -> Result<State, PgError> {
-        let names: Vec<String> = predicates.iter().map(ToString::to_string).collect();
-        let rows = sqlx::query!(
-            r#"SELECT predicate_name, arguments, arguments_hash, asserted_in
-               FROM morpholog.claims
-               WHERE predicate_name = ANY($1::text[])"#,
-            &names
-        )
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(classify)?;
+        let rows = crate::propose::ordered_rows(tx, scope, ", asserted_in").await?;
         let earlier = steps.split_last().map_or(&[][..], |(_, earlier)| earlier);
         let made_by = |claim: &ClaimInstance| {
             earlier.iter().enumerate().find_map(|(step, s)| {
@@ -324,21 +357,19 @@ impl KernelFallback<'_> {
         let mut base: Vec<(String, Vec<u8>, ClaimInstance)> = Vec::new();
         let mut overlay: Vec<((usize, usize), ClaimInstance)> = Vec::new();
         for row in rows {
-            let claim = ClaimInstance {
-                predicate: PredicateName::from(row.predicate_name.as_str()),
-                args: serde_json::from_value(row.arguments)?,
-            };
+            let (asserted_in, hash) = (row.asserted_in()?, row.hash.clone());
+            let claim = row.claim()?;
             if self.effective.asserted.contains(&claim) {
                 continue;
             }
-            let written_here = earlier.iter().any(|s| s.transition_id == row.asserted_in);
+            let written_here = earlier.iter().any(|s| s.transition_id == asserted_in);
             match made_by(&claim).filter(|_| written_here) {
                 Some(place) => overlay.push((place, claim)),
-                None => base.push((row.predicate_name, row.arguments_hash, claim)),
+                None => base.push((claim.predicate.to_string(), hash, claim)),
             }
         }
         for claim in &self.effective.retracted {
-            if !predicates.contains(&claim.predicate) {
+            if !scope.filters.contains_key(&claim.predicate) {
                 continue;
             }
             match made_by(claim) {
@@ -428,6 +459,21 @@ impl CompiledInvariantSet {
         fallback: &KernelFallback<'_>,
     ) -> Result<Option<SqlViolation>, PgError> {
         'invariants: for inv in &self.invariants[run] {
+            if !inv.other_arms.is_empty() {
+                // Which arm's match comes first, and whether another raises,
+                // is the rule's to say, not one arm's: the kernel says it.
+                if let Some(sql) = inv.check_sql(stage, asserted, retracted)
+                    && sqlx::query(sqlx::AssertSqlSafe(sql))
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(classify)?
+                        .is_some()
+                    && let Some(violation) = fallback.verdict(tx, inv, steps).await?
+                {
+                    return Ok(Some(violation));
+                }
+                continue;
+            }
             let cases = match stage {
                 Stage::Full => None,
                 Stage::CaseBound => match inv.case_filter(asserted, retracted) {
@@ -477,7 +523,7 @@ impl CompiledInvariantSet {
                 };
                 match error {
                     Some(error) => return Err(PgError::Kernel(error)),
-                    None => match fallback.verdict(tx, &inv.name, steps).await? {
+                    None => match fallback.verdict(tx, inv, steps).await? {
                         Some(violation) => return Ok(Some(violation)),
                         None => continue 'invariants,
                     },
@@ -1149,6 +1195,10 @@ pub(crate) struct CompiledInvariant {
     /// kernel meets first, or, rarely, one it does not meet: the kernel is
     /// asked.
     kernel_names_errors: bool,
+    /// The rule again for each later arm of the `or` it takes its cases
+    /// through (see [`ImpactPlan::arms`]); this is its first. All are
+    /// checked over the same cases, and none names a violation.
+    other_arms: Vec<CompiledInvariant>,
     /// The indexes this invariant's SQL seeks on at a join or a literal,
     /// in specification order. The plan must reach each through its
     /// index.
@@ -1644,6 +1694,34 @@ impl CompiledInvariant {
         }
         sql.push_str(&self.sql_order_limit);
         sql
+    }
+
+    /// The check of one act as one query over every arm: a row where any
+    /// finds a violation or could raise. `None` where nothing it reads
+    /// changed.
+    pub(crate) fn check_sql(
+        &self,
+        stage: Stage,
+        asserted: &[ClaimInstance],
+        retracted: &[ClaimInstance],
+    ) -> Option<String> {
+        let mut arms = Vec::with_capacity(1 + self.other_arms.len());
+        for arm in std::iter::once(self).chain(&self.other_arms) {
+            let cases = match stage {
+                Stage::Full => None,
+                Stage::CaseBound => match arm.case_filter(asserted, retracted) {
+                    CaseFilter::Untouched => return None,
+                    CaseFilter::Bounded(cases) => Some(cases),
+                    CaseFilter::Unbounded => None,
+                },
+            };
+            let bound = arm.bound(cases.as_ref());
+            arms.push(arm.violation_sql(bound.as_deref()));
+        }
+        if arms.len() == 1 {
+            return arms.pop();
+        }
+        Some(format!("({})\nLIMIT 1", arms.join(")\nUNION ALL\n(")))
     }
 
     /// The error queries over the same obligation as the violation query,
@@ -2752,10 +2830,45 @@ fn compile_invariant(
     unique_keys: &UniqueKeys,
     definitions: &[Definition],
 ) -> Result<CompiledInvariant, CompileReason> {
-    let mut ctx = Ctx::fresh(decls, defs, unique_keys);
     // The SQL is of the form the plan's cases are of, so each has a column.
     let plan = ImpactPlan::with_definitions(inv, definitions);
-    let body = plan.body(inv);
+    // A rule whose every change is checked whole gains nothing from a query
+    // for each arm, so its `or` is refused as it is written.
+    let bodies = match plan.bounding() {
+        Bounding::Bound | Bounding::Whole(Widening::NoCaseVariable(_)) => {
+            plan.arms(inv, definitions)
+        }
+        Bounding::Whole(_) => vec![plan.body(inv).clone()],
+    };
+    let mut arms = Vec::with_capacity(bodies.len());
+    for body in &bodies {
+        arms.push(compile_body(inv, body, &plan, decls, defs, unique_keys)?);
+    }
+    let mut first = arms.remove(0);
+    for arm in &arms {
+        for (all, more) in [
+            (&mut first.required_indexes, &arm.required_indexes),
+            (&mut first.case_indexes, &arm.case_indexes),
+        ] {
+            all.extend(more.iter().cloned());
+            all.sort();
+            all.dedup();
+        }
+    }
+    first.other_arms = arms;
+    Ok(first)
+}
+
+/// One form of an invariant's body, checked over the cases of `plan`.
+fn compile_body(
+    inv: &Invariant,
+    body: &Prop,
+    plan: &ImpactPlan,
+    decls: &BTreeMap<&str, &PredicateDecl>,
+    defs: &BTreeMap<&str, &Definition>,
+    unique_keys: &UniqueKeys,
+) -> Result<CompiledInvariant, CompileReason> {
+    let mut ctx = Ctx::fresh(decls, defs, unique_keys);
 
     let (select_from_where, order_limit, error, case_cols, diagnosis) = match body {
         Prop::Implies { left, right } => compile_denial(left, right, &mut ctx)?,
@@ -2811,7 +2924,7 @@ fn compile_invariant(
     };
     // The kernel finishes a nested rule for one match of the outer left side
     // before the next. Written out, each scope is asked over all of them.
-    let nested_scopes = !std::ptr::eq(body, &inv.body) && error.len() > 1;
+    let nested_scopes = *body != inv.body && error.len() > 1;
     // The case-bound check seeks on the case's columns. Without their
     // indexes it walks the predicate and takes the very lock the bound
     // exists to avoid.
@@ -2843,7 +2956,7 @@ fn compile_invariant(
     Ok(CompiledInvariant {
         name: inv.name.clone(),
         version: inv.version,
-        plan,
+        plan: plan.clone(),
         case_cols,
         case_holds,
         sql_select_from_where: select_from_where,
@@ -2853,6 +2966,7 @@ fn compile_invariant(
         diagnosis,
         values: ctx.values,
         kernel_names_errors: ctx.kernel_names_errors || nested_scopes,
+        other_arms: Vec::new(),
         required_indexes,
         case_indexes: case_indexes.into_iter().collect(),
     })

@@ -651,6 +651,7 @@ async fn check_in_order(
                         &crate::compiled::KernelFallback {
                             admission,
                             effective,
+                            keys: &plan.keys,
                         },
                     )
                     .await?;
@@ -991,7 +992,7 @@ pub(crate) async fn load_state(
 
 /// The rows of `scope`, each once, by predicate and then digest. `also`
 /// names further columns.
-async fn ordered_rows(
+pub(crate) async fn ordered_rows(
     tx: &mut Transaction<'_, Postgres>,
     scope: &LoadScope,
     also: &str,
@@ -1029,7 +1030,7 @@ async fn load_state_after(
     }
     let mut placed = Vec::new();
     for row in ordered_rows(tx, scope, ", asserted_in").await? {
-        let admitted_by: Uuid = row.row.try_get("asserted_in").map_err(classify)?;
+        let admitted_by = row.asserted_in()?;
         let claim = row.claim()?;
         let place = steps
             .iter()
@@ -1079,9 +1080,9 @@ fn refuse_past_bind_limit(scope: &LoadScope) -> Result<(), PgError> {
 }
 
 /// A claim's row as a load returns it, its arguments not yet read.
-struct LoadedRow {
+pub(crate) struct LoadedRow {
     predicate: String,
-    hash: Vec<u8>,
+    pub(crate) hash: Vec<u8>,
     row: PgRow,
 }
 
@@ -1108,7 +1109,12 @@ async fn load_rows(
 }
 
 impl LoadedRow {
-    fn claim(self) -> Result<ClaimInstance, PgError> {
+    /// The transition that admitted the claim, where the load read it.
+    pub(crate) fn asserted_in(&self) -> Result<Uuid, PgError> {
+        self.row.try_get("asserted_in").map_err(classify)
+    }
+
+    pub(crate) fn claim(self) -> Result<ClaimInstance, PgError> {
         let arguments: serde_json::Value = self.row.try_get("arguments").map_err(classify)?;
         let args: Vec<EvalValue> = serde_json::from_value(arguments)?;
         Ok(ClaimInstance {
@@ -1479,7 +1485,7 @@ pub(crate) struct LoadScope {
 }
 
 impl LoadScope {
-    fn add(&mut self, predicate: PredicateName, filter: LoadFilter) {
+    pub(crate) fn add(&mut self, predicate: PredicateName, filter: LoadFilter) {
         match self.filters.entry(predicate) {
             std::collections::btree_map::Entry::Vacant(v) => {
                 v.insert(filter);

@@ -37,7 +37,7 @@ use serde_json::json;
 use sqlx::Row as _;
 
 use crate::PgPool;
-use crate::compiled::{CaseFilter, CompiledInvariantSet, compile_invariants};
+use crate::compiled::{CaseFilter, CompiledInvariantSet, Stage, compile_invariants};
 use crate::compiled_differential::{test_pool, whole_in_fragment};
 use crate::derived_differential::{SCHEMA, apply};
 use crate::indexes::provision_indexes;
@@ -165,19 +165,10 @@ async fn assert_required_indexes_used(pool: &PgPool, program: &Program, planner_
         claim_instance("Supersedes", &[subj("e_probe"), subj("e_prior")]),
     ];
     for inv in &set.invariants {
-        let filter = match inv.case_filter(&asserted, &[]) {
-            CaseFilter::Bounded(cases) => inv.bound(Some(&cases)),
-            CaseFilter::Unbounded => inv.bound(None),
-            CaseFilter::Untouched => {
-                panic!("{}: the probe delta touches every ledger rule", inv.name)
-            }
-        };
-        let used = indexes_in_plan(
-            pool,
-            &inv.violation_sql(filter.as_deref()),
-            planner_left_alone,
-        )
-        .await;
+        let sql = inv
+            .check_sql(Stage::CaseBound, &asserted, &[])
+            .unwrap_or_else(|| panic!("{}: the probe delta touches every ledger rule", inv.name));
+        let used = indexes_in_plan(pool, &sql, planner_left_alone).await;
         for spec in &inv.required_indexes {
             let name = spec.index_name();
             assert!(
