@@ -728,6 +728,7 @@ A new programme does not need a new ledger. Each audit row records the hash of t
 - A row admitted under the old programme keeps the old hash.
 - A receipt names the programme that computed its answer, and verifies against that programme. Keep the old source beside the new one, at its commit, with the release that made the receipt.
 - Claims admitted under the old rules are not checked again because the rules changed. A new or tightened rule judges each later change over the cases that change touches. Where history already breaks the rule in one case, that breach does not refuse a change the rule judges over another case; other rules and gates still judge it as usual. A change that touches the breaking case is refused. A rule checked whole (`cases: whole`) is judged whole, so there one old violation refuses every change that re-checks it.
+- An intent already in the outbox is delivered as it was admitted. The worker asks no rule, and a pending intent cannot be withdrawn. Where a stale approval could do harm, [let a second act queue it](#when-an-approval-may-go-stale).
 
 Before deploying, ask `evaluate`. `morpholog evaluate new.morph` replays the committed log under the new programme's invariants, which are not deployed, and names for each one the past commits it would have refused, where admission would have refused them. With `--pack` it runs offline against an exported pack, which suits CI. The generated client's `evaluate(pack)` returns the same report as a typed `ScoreReport`, and without a pack it reads the client's database. A programme it cannot score, one using `pre(...)` for instance, raises `MorphologError`: that means not evaluated, which is not the same as refused. It scores invariants only; a tightened `require` is a question for `rehearse`, below. A `require` added since the commit is the usual finding there, and `evaluate` does not see it: `evaluate` scores the candidate's invariants commit by commit, `rehearse` re-decides each whole act. It says what the new invariants would have refused in the history you have, not that the new programme is safe to deploy: a reshaped predicate, for one, is outside what it judges.
 
@@ -2157,3 +2158,28 @@ executor  morpholog-executor  m_executor
 Otherwise an agent that learns the executor's password could mark admitted
 intents delivered without anything happening. `scripts/serve_acceptance.sh`
 runs this whole path with separate OS users.
+
+### When an approval may go stale
+
+An approval can wait while the rules change, or the mandate behind it is
+withdrawn. If the approval emitted the intent, the worker sends it all the
+same. So let the approval only record the decision, and let a second act
+emit:
+
+```morph
+transformation release(order):
+    bind Approved(order, trader, qty)
+    require Mandate(trader, max_qty) and qty <= max_qty
+    require not Released(order)
+    admit Released(order)
+    emit PlaceOrder(order, qty)
+```
+
+Propose it when the worker is ready to send, from a process that runs the
+new programme. It is judged by the rules and the record as they are then,
+and a refused release leaves nothing in the outbox. To stop a waiting
+order, withdraw the mandate: the release is then refused.
+
+Nothing is checked after the release. A worker that is down or retrying can
+send much later, so where that matters, the receiver needs a check of its
+own.
