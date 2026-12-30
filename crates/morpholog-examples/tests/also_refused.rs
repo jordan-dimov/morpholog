@@ -5,10 +5,11 @@ mod common;
 
 use common::{claim_instance, dec, subj};
 use morpholog_core::{
-    EvalValue, Explanation, GateKind, GateRejection, Rejection, State, Subject, Transition, Verdict,
+    EvalValue, Explanation, GateKind, GateRejection, Outcome, Rejection, State, Subject,
+    Transition, Verdict,
 };
 use morpholog_surface::parse_program;
-use morpholog_test_support::{coll, explain, fresh, ts};
+use morpholog_test_support::{coll, explain, fresh, propose, ts};
 
 const PREDICATES: &str = "program gates
 predicate Item(serial: Subject, part: Subject)
@@ -33,8 +34,17 @@ fn explained(body: &str, args: Vec<EvalValue>, claims: &[(&str, Vec<EvalValue>)]
             .collect(),
     );
     // Numbered, so two runs that draw alike read alike.
-    let mut drawn = (0..).map(|i| Subject::from(format!("new{i}")));
-    explain(&program, &transition, &state, &mut drawn)
+    let drawn = || (0..).map(|i| Subject::from(format!("new{i}")));
+    let explanation = explain(&program, &transition, &state, &mut drawn());
+    // A plain proposal keeps no trace, and names the same case.
+    if let Verdict::Rejected(Rejection::Gate(gate)) = &explanation.verdict {
+        let refused = propose(&program, &transition, &state, &mut drawn());
+        let Ok(Outcome::Rejected { reason }) = refused else {
+            panic!("refused like its explanation: {refused:?}");
+        };
+        assert_eq!(reason.witness(), gate.witness, "{source}");
+    }
+    explanation
 }
 
 fn gate(explanation: &Explanation) -> &GateRejection {
@@ -396,6 +406,126 @@ fn a_name_given_again_later_is_not_the_witness() {
             assert_eq!(sum, Some(expected), "{one:?}");
         }
     }
+}
+
+/// A row's name given again before the gate is the value that failed, in a
+/// branch, a nested branch or a loop inside, whether the gate refuses the
+/// act or is only listed.
+#[test]
+fn the_witness_is_the_value_that_was_compared() {
+    let shapes = [
+        ("        GIVE\n        GATE\n", 0),
+        ("        if 1 = 1:\n            GIVE\n            GATE\n", 0),
+        ("        GIVE\n        if 1 = 1:\n            GATE\n", 0),
+        (
+            "        if 1 = 1:\n            if 1 = 1:\n                GIVE\n                GATE\n",
+            0,
+        ),
+        (
+            "        if 1 = 1:\n            GIVE\n            if 1 = 1:\n                let k = 5\n                GATE\n",
+            0,
+        ),
+        (
+            "        for (m) in inner:\n            GIVE\n            GATE\n",
+            1,
+        ),
+        (
+            "        for (m) in inner:\n            if 1 = 1:\n                GIVE\n                GATE\n",
+            1,
+        ),
+        (
+            "        for Limit(part, most):\n            GIVE\n            GATE\n",
+            0,
+        ),
+    ];
+    let row = |n| coll(vec![dec(n)]);
+    for (shape, inner) in shapes {
+        for (give, held) in [("let n = n + 90", 91), ("let k = 1", 1)] {
+            for first in ["", "    require first: 1 = 2\n"] {
+                let body = shape
+                    .replace("GIVE", give)
+                    .replace("GATE", "require negative: n < 0");
+                let explanation = explained(
+                    &format!(
+                        "transformation act(outer: Collection(n: Decimal), inner: Collection(m: Decimal)):
+{first}    for (n) in outer:\n{body}"
+                    ),
+                    vec![coll(vec![row(1)]), coll(vec![row(7)])],
+                    &[("Limit", vec![subj("bolt"), dec(3)])],
+                );
+                let refused = gate(&explanation);
+                let failed = if first.is_empty() {
+                    refused
+                } else {
+                    &refused.also_refused[0]
+                };
+                assert_eq!(value(failed, "n"), (dec(held), Some(0)), "{body}");
+                let compared = failed.compared.as_ref().map(|c| c.left.clone());
+                assert_eq!(compared, Some(dec(held)), "{body}");
+                if inner == 1 {
+                    assert_eq!(value(failed, "m"), (dec(7), Some(0)), "{body}");
+                }
+            }
+        }
+    }
+}
+
+/// An inner loop over the same name fails on its own item, and what follows
+/// it on the outer one.
+#[test]
+fn an_inner_loop_over_the_same_name_keeps_its_own_row() {
+    let row = |n| coll(vec![dec(n)]);
+    for first in ["", "    require first: 1 = 2\n"] {
+        let explanation = explained(
+            &format!(
+                "transformation act(outer: Collection(n: Decimal), inner: Collection(n: Decimal)):
+{first}    for (n) in outer:
+        for (n) in inner:
+            if 1 = 1:
+                require within: n < 5
+        require after: n < 0
+"
+            ),
+            vec![coll(vec![row(1)]), coll(vec![row(2), row(7)])],
+            &[],
+        );
+        let refused = gate(&explanation);
+        let mut failed = vec![refused];
+        failed.extend(&refused.also_refused);
+        let [.., within, after] = failed[..] else {
+            panic!("two gates of the loop fail: {refused:?}");
+        };
+        assert_eq!(value(within, "n"), (dec(7), Some(1)));
+        assert_eq!(value(after, "n"), (dec(1), Some(0)));
+    }
+}
+
+/// A condition's parameter spelt like the row's name is another name. With
+/// the row's value it reads as the row; with another, both are named.
+#[test]
+fn a_conditions_own_name_is_not_taken_for_the_row() {
+    let explanation = explained(
+        "define small(n): n < 0
+transformation act(outer: Collection(n: Decimal)):
+    for (n) in outer:
+        let k = n + 1
+        require row: small(n)
+        require other: small(k)
+",
+        vec![coll(vec![coll(vec![dec(1)])])],
+        &[],
+    );
+    let refused = gate(&explanation);
+    assert_eq!(names(refused), ["row", "other"]);
+    let named = |gate: &GateRejection| -> Vec<_> {
+        gate.witness
+            .iter()
+            .map(|b| (b.var.to_string(), b.value.clone(), b.index))
+            .collect()
+    };
+    let n = |value, index| ("n".to_string(), dec(value), index);
+    assert_eq!(named(refused), [n(1, Some(0))]);
+    assert_eq!(named(&refused.also_refused[0]), [n(2, None), n(1, Some(0))]);
 }
 
 /// A grid of periods may be laid out only behind a gate on its window's

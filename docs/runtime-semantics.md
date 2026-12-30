@@ -344,7 +344,10 @@ noise; they are what its refusals can say.
 A gate inside `for x in list` names the item it was at, with its place in
 the list as `index`, counted from 0. Over declared rows, each name the loop
 gives the row carries that index. Where an inner loop takes the outer
-loop's name, the inner item is the one named. The list itself is left out:
+loop's name, the inner item is the one named. Where the act gives the name
+a new value before the gate, the witness has the value the gate failed on.
+Where a named condition has a parameter of the same name and it holds
+another value, both are there, and only the row's has an `index`. The list itself is left out:
 it is in the refused proposal's arguments, or in the claim the act read it
 from, which the refusal's own record does not repeat. A rule judges the result of the
 whole act and not an item, so its refusal carries no index.

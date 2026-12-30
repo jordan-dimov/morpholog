@@ -14,7 +14,7 @@ use crate::check::grid::{grid_call, window_bound};
 use crate::definitions::DefinitionTable;
 use crate::eval::{EvalContext, EvalError, Memo, eval_value, find_matches, matching_claims};
 use crate::fold::{Node, conjuncts, walk_prop, walk_value};
-use crate::ir::{Definition, Stmt, Subject, Transformation};
+use crate::ir::{Definition, LoopBinding, Stmt, Subject, Transformation, ValueExpr};
 use crate::propose::{
     RejectionReason, StmtOutcome, SubjectSource, TraceEntry, TraceSink, Transition, Vocabulary,
     bind_claim, bind_item, execute_stmt,
@@ -57,6 +57,7 @@ pub(crate) fn failures(
         definitions: DefinitionTable::new(definitions),
         memo: &memo,
         subjects,
+        rows: Vec::new(),
         unbounded: false,
         found: Vec::new(),
         cut: false,
@@ -97,29 +98,19 @@ struct Walk<'a> {
     definitions: DefinitionTable<'a>,
     memo: &'a Memo<'a>,
     subjects: &'a mut dyn SubjectSource,
+    /// The rows the walk is at, the outermost loop's first.
+    rows: Vec<(&'a LoopBinding, &'a ValueExpr, usize)>,
     /// A gate on a window's length failed in this block or one around it.
     unbounded: bool,
     found: Vec<(RejectionReason, TraceEntry)>,
     cut: bool,
 }
 
-impl Walk<'_> {
-    fn block(&mut self, block: &[Stmt], bindings: &mut Bindings) -> Result<Ended, Stop> {
-        self.block_at(block, bindings, |_, _| {})
-    }
-
-    /// Walk a block, giving `at` each failure under the bindings of its
-    /// own moment: a later `let` may take a name again.
-    fn block_at(
-        &mut self,
-        block: &[Stmt],
-        bindings: &mut Bindings,
-        at: impl Fn(&mut RejectionReason, &Bindings),
-    ) -> Result<Ended, Stop> {
+impl<'a> Walk<'a> {
+    fn block(&mut self, block: &'a [Stmt], bindings: &mut Bindings) -> Result<Ended, Stop> {
         let outside = self.unbounded;
         let mut ended = Ok(Ended::AtItsEnd);
         for stmt in block {
-            let before = self.found.len();
             ended = match self.statement(stmt, bindings) {
                 Err(Stop::Block) => {
                     self.cut = true;
@@ -127,9 +118,6 @@ impl Walk<'_> {
                 }
                 other => other,
             };
-            for (reason, _) in &mut self.found[before..] {
-                at(reason, bindings);
-            }
             if !matches!(ended, Ok(Ended::AtItsEnd)) {
                 break;
             }
@@ -138,7 +126,7 @@ impl Walk<'_> {
         ended
     }
 
-    fn statement(&mut self, stmt: &Stmt, bindings: &mut Bindings) -> Result<Ended, Stop> {
+    fn statement(&mut self, stmt: &'a Stmt, bindings: &mut Bindings) -> Result<Ended, Stop> {
         if self.unbounded && lays_out_a_grid(stmt) {
             return Err(Stop::Block);
         }
@@ -181,9 +169,10 @@ impl Walk<'_> {
                 for (index, item) in items.into_iter().enumerate() {
                     let mut row = bindings.clone();
                     bind_item(binding, item, &mut row)?;
-                    self.block_at(body, &mut row, |reason, row| {
-                        reason.at_item(binding, row, collection, index);
-                    })?;
+                    self.rows.push((binding, collection, index));
+                    let walked = self.block(body, &mut row);
+                    self.rows.pop();
+                    walked?;
                 }
                 Ok(Ended::AtItsEnd)
             }
@@ -221,9 +210,13 @@ impl Walk<'_> {
             &mut TraceSink::On(&mut entries),
             self.subjects,
         )?;
-        let StmtOutcome::Rejected(reason) = outcome else {
+        let StmtOutcome::Rejected(mut reason) = outcome else {
             return Ok(true);
         };
+        // Now, since a later `let` may give a row's name another value.
+        for (binding, collection, index) in self.rows.iter().rev() {
+            reason.at_item(binding, bindings, collection, *index);
+        }
         // The deciding refusal is in the list and not counted.
         if self.found.len() > LISTED {
             return Err(Stop::Walk);
