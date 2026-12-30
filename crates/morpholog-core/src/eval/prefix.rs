@@ -12,6 +12,10 @@
 //! error: the shape is taken only where no comparison the direct path
 //! makes can raise, and anything else is left to it.
 //!
+//! The target, and a single comparison's sides, may be computed: each row's
+//! figure is worked out once, when the group is built. One that is a
+//! fraction no decimal holds leaves the sum to the direct path.
+//!
 //! Two orders are recognised: one comparison between a row's key and the
 //! probe, and the guarded lexicographic order a book's walk uses, a call
 //! to a condition of exactly this form (any parameter names, any branch
@@ -22,12 +26,13 @@
 //!     (side = #buy and p < p2) or (side = #sell and p > p2) or (p = p2 and s < s2)
 //! ```
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use rust_decimal::Decimal;
 
+use crate::analysis::value_refs;
 use crate::definitions::DefinitionTable;
-use crate::fold::{Node, conjuncts, disjuncts, walk_prop};
+use crate::fold::{Node, conjuncts, disjuncts, walk_prop, walk_value};
 use crate::ir::{CompareOp, OrderedDomain, Prop, Subject, SumSeed, Term, Value, ValueExpr, Var};
 use crate::state::{Bindings, EvalValue};
 
@@ -39,18 +44,23 @@ pub(super) struct Shape {
     /// path matches them.
     source: Prop,
     target: ValueExpr,
-    /// The variables the source binds that the sum reads per row: the
-    /// keys, and the target when it is a variable. Unbound on entry, or
-    /// the shape does not apply there.
+    /// The variables the source binds that the sum reads per row, in its
+    /// keys and its target. Unbound on entry, or the shape does not apply
+    /// there.
     row_vars: Vec<Var>,
-    /// The probe's variables, bound on entry and read only by the order.
+    /// The probe's variables, bound on entry and read only by the order's
+    /// probe side, so one group serves every value of them.
     pub(super) probe_vars: Vec<Var>,
     order: Order,
 }
 
 enum Order {
     /// `row op probe`, the row's side written on the left.
-    Single { row: Var, probe: Var, op: CompareOp },
+    Single {
+        row: ValueExpr,
+        probe: ValueExpr,
+        op: CompareOp,
+    },
     /// By the first key in the direction the guard names, then by the
     /// second ascending, strictly. `row_first` when the row is the
     /// condition's first pair, so the sum counts the rows before the
@@ -99,18 +109,21 @@ pub(super) fn recognise(sum: &ValueExpr, definitions: DefinitionTable<'_>) -> Op
         Prop::And(source.iter().map(|p| (*p).clone()).collect())
     };
     let bound_by_source = mentioned(&source);
-    let target_var = if let ValueExpr::Term(Term::Var(t)) = &**value
-        && bound_by_source.contains(t)
-    {
-        Some(t.clone())
-    } else if let ValueExpr::Term(Term::Literal(Value::Decimal(_))) = &**value {
-        None
-    } else {
+    if !reads_no_claim(value, definitions) {
         return None;
-    };
-    let (order, keys, probe_vars) = recognise_order(order, &bound_by_source, definitions)?;
-    let mut row_vars = keys;
-    row_vars.extend(target_var);
+    }
+    let (order, mut row_vars, mut probe_vars) =
+        recognise_order(order, &bound_by_source, definitions)?;
+    let target_vars = variables(value);
+    probe_vars.retain(|v| !target_vars.contains(v));
+    if probe_vars.is_empty() {
+        return None;
+    }
+    row_vars.extend(
+        target_vars
+            .into_iter()
+            .filter(|v| bound_by_source.contains(v)),
+    );
     Some(Shape {
         source,
         target: (**value).clone(),
@@ -178,6 +191,27 @@ fn var_of(e: &ValueExpr) -> Option<&Var> {
     }
 }
 
+/// Every variable the expression names.
+fn variables(e: &ValueExpr) -> Vec<Var> {
+    let mut out = Vec::new();
+    walk_value(e, &mut |n| {
+        if let Node::Slot(Term::Var(v)) | Node::Value(ValueExpr::Term(Term::Var(v))) = n
+            && !out.contains(v)
+        {
+            out.push(v.clone());
+        }
+    });
+    out
+}
+
+/// Whether the expression is worked out from its variables alone. One that
+/// reads claims could cost more per row than the group saves.
+fn reads_no_claim(e: &ValueExpr, definitions: DefinitionTable<'_>) -> bool {
+    let mut read = BTreeSet::new();
+    value_refs(e, definitions, &mut read);
+    read.is_empty()
+}
+
 fn flip(op: CompareOp) -> CompareOp {
     match op {
         CompareOp::Lt => CompareOp::Gt,
@@ -201,20 +235,25 @@ fn recognise_order(
             left,
             right,
         } => {
-            let (l, r) = (var_of(left)?, var_of(right)?);
-            let (row, probe, op) = match (in_source(l), in_source(r)) {
-                (true, false) => (l, r, *op),
-                (false, true) => (r, l, flip(*op)),
-                _ => return None,
-            };
+            if !reads_no_claim(left, definitions) || !reads_no_claim(right, definitions) {
+                return None;
+            }
+            let (l, r) = (variables(left), variables(right));
+            let (row, probe, op, row_vars, mut probe_vars) =
+                match (l.iter().any(in_source), r.iter().any(in_source)) {
+                    (true, false) => (left, right, *op, l, r),
+                    (false, true) => (right, left, flip(*op), r, l),
+                    _ => return None,
+                };
+            probe_vars.retain(|v| !row_vars.contains(v));
             Some((
                 Order::Single {
-                    row: row.clone(),
-                    probe: probe.clone(),
+                    row: (**row).clone(),
+                    probe: (**probe).clone(),
                     op,
                 },
-                vec![row.clone()],
-                vec![probe.clone()],
+                row_vars.into_iter().filter(in_source).collect(),
+                probe_vars,
             ))
         }
         Prop::Defined { name, args } => {
@@ -429,23 +468,36 @@ fn direction(order: &Order, bindings: &Bindings) -> Option<([bool; 2], bool)> {
     }
 }
 
-fn keys_of(order: &Order, row: bool) -> Vec<&Var> {
+/// The keys of the row, or of the probe, under `ctx`'s bindings, or `None`
+/// where one raises or is not a decimal.
+fn decimal_keys(
+    order: &Order,
+    of_row: bool,
+    ctx: &EvalContext<'_>,
+    negate: [bool; 2],
+) -> Option<[Decimal; 2]> {
+    let mut out = [Decimal::ZERO; 2];
     match order {
-        Order::Single { row: r, probe, .. } => vec![if row { r } else { probe }],
-        Order::Guarded { row: r, probe, .. } => {
-            let pair = if row { r } else { probe };
-            pair.iter().collect()
+        Order::Single { row, probe, .. } => {
+            let EvalValue::Decimal(d) = eval_value(if of_row { row } else { probe }, ctx).ok()?
+            else {
+                return None;
+            };
+            out[0] = d;
+        }
+        Order::Guarded { row, probe, .. } => {
+            for (i, v) in (if of_row { row } else { probe }).iter().enumerate() {
+                let EvalValue::Decimal(d) = &**ctx.bindings.get(v)? else {
+                    return None;
+                };
+                out[i] = *d;
+            }
         }
     }
-}
-
-fn decimal_keys(vars: &[&Var], bindings: &Bindings, negate: [bool; 2]) -> Option<[Decimal; 2]> {
-    let mut out = [Decimal::ZERO; 2];
-    for (i, v) in vars.iter().enumerate() {
-        let EvalValue::Decimal(d) = &**bindings.get(*v)? else {
-            return None;
-        };
-        out[i] = if negate[i] { -*d } else { *d };
+    for (d, negate) in out.iter_mut().zip(negate) {
+        if negate {
+            *d = -*d;
+        }
     }
     Some(out)
 }
@@ -458,7 +510,7 @@ fn decimal_keys(vars: &[&Var], bindings: &Bindings, negate: [bool; 2]) -> Option
 /// the text; a call whose bindings differ from the ones assumed still
 /// takes the direct path.
 pub fn ordered_sums(program: &crate::ir::Program) -> Vec<(String, &'static str)> {
-    use crate::fold::{walk_stmt, walk_value};
+    use crate::fold::walk_stmt;
     use crate::ir::DefinitionBody;
     let definitions = DefinitionTable::new(&program.definitions);
     let mut out: Vec<(String, &'static str)> = Vec::new();
@@ -530,13 +582,13 @@ impl Shape {
         let Ok(rows) = find_matches(&self.source, ctx) else {
             return Group::Direct;
         };
-        let key_vars = keys_of(&self.order, true);
         let mut keyed: Vec<([Decimal; 2], Decimal)> = Vec::with_capacity(rows.len());
         for row in &rows {
-            let Some(keys) = decimal_keys(&key_vars, row, negate) else {
+            let row = ctx.with_bindings(row);
+            let Some(keys) = decimal_keys(&self.order, true, &row, negate) else {
                 return Group::Direct;
             };
-            let Ok(target) = eval_value(&self.target, &ctx.with_bindings(row)) else {
+            let Ok(target) = eval_value(&self.target, &row) else {
                 return Group::Direct;
             };
             let EvalValue::Decimal(t) = target else {
@@ -561,12 +613,12 @@ impl Shape {
     pub(super) fn answer(
         &self,
         group: &Group,
-        bindings: &Bindings,
+        ctx: &EvalContext<'_>,
     ) -> Option<Result<EvalValue, EvalError>> {
         let Group::Sorted { totals, .. } = group else {
             return None;
         };
-        Some(match self.counted(group, bindings)? {
+        Some(match self.counted(group, ctx)? {
             0 => Ok(EvalValue::Decimal(Decimal::ZERO)),
             n => totals[n - 1]
                 .clone()
@@ -578,13 +630,13 @@ impl Shape {
 
     /// Whether any row comes before this entry's probe, or `None` for
     /// the direct path.
-    pub(super) fn any_before(&self, group: &Group, bindings: &Bindings) -> Option<bool> {
-        Some(self.counted(group, bindings)? > 0)
+    pub(super) fn any_before(&self, group: &Group, ctx: &EvalContext<'_>) -> Option<bool> {
+        Some(self.counted(group, ctx)? > 0)
     }
 
     /// How many of the group's rows the order counts for this entry's
     /// probe, or `None` for the direct path.
-    fn counted(&self, group: &Group, bindings: &Bindings) -> Option<usize> {
+    fn counted(&self, group: &Group, ctx: &EvalContext<'_>) -> Option<usize> {
         let Group::Sorted { keys, .. } = group else {
             return None;
         };
@@ -593,8 +645,8 @@ impl Shape {
         if keys.is_empty() {
             return Some(0);
         }
-        let (negate, inclusive) = direction(&self.order, bindings)?;
-        let probe = decimal_keys(&keys_of(&self.order, false), bindings, negate)?;
+        let (negate, inclusive) = direction(&self.order, ctx.bindings)?;
+        let probe = decimal_keys(&self.order, false, ctx, negate)?;
         let single = matches!(self.order, Order::Single { .. });
         let counted = |k: &[Decimal; 2]| {
             if single {
@@ -616,9 +668,10 @@ mod tests {
     use crate::definitions::DefinitionTable;
     use crate::eval::memo::Memo;
     use crate::eval::{EvalContext, eval_value, find_matches};
-    use crate::ir::{CompareOp, Definition, OrderedDomain, Prop, ValueExpr};
+    use crate::ir::{CompareOp, Definition, OrderedDomain, Prop, SumSeed, ValueExpr};
     use crate::ir_builder::{
-        and, claim, defined, definition, eq, exists, not, or, params, subj, sum, term, var,
+        add, and, claim, dec, defined, definition, div, eq, exists, mul, not, or, params, sub,
+        subj, sum, term, var, wildcard,
     };
     use crate::state::{Bindings, Bound, ClaimInstance, EvalValue, State};
 
@@ -735,6 +788,144 @@ mod tests {
                     "{op:?} probe_left={probe_left}"
                 );
             }
+        }
+    }
+
+    fn number(text: &str) -> ValueExpr {
+        term(dec(text))
+    }
+
+    fn ordered(op: CompareOp, left: ValueExpr, right: ValueExpr) -> Prop {
+        Prop::Compare {
+            op,
+            domain: OrderedDomain::Decimal,
+            left: Box::new(left),
+            right: Box::new(right),
+        }
+    }
+
+    /// `sum(target | Lot(c, k2, q, t) and order)`, asked for every group
+    /// and probe through the memo and directly: the groups built, the
+    /// sums they answered, and how many answers were errors.
+    fn compared(target: &ValueExpr, order: &Prop, why: &str) -> ((usize, usize), usize) {
+        let state = lots();
+        let figure = ValueExpr::Sum {
+            value: Box::new(target.clone()),
+            body: Box::new(and(vec![
+                claim("Lot", vec![var("c"), var("k2"), var("q"), var("t")]),
+                order.clone(),
+            ])),
+            seed: SumSeed::Decimal,
+        };
+        let memo = Memo::default();
+        let mut errors = 0;
+        for c in ["c1", "c2", "c3"] {
+            for k in ["0", "1", "2", "2.00", "2.5", "3", "7", "8"] {
+                let b = bind(&[
+                    ("c", subject(c)),
+                    ("k", decimal(k)),
+                    ("rate", decimal("-0.50")),
+                ]);
+                let direct = answer(&figure, &state, &[], &b, None);
+                let fast = answer(&figure, &state, &[], &b, Some(&memo));
+                assert_eq!(fast, direct, "{why}: c={c} k={k}");
+                errors += usize::from(direct.starts_with("Err"));
+            }
+        }
+        (memo.prefix_work(), errors)
+    }
+
+    /// The figure summed, the row's key and the probe may each be computed:
+    /// the direct path's answers, from one group for each group of rows.
+    #[test]
+    fn computed_figures_keys_and_probes_share_one_group() {
+        let v = |name: &str| term(var(name));
+        let targets = [
+            v("q"),
+            mul(number("100"), v("q")),
+            mul(v("q"), v("rate")),
+            sub(v("k2"), v("q")),
+        ];
+        let keys = [
+            v("k2"),
+            add(v("k2"), number("0")),
+            sub(v("q"), v("k2")),
+            mul(v("k2"), v("rate")),
+        ];
+        let probes = [v("k"), add(v("k"), number("0.0")), mul(v("k"), v("rate"))];
+        for op in [CompareOp::Lt, CompareOp::Le, CompareOp::Gt, CompareOp::Ge] {
+            for target in &targets {
+                for key in &keys {
+                    for probe in &probes {
+                        for order in [
+                            ordered(op, key.clone(), probe.clone()),
+                            ordered(op, probe.clone(), key.clone()),
+                        ] {
+                            let why = format!("{target:?} by {order:?}");
+                            assert_eq!(compared(target, &order, &why), ((3, 24), 0), "{why}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A figure that raises on a row the order leaves out raises nothing,
+    /// and on a row it counts raises the direct path's error.
+    #[test]
+    fn a_figure_that_raises_is_left_to_the_direct_path() {
+        let v = |name: &str| term(var(name));
+        // Raises on c1's row at 7, and is 0 on every other.
+        let raises = div(mul(v("q"), number("0")), sub(v("k2"), number("7")));
+        let ((_, answered), errors) = compared(
+            &raises,
+            &ordered(CompareOp::Le, v("k2"), v("k")),
+            "the figure",
+        );
+        assert_eq!((answered, errors), (16, 2), "c1 alone is asked directly");
+        let ((_, answered), errors) = compared(
+            &v("q"),
+            &ordered(CompareOp::Le, raises, v("k")),
+            "the row's key",
+        );
+        assert_eq!((answered, errors), (16, 8));
+        // A fraction no decimal holds, on some row of c1 and of c2.
+        let ((_, answered), errors) = compared(
+            &div(v("q"), number("3")),
+            &ordered(CompareOp::Le, v("k2"), v("k")),
+            "a fraction",
+        );
+        assert_eq!((answered, errors), (8, 0));
+        // Raises at k = 7 except against no rows, and at 0, 1 and 2.5 is a
+        // fraction.
+        let probe = div(number("1"), sub(v("k"), number("7")));
+        let ((_, answered), errors) = compared(
+            &v("q"),
+            &ordered(CompareOp::Le, v("k2"), probe),
+            "the probe",
+        );
+        assert_eq!((answered, errors), (16, 2));
+    }
+
+    /// A figure or a key that reads the probe has no one group to share,
+    /// and a figure that reads claims is worked out only for the rows the
+    /// order counts.
+    #[test]
+    fn a_figure_reading_the_probe_or_a_claim_shares_no_group() {
+        let v = |name: &str| term(var(name));
+        let with_probe = |name: &str| add(v(name), v("k"));
+        for (target, order) in [
+            (with_probe("q"), ordered(CompareOp::Le, v("k2"), v("k"))),
+            (v("q"), ordered(CompareOp::Le, with_probe("k2"), v("k"))),
+            (
+                sum(
+                    var("n"),
+                    claim("Lot", vec![wildcard(), var("k2"), var("n"), wildcard()]),
+                ),
+                ordered(CompareOp::Le, v("k2"), v("k")),
+            ),
+        ] {
+            assert_eq!(compared(&target, &order, "no group to share"), ((0, 0), 0));
         }
     }
 
