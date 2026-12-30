@@ -972,3 +972,68 @@ fn remainder_by_zero_keeps_its_name() {
         }
     }
 }
+
+/// Every row lands in one bucket, so only the comparison tells them apart.
+#[derive(Clone, Default)]
+struct AllCollide;
+
+impl std::hash::BuildHasher for AllCollide {
+    type Hasher = Self;
+    fn build_hasher(&self) -> Self {
+        Self
+    }
+}
+
+impl std::hash::Hasher for AllCollide {
+    fn finish(&self) -> u64 {
+        0
+    }
+    fn write(&mut self, _: &[u8]) {}
+}
+
+/// A call's matches are kept once each, in the order they came and as
+/// first written, below the size that is looked up by hash and above it.
+#[test]
+fn equal_matches_are_kept_once_as_first_written() {
+    fn kept<S: std::hash::BuildHasher + Clone + Default>(
+        args: &[Term],
+        rows: &[Bindings],
+    ) -> Vec<String> {
+        let caller = Bindings::new();
+        let mut distinct = super::Distinct::<S>::over(args, &caller);
+        for row in rows {
+            distinct.add(row.clone());
+        }
+        let shown = |row: &Bindings| {
+            let EvalValue::Decimal(d) = &*row[&Var::from("q")] else {
+                panic!("a decimal: {row:?}");
+            };
+            format!("{:?} {d}", *row[&Var::from("s")])
+        };
+        distinct.rows.iter().map(shown).collect()
+    }
+    let args = [Term::Var(Var::from("s")), Term::Var(Var::from("q"))];
+    for size in [1, 2, 7, 8, 9, 10, 40] {
+        // Each figure twice, as `n` and `n.0`, for each of two subjects.
+        let rows: Vec<Bindings> = (0..size)
+            .flat_map(|n| [format!("{n}"), format!("{n}.0")])
+            .flat_map(|q| ["a", "b"].map(|s| (s, q.clone())))
+            .map(|(s, q)| {
+                let q = EvalValue::Decimal(q.parse().expect("a decimal"));
+                Bindings::from([
+                    (Var::from("s"), EvalValue::Subject(Subject::from(s)).into()),
+                    (Var::from("q"), q.into()),
+                ])
+            })
+            .collect();
+        let expected: Vec<String> = (0..size)
+            .flat_map(|n| ["a", "b"].map(|s| format!("{:?} {n}", EvalValue::Subject(s.into()))))
+            .collect();
+        assert_eq!(kept::<super::ArgHasher>(&args, &rows), expected, "{size}");
+        assert_eq!(
+            kept::<AllCollide>(&args, &rows),
+            expected,
+            "{size}, colliding"
+        );
+    }
+}

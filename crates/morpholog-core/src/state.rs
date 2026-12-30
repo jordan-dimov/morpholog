@@ -474,7 +474,7 @@ type ArgIndex = HashMap<EvalValue, Vec<usize>, ArgHasher>;
 /// its own maps use, so no two maps share keys and no randomness crate
 /// is needed.
 #[derive(Clone)]
-struct ArgHasher(ahash::RandomState);
+pub(crate) struct ArgHasher(ahash::RandomState);
 
 impl Default for ArgHasher {
     fn default() -> Self {
