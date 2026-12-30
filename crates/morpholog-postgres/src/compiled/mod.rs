@@ -3041,7 +3041,9 @@ fn compile_denial(left: &Prop, right: &Prop, ctx: &mut Ctx<'_>) -> Result<Denial
         .map(|(v, c)| (v, Bound::Col(c)))
         .collect();
     let from = from_list(&scope);
-    let where_ = violated(&scope, not_cons).join("\n  AND ");
+    let tests = violated(&scope, not_cons);
+    let where_ = tests.join("\n  AND ");
+    let by_group = once_a_group(&ant, &scope, &tests, ctx);
     let error = scope.probes.iter().map(ScopeDraft::anchored).collect();
     let choice = Choice {
         from: from.clone(),
@@ -3057,12 +3059,82 @@ fn compile_denial(left: &Prop, right: &Prop, ctx: &mut Ctx<'_>) -> Result<Denial
             ctx,
         )
     })?;
+    let (select_from_where, order_limit) = by_group.unwrap_or_else(|| {
+        (
+            format!("SELECT 1 AS \"w\"\nFROM {from}\nWHERE {where_}"),
+            format!("\nORDER BY {}\nLIMIT 1", violation_order(&ant)),
+        )
+    });
     Ok((
-        format!("SELECT 1 AS \"w\"\nFROM {from}\nWHERE {where_}"),
-        format!("\nORDER BY {}\nLIMIT 1", violation_order(&ant)),
+        select_from_where,
+        order_limit,
         error,
         columns(&ant.env),
         Some(diagnosis),
+    ))
+}
+
+/// The violation query of a rule that sums for every claim of a group,
+/// such as `Line(g, _, _) implies sum(q | Line(g, _, q)) <= 100`, with the
+/// sum worked out once a group and not once a claim. The case filter goes
+/// between the two halves, on the claims themselves.
+///
+/// One claim can stand for its group only where the rest of the query
+/// reads nothing of it but the group's columns, so that is read off the
+/// query. A figure is no such column: `7` and `7.0` are one key.
+fn once_a_group(
+    ant: &Rendered,
+    scope: &Rendered,
+    tests: &[String],
+    ctx: &Ctx<'_>,
+) -> Option<(String, String)> {
+    let [(alias, predicate, from)] = ant.from.as_slice() else {
+        return None;
+    };
+    let (matched, rest) = tests.split_at_checked(ant.where_.len())?;
+    if !ant.laterals.is_empty()
+        || scope.laterals.is_empty()
+        || matched != ant.where_
+        || rest.is_empty()
+    {
+        return None;
+    }
+    let rest = format!(
+        ") {alias}, {}\nWHERE {}",
+        scope.laterals.join(", "),
+        rest.join("\n  AND ")
+    );
+    let decl = ctx.decls.get(predicate.as_str())?;
+    let mut positions = BTreeSet::new();
+    for read in rest.split(&format!("{alias}.")).skip(1) {
+        let digits = read.strip_prefix("arguments -> ")?;
+        let end = digits.find(|c: char| !c.is_ascii_digit())?;
+        positions.insert(digits[..end].parse::<usize>().ok()?);
+    }
+    let groups = positions.iter().all(|position| {
+        decl.args.get(*position).is_some_and(|arg| {
+            matches!(
+                arg.kind,
+                PredicateArgKind::Subject | PredicateArgKind::Date | PredicateArgKind::Bool
+            )
+        })
+    });
+    let given = |position| positions.contains(&position).then_some(());
+    let one_claim = ctx.unique_keys.given(predicate, given).next().is_some();
+    if positions.is_empty() || !groups || one_claim {
+        return None;
+    }
+    let keys: Vec<String> = positions
+        .iter()
+        .map(|position| seek_expression(&format!("{alias}."), *position))
+        .collect();
+    Some((
+        format!(
+            "SELECT 1 AS \"w\"\nFROM (SELECT DISTINCT ON ({}) {alias}.arguments\nFROM {from}\nWHERE {}",
+            keys.join(", "),
+            ant.where_.join("\n  AND ")
+        ),
+        format!("{rest}\nLIMIT 1"),
     ))
 }
 
