@@ -24,7 +24,7 @@ use morpholog_core::{
 
 /// Whether an expression is a bare decimal or a quantity. Which unit is
 /// read at run time, from the values.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flavour {
     Bare,
     Unit,
@@ -39,6 +39,65 @@ struct Dd {
     /// `%`, which no decimal may hold. Once exact, every operation over
     /// it stays exact.
     rat: bool,
+}
+
+/// A figure's argument, computed once for the row by the item `alias`: its
+/// amount there is `e`, NULL where the kernel cannot compute it, and its
+/// unit `u`.
+#[derive(Debug, Clone)]
+pub(super) struct Computed {
+    alias: String,
+    flavour: Flavour,
+    rat: bool,
+}
+
+impl Computed {
+    pub(super) fn failed(&self) -> String {
+        format!("{}.e IS NULL", self.alias)
+    }
+}
+
+/// `expr` as a figure's argument, the items that compute it queued.
+pub(super) fn argument(
+    expr: &ValueExpr,
+    env: &Env,
+    ctx: &mut Ctx<'_>,
+) -> Result<Computed, CompileReason> {
+    let read = ctx.numbers.len();
+    let start = ctx.pending.len();
+    let dd = render(expr, env, ctx, &mut Vec::new())?;
+    let amount = over_numbers(dd.amount, read, ctx);
+    cover(start, ctx)?;
+    let alias = format!("l{}", ctx.counter);
+    ctx.counter += 1;
+    ctx.pending.push(Pending::Covered(format!(
+        "LATERAL (SELECT {amount} AS e, {} AS u OFFSET 0) {alias}",
+        dd.unit
+    )));
+    Ok(Computed {
+        alias,
+        flavour: dd.flavour,
+        rat: dd.rat,
+    })
+}
+
+/// The sums queued since `start` report through the value they are inside.
+/// Its probe re-evaluates only the arithmetic over a sum's total, so a body
+/// that can raise has no report there.
+fn cover(start: usize, ctx: &mut Ctx<'_>) -> Result<(), CompileReason> {
+    let inner: Vec<Pending> = ctx.pending.drain(start..).collect();
+    for p in inner {
+        match p {
+            Pending::Sum(s) if !s.body.is_empty() => {
+                return Err(CompileReason::SumShape {
+                    detail: "a sum whose body can raise, inside a computed value",
+                });
+            }
+            Pending::Sum(s) => ctx.pending.push(Pending::Covered(s.lateral)),
+            other @ (Pending::Covered(_) | Pending::Value(_)) => ctx.pending.push(other),
+        }
+    }
+    Ok(())
 }
 
 const NO_UNIT: &str = "NULL::text";
@@ -85,7 +144,7 @@ pub(super) fn row_target(
     }
     if ctx.pending.len() != start {
         return Err(CompileReason::SumShape {
-            detail: "a computed target with an `if` of its own",
+            detail: "a computed target with an `if`, or a call given a computed argument",
         });
     }
     if (dd.flavour == Flavour::Unit) != unit.is_some() {
@@ -151,21 +210,7 @@ pub(super) fn computed_operand(
         // Kept, a live value must be a decimal; inside, it need not be.
         dd.amount = format!("morpholog.decimal_exact_v1({})", dd.amount);
     }
-    // The sums inside report through this value's probe, in walk order.
-    let inner: Vec<Pending> = ctx.pending.drain(start..).collect();
-    for p in inner {
-        match p {
-            // The value's probe re-evaluates only the arithmetic over the
-            // sum's total, so a body that can raise has no report here.
-            Pending::Sum(s) if !s.body.is_empty() => {
-                return Err(CompileReason::SumShape {
-                    detail: "a sum whose body can raise, inside a computed value",
-                });
-            }
-            Pending::Sum(s) => ctx.pending.push(Pending::Covered(s.lateral)),
-            other @ (Pending::Covered(_) | Pending::Value(_)) => ctx.pending.push(other),
-        }
-    }
+    cover(start, ctx)?;
     let index = ctx.values.len();
     ctx.values.push(expr.clone());
     let vars = bound_vars(expr, env)?;
@@ -258,6 +303,12 @@ fn render(
                 })
             }
             Some(Bound::Lit(value)) => literal(value),
+            Some(Bound::Computed(c)) => Ok(Dd {
+                amount: format!("{}.e", c.alias),
+                unit: format!("{}.u", c.alias),
+                flavour: c.flavour,
+                rat: c.rat,
+            }),
             None => Err(CompileReason::UnvalidatedShape {
                 detail: format!("unbound variable in value position: {v}"),
             }),
@@ -357,8 +408,16 @@ fn render(
         // The body under the frame its arguments give, as the kernel
         // evaluates it.
         ValueExpr::Defined { name, args } => {
-            let (body, frame) = super::value_call_frame(name, args, env, ctx)?;
-            render(body, &frame, ctx, sums)
+            let call = super::value_call_frame(name, args, env, ctx)?;
+            let mut dd = render(call.body, &call.frame, ctx, sums)?;
+            if !call.failed.is_empty() {
+                dd.amount = format!(
+                    "(CASE WHEN {} THEN NULL ELSE {} END)",
+                    call.failed.join(" OR "),
+                    dd.amount
+                );
+            }
+            Ok(dd)
         }
         ValueExpr::Extremum { .. } => Err(CompileReason::Construct {
             construct: "extremum",
@@ -680,6 +739,8 @@ fn bound_vars(expr: &ValueExpr, env: &Env) -> Result<Vec<(String, String)>, Comp
     let mut vars = Vec::new();
     computed_vars(expr, &mut vars);
     vars.into_iter()
+        // A live view's, which reports no values.
+        .filter(|v| !matches!(env.get(v), Some(Bound::Computed(_))))
         .map(|v| {
             let tagged = match env.get(v) {
                 Some(Bound::Col(col)) => tagged_sql(col),
@@ -687,7 +748,7 @@ fn bound_vars(expr: &ValueExpr, env: &Env) -> Result<Vec<(String, String)>, Comp
                     "{}::jsonb",
                     quote_literal(&tagged_json(&EvalValue::from(value))?)
                 ),
-                None => {
+                Some(Bound::Computed(_)) | None => {
                     return Err(CompileReason::UnvalidatedShape {
                         detail: format!("unbound variable in value position: {v}"),
                     });
