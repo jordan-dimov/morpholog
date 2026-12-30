@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use morpholog_core::{
-    EffectiveDelta, EvalValue, Outcome, PreparedProgram, RejectionReason, Transition,
+    EffectiveDelta, EvalValue, Outcome, PreparedProgram, RejectionReason, State, Transition,
 };
 use morpholog_test_support::{claim_instance, dec, subj, test_actor};
 use serde_json::json;
@@ -311,5 +311,59 @@ async fn the_work_is_the_touched_cases_however_large_the_record() {
                 "{checked} rows checked and {loaded} loaded, with {held} cases on record"
             );
         }
+    }
+}
+
+/// Many cases of many names each: every list of values is within the limit
+/// on one, and together they are past what one statement can bind. The
+/// refusal and its witness are still the kernel's.
+#[tokio::test]
+async fn a_refusal_over_more_values_than_one_statement_binds_is_still_a_refusal() {
+    const CASES: usize = 1_000;
+    let names: Vec<String> = (1..=22).map(|i| format!("a{i}")).collect();
+    let fields = names.join(": Subject, ") + ": Subject";
+    let names = names.join(", ");
+    let same = ["x"; 22].join(", ");
+    let source = format!(
+        "program wide
+predicate A({fields})
+predicate B({fields})
+predicate C({fields})
+invariant wide:
+    (A({names}) or B({names})) implies C({names})
+transformation admit_all(xs):
+    for x in xs:
+        admit A({same})
+"
+    );
+    let parsed = || PreparedProgram::new(morpholog_surface::parse_program(&source).unwrap());
+    let (prepared, program) = (parsed().unwrap(), PgProgram::new(parsed().unwrap()));
+    let transition = Transition {
+        transformation_name: "admit_all".into(),
+        args: vec![EvalValue::Collection(
+            (0..CASES).map(|i| subj(&format!("x{i}"))).collect(),
+        )],
+        actor: test_actor(),
+        decided_at: None,
+    };
+    let kernel = prepared
+        .propose(&transition, &State::default(), &mut std::iter::empty())
+        .unwrap()
+        .unwrap();
+    let Outcome::Rejected {
+        reason: RejectionReason::Invariant { witness: named, .. },
+    } = kernel
+    else {
+        panic!("the kernel did not refuse it: {kernel:?}");
+    };
+    assert_eq!(named.len(), 22);
+
+    let pool = test_pool().await;
+    record(&pool, Vec::new()).await;
+    match propose_against_pg(&pool, &program, &Proposal::gateway(&transition)).await {
+        Ok(PgProposalOutcome::Rejected { rule, witness, .. }) => {
+            assert_eq!((rule.as_deref(), witness), (Some("wide"), named));
+        }
+        other => panic!("{other:?}"),
     }
 }

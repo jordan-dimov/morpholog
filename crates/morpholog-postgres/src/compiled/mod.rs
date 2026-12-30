@@ -329,6 +329,7 @@ impl KernelFallback<'_> {
                 scope.add(predicate, LoadFilter::Whole);
             }
         }
+        scope.within_parameter_budget();
         scope
     }
 
