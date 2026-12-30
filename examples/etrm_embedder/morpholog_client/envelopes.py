@@ -1027,7 +1027,9 @@ class MissingClaim:
 
 
 @dataclass(frozen=True)
-class GateRejection:
+class FailedGate:
+    """A gate of the act that did not hold."""
+
     gate: str
     statement_kind: str
     directly_missing_claims: list[MissingClaim]
@@ -1044,15 +1046,69 @@ class GateRejection:
     related_parameters: list[str] | None = None
 
     @classmethod
+    def from_json(cls, payload: object) -> FailedGate:
+        data = _strict(
+            "failed gate",
+            payload,
+            {"gate", "statement_kind", "directly_missing_claims"},
+            {"rule", "witness", "compared", "compared_branches", "related_parameters"},
+        )
+        _one_blame(data)
+        return cls(
+            gate=data.text("gate"),
+            statement_kind=data.member("statement_kind", {"require", "bind_one"}),
+            directly_missing_claims=data.array("directly_missing_claims", MissingClaim.from_json),
+            rule=data.optional_text("rule"),
+            witness=data.optional_array("witness", WitnessBinding.from_json, non_empty=True),
+            compared=data.optional_nested("compared", Compared.from_json),
+            compared_branches=data.optional_array(
+                "compared_branches", Compared.from_json, non_empty=True
+            ),
+            related_parameters=(
+                data.texts("related_parameters")
+                if "related_parameters" in data
+                else None
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class GateRejection(FailedGate):
+    """The gate that refused the act."""
+
+    # The act's other gates that fail on the same state and arguments, in
+    # the order the body meets them: one entry for each failure, so a gate
+    # that fails for two rows is here twice. At most 100. Two may fail for
+    # one reason, and to mend them all may not be enough.
+    also_refused: list[FailedGate] = field(default_factory=list)
+    # The search for those stopped early, at the hundredth or at an error.
+    # It does not say that more would be found.
+    also_refused_cut: bool = False
+
+    @classmethod
     def from_json(cls, payload: object) -> GateRejection:
         data = _strict(
             "gate rejection",
             payload,
             {"kind", "gate", "statement_kind", "directly_missing_claims"},
-            {"rule", "witness", "compared", "compared_branches", "related_parameters"},
+            {
+                "rule",
+                "witness",
+                "compared",
+                "compared_branches",
+                "related_parameters",
+                "also_refused",
+                "also_refused_cut",
+            },
         )
         data.constant("kind", "gate")
         _one_blame(data)
+        also_refused = data.optional_array("also_refused", FailedGate.from_json, non_empty=True)
+        if len(also_refused) > 100:
+            raise data.fail("also_refused", "at most 100 gates")
+        cut = "also_refused_cut" in data
+        if cut and not data.flag("also_refused_cut"):
+            raise data.fail("also_refused_cut", "true, or no key at all")
         return cls(
             gate=data.text("gate"),
             statement_kind=data.member("statement_kind", {"require", "bind_one", "emit"}),
@@ -1068,6 +1124,8 @@ class GateRejection:
                 if "related_parameters" in data
                 else None
             ),
+            also_refused=also_refused,
+            also_refused_cut=cut,
         )
 
 

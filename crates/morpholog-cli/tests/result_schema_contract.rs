@@ -574,6 +574,23 @@ fn named_gate_program() -> morpholog_core::Program {
     p
 }
 
+/// An act two gates refuse, the second unnamed, before one that divides by
+/// nought.
+fn several_gates_program() -> morpholog_core::Program {
+    morpholog_surface::parse_program(
+        "program several
+predicate Account(account: Subject)
+transformation open(account):
+    admit Account(account)
+transformation transfer(account, amount: Decimal):
+    require amount_positive: 0 < amount
+    require Account(account)
+    require ratio_small: 1 / amount < 1
+",
+    )
+    .expect("the programme parses")
+}
+
 /// A programme whose statements reach every trace step kind, so the goldens
 /// cover each arm of the union.
 fn traced_program() -> morpholog_core::Program {
@@ -882,6 +899,22 @@ fn explanations_serialize_as_pinned() {
         &mut morpholog_postgres::runtime_subjects(),
     );
     assert_golden("explanation_gate_named.json", &to_value(&named));
+    // Another gate past the refusing one, then one that cannot be worked out.
+    let several = explain(
+        &several_gates_program(),
+        &Transition {
+            transformation_name: "transfer".into(),
+            args: vec![
+                EvalValue::Subject(Subject::from("acct_1")),
+                EvalValue::Decimal(0.into()),
+            ],
+            actor: Subject::from("alex"),
+            decided_at: None,
+        },
+        &State::from_claims(vec![]),
+        &mut morpholog_postgres::runtime_subjects(),
+    );
+    assert_golden("explanation_gate_also_refused.json", &to_value(&several));
     assert_golden("explanation_invariant.json", &to_value(&invariant_violated));
     let no_witness = explain(
         &p,
@@ -3972,6 +4005,7 @@ async fn every_golden_validates_against_its_defs_entry() {
         ("explanation_session.json", "explanation"),
         ("explanation_gate.json", "explanation"),
         ("explanation_gate_named.json", "explanation"),
+        ("explanation_gate_also_refused.json", "explanation"),
         ("explanation_invariant.json", "explanation"),
         ("explanation_invariant_no_witness.json", "explanation"),
         ("explanation_error.json", "explanation"),

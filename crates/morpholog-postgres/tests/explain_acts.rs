@@ -12,8 +12,8 @@
 )]
 
 use morpholog_core::{
-    ClaimInstance, Compared, EvalValue, Explanation, Program, Rejection, State, Subject,
-    Transition, Verdict, WitnessBinding,
+    ClaimInstance, Compared, EvalValue, Explanation, GateRejection, Program, Rejection, State,
+    Subject, Transition, Verdict, WitnessBinding,
 };
 use morpholog_postgres::{
     PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome, Proposal,
@@ -502,6 +502,80 @@ transformation ship(ref):
         assert!(!blamed(&explained).0.is_empty());
         assert_eq!(blamed(&explained), blamed(&refused), "admitted {order:?}");
     }
+}
+
+/// A refused proposal explained on the state it was refused on lists the
+/// gates `explain` lists. The subject drawn between two of them is new, and
+/// the refusal keeps the one it was decided with.
+#[tokio::test]
+async fn a_refused_proposal_lists_every_failing_gate_as_explain_does() {
+    const SEVERAL: &str = r#"
+program several_gates_fail
+
+predicate Limit(part: Subject, most: Decimal)
+predicate Ticket(ticket: Subject, part: Subject)
+
+transformation limit(part, most):
+    admit Limit(part, most)
+
+transformation order(part, qty: Decimal):
+    let first = new Subject()
+    require qty_small: Ticket(first, part) or qty < 5
+    let second = new Subject()
+    require ticketed: Ticket(second, part)
+    bind Limit(part, most)
+    require within_limit: qty <= most
+    admit Ticket(first, part)
+"#;
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let pg = common::pg_program(parse_program(SEVERAL).unwrap());
+    let limit = act("limit", vec![subj("p"), dec(7)]);
+    let limited = propose_all_against_pg(&pool, &pg, &[limit]).await.unwrap();
+    assert!(matches!(limited, PgAtomicOutcome::Committed { .. }));
+    let ordering = Transition {
+        transformation_name: "order".into(),
+        args: vec![subj("p"), dec(9)],
+        actor: Subject::from("alex"),
+        decided_at: None,
+    };
+    let order = Proposal::gateway(&ordering);
+
+    let explained = explain(&pool, &pg, std::slice::from_ref(&order))
+        .await
+        .remove(0);
+    let refusal = propose_against_pg_with_rejection_state(&pool, &pg, &order)
+        .await
+        .unwrap();
+    let PgProposalOutcome::Rejected { witness, .. } = &refusal.outcome else {
+        panic!("the order is refused");
+    };
+    let decided_with = witness.clone();
+    let refused = refusal.explanation(pg.prepared(), &ordering).unwrap();
+
+    let gate_of = |explanation: &Explanation| match &explanation.verdict {
+        Verdict::Rejected(Rejection::Gate(gate)) => gate.clone(),
+        other => panic!("a gate refuses: {other:?}"),
+    };
+    let (asked, told) = (gate_of(&explained), gate_of(&refused));
+    let rules = |gate: &GateRejection| -> Vec<Option<String>> {
+        gate.also_refused.iter().map(|g| g.rule.clone()).collect()
+    };
+    let expected = ["ticketed", "within_limit"].map(|rule| Some(rule.to_string()));
+    assert_eq!(rules(&asked), expected);
+    assert_eq!(rules(&told), expected);
+    assert!(!told.also_refused_cut && !asked.also_refused_cut);
+
+    let drawn = |witness: &[WitnessBinding], name: &str| {
+        let bound = witness.iter().find(|w| w.var.as_str() == name);
+        bound
+            .map(|w| w.value.clone())
+            .expect("the subject is named")
+    };
+    assert_eq!(told.witness, decided_with);
+    let ticketed = &told.also_refused[0].witness;
+    assert_eq!(drawn(ticketed, "first"), drawn(&decided_with, "first"));
+    assert_ne!(drawn(ticketed, "second"), drawn(ticketed, "first"));
 }
 
 /// A rule's failing part is named with what matched before it, whichever

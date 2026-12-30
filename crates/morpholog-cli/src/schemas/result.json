@@ -736,7 +736,9 @@
             "directly_missing_claims": {
               "type": "array",
               "items": { "$ref": "#/$defs/missing_claim" }
-            }
+            },
+            "also_refused": { "description": "The other gates of the act that fail on this state and these arguments, in the order the body meets them, one entry for each failure.", "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/failed_gate" } },
+            "also_refused_cut": { "description": "The search for other failing gates stopped before the end of the act, at the hundredth or at an error. It does not say that more would be found.", "const": true }
           }
         },
         {
@@ -763,6 +765,25 @@
           }
         }
       ]
+    },
+    "failed_gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gate", "statement_kind", "directly_missing_claims"],
+      "not": { "description": "A refusal blames one comparison or reports every branch of an `or`, never both.", "required": ["compared", "compared_branches"] },
+      "properties": {
+        "gate": { "type": "string" },
+        "rule": { "type": "string" },
+        "statement_kind": { "enum": ["require", "bind_one"] },
+        "witness": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/witness_binding" } },
+        "compared": { "$ref": "#/$defs/compared" },
+        "compared_branches": { "$ref": "#/$defs/compared_branches" },
+        "related_parameters": { "description": "As on `rejected`: present, possibly empty, for a named gate; absent for an unnamed one.", "type": "array", "items": { "type": "string" } },
+        "directly_missing_claims": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/missing_claim" }
+        }
+      }
     },
     "missing_claim": {
       "type": "object",
