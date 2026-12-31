@@ -459,7 +459,8 @@ fn a_reserved_word_used_as_a_name_is_named_as_reserved() {
 }
 
 /// A computed value where a statement takes a term names the rule and the fix, for each verb
-/// whose arguments are terms; a missing closing parenthesis there says nothing of the kind.
+/// whose arguments are terms; a missing closing parenthesis, or a reserved word for the claim's
+/// name, says nothing of the kind.
 #[test]
 fn a_computed_statement_argument_names_the_let_fix() {
     let head = "program demo\npredicate Pos(book: Subject, qty: Decimal)\n\
@@ -470,6 +471,13 @@ fn a_computed_statement_argument_names_the_let_fix() {
         ("emit Notify(book, a * 2)", "emit"),
         ("bind Pos(book, a - 1)", "bind"),
         ("retract Pos(book, a / 2)", "retract"),
+        ("admit Pos(book, round(a, 1))", "admit"),
+        ("admit Pos(book: book, qty: round(a, 1))", "admit"),
+        ("emit Notify(book, min(a, 1))", "emit"),
+        ("bind Pos(book, max(a, 1))", "bind"),
+        ("retract Pos(book, abs(a))", "retract"),
+        ("admit Pos(book, sum(q | Pos(_, q)))", "admit"),
+        ("admit Pos(book, value Pos(book, _))", "admit"),
     ] {
         let errors = parse_program(&format!("{head}{statement}\n")).expect_err(statement);
         assert!(
@@ -480,12 +488,13 @@ fn a_computed_statement_argument_names_the_let_fix() {
             "{statement}: {errors:?}"
         );
     }
-    let errors =
-        parse_program(&format!("{head}admit Pos(book, a\n")).expect_err("an unclosed admit");
-    assert!(
-        errors.iter().all(|d| !d.message.contains("computed value")),
-        "{errors:?}"
-    );
+    for statement in ["admit Pos(book, a", "admit round(book, a)"] {
+        let errors = parse_program(&format!("{head}{statement}\n")).expect_err(statement);
+        assert!(
+            errors.iter().all(|d| !d.message.contains("computed value")),
+            "{statement}: {errors:?}"
+        );
+    }
 }
 
 /// A definition's `let` value without parentheses says the parentheses are the grammar, and

@@ -119,6 +119,12 @@ fn parse_error_diagnostics(errs: Vec<Rich<'_, Token>>) -> Vec<Diagnostic> {
                         | Token::Slash
                         | Token::Percent
                         | Token::LParen
+                        | Token::KwAbs
+                        | Token::KwMax
+                        | Token::KwMin
+                        | Token::KwRound
+                        | Token::KwSum
+                        | Token::KwValue
                 )
             );
             if computed
