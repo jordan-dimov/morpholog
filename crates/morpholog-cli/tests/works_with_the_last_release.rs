@@ -1,0 +1,474 @@
+//! What the last release left behind, under this build, and the way back:
+//! its generated client, its programmes, its database, and its own binary
+//! on a database this build has written.
+//!
+//! Before 0.1.0 a release may break one of these. The break is then
+//! written into the test that found it, and into the release notes.
+//!
+//! Attacker capability: none.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "helper functions here fail fast on a broken fixture, and clippy exempts only `#[test]` functions"
+)]
+
+mod common;
+
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+const RELEASE: &str = "v0.0.26";
+
+/// The release's assets, as published: architecture, OS, target triple
+/// and the archive's sha256.
+const ASSETS: &[(&str, &str, &str, &str)] = &[
+    (
+        "x86_64",
+        "linux",
+        "x86_64-unknown-linux-musl",
+        "bdbff72e571d9101abbc387b67640af0e5cb92727f98b78040021faaf8e529ce",
+    ),
+    (
+        "aarch64",
+        "linux",
+        "aarch64-unknown-linux-musl",
+        "ff04e55d91784e79782ec332aa2790a0698a0740e32029623a74ffbcd9e3247c",
+    ),
+    (
+        "aarch64",
+        "macos",
+        "aarch64-apple-darwin",
+        "d8f96c8daa4f9fb917d23c6d6d19c85c6da4ae6415742f257c02f896a631e7d0",
+    ),
+];
+
+/// Examples that use something the release cannot read.
+const NEWER_THAN_THE_RELEASE: &[&str] = &[];
+
+/// The application's side, on the client the release generated: one call
+/// at a time, through a session and through `serve`. Each way commits an
+/// entry, is refused the same entry, and reads it back.
+const APPLICATION: &str = r#"
+import sys
+from datetime import date
+from decimal import Decimal
+
+sys.path.insert(0, sys.argv[1])
+from morpholog_client import connect_service, envelopes, models, open_client, open_session
+
+file, url, binary, socket = sys.argv[2:]
+
+def use(client, entry):
+    request = models.PostSimpleEntryRequest(
+        entry_id=entry,
+        posting_date=date(2026, 5, 4),
+        debit_account="cash",
+        credit_account="sales",
+        amount=Decimal("12.50"),
+    )
+    first = client.submit(request, "clerk")
+    assert isinstance(first, envelopes.Committed), first
+    again = client.submit(request, "clerk")
+    assert isinstance(again, envelopes.Rejected), again
+    assert again.rule == "entry_id_unused", again
+    [row] = client.claims_named("JournalEntry", where={"entry_id": entry})
+    assert models.JournalEntryClaim.from_named(row.args).period == date(2026, 5, 1), row
+
+use(open_client(file, url, binary=binary), "one_call")
+with open_session(file, url, binary=binary) as session:
+    use(session, "session")
+with connect_service(socket) as service:
+    use(service, "service")
+print("used three ways")
+"#;
+
+fn new() -> &'static Path {
+    Path::new(common::bin())
+}
+
+fn ledger() -> PathBuf {
+    common::repo_root().join("examples/03_double_entry_ledger/ledger.morph")
+}
+
+fn json_of(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)))
+}
+
+/// Standard output of a command that must succeed.
+fn text_of(output: &Output) -> String {
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+/// A database of its own that the release made and provisioned for the
+/// ledger, with its views in place.
+struct Deployment {
+    old: PathBuf,
+    admin: PgPool,
+    name: String,
+    url: String,
+}
+
+impl Deployment {
+    /// With the release out of reach, none.
+    async fn new(label: &str) -> Option<Self> {
+        let old = common::release_binary(RELEASE, ASSETS)?;
+        let base = common::database_url();
+        let name = format!("morpholog_cli_last_{label}_{}", std::process::id());
+        let admin = PgPool::connect(&common::with_database(&base, "postgres"))
+            .await
+            .unwrap();
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+            format!("CREATE DATABASE {name}"),
+        ] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+        let url = common::with_database(&base, &name);
+        let deployment = Self {
+            old: old.clone(),
+            admin,
+            name,
+            url,
+        };
+        text_of(&deployment.run(&old, &["init"]));
+        text_of(&deployment.on_ledger(&old, &["provision", "indexes"]));
+        let views = text_of(&deployment.on_ledger(&old, &["generate", "views"]));
+        let pool = PgPool::connect(&deployment.url).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(views))
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        Some(deployment)
+    }
+
+    fn run(&self, binary: &Path, args: &[&str]) -> Output {
+        Command::new(binary)
+            .args(args)
+            .env("DATABASE_URL", &self.url)
+            .output()
+            .expect("spawn morpholog")
+    }
+
+    fn on_ledger(&self, binary: &Path, args: &[&str]) -> Output {
+        let file = ledger();
+        let mut args = args.to_vec();
+        args.push(file.to_str().unwrap());
+        self.run(binary, &args)
+    }
+
+    fn act(&self, binary: &Path, name: &str, args: &Value) -> Value {
+        json_of(&self.run(
+            binary,
+            &[
+                "propose",
+                ledger().to_str().unwrap(),
+                name,
+                "--actor",
+                "clerk",
+                "--args-named",
+                &args.to_string(),
+            ],
+        ))
+    }
+
+    fn commits(&self, binary: &Path, name: &str, args: &Value) {
+        let answer = self.act(binary, name, args);
+        assert_eq!(answer["status"], "committed", "{name}: {answer}");
+    }
+
+    /// Every claim of the ledger's predicates, as this binary lists them.
+    fn claims(&self, binary: &Path) -> Vec<String> {
+        ["JournalEntry", "JournalLine", "PeriodClosed"]
+            .iter()
+            .map(|predicate| {
+                text_of(&self.run(binary, &["inspect", "claims", "--predicate", predicate]))
+            })
+            .collect()
+    }
+
+    async fn drop_it(self) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+            self.name
+        )))
+        .execute(&self.admin)
+        .await
+        .unwrap();
+    }
+}
+
+fn entry(id: &str, day: &str) -> Value {
+    json!({
+        "entry_id": id, "posting_date": day,
+        "debit_account": "cash", "credit_account": "sales", "amount": "100",
+    })
+}
+
+/// An entry in three lines, whose credits come to 100.
+fn split(id: &str, debit: &str) -> Value {
+    json!({
+        "entry_id": id, "posting_date": "2026-05-06",
+        "debit_account": "cash", "debit_amount": debit,
+        "credit_a_account": "sales", "credit_a_amount": "80",
+        "credit_b_account": "tax", "credit_b_amount": "20",
+    })
+}
+
+/// A service of this build, killed when dropped.
+struct Served(std::process::Child);
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+async fn serve(url: &str, socket: &Path) -> Served {
+    let hash = json_of(
+        &Command::new(new())
+            .arg("hash")
+            .arg(ledger())
+            .output()
+            .unwrap(),
+    );
+    let uid = std::fs::metadata(socket.parent().unwrap()).unwrap().uid();
+    let login = common::session_user(url).await;
+    let mut served = Served(
+        Command::new(new())
+            .arg("serve")
+            .arg(ledger())
+            .args(["--expect-hash", hash["hash"].as_str().unwrap()])
+            .arg("--socket")
+            .arg(socket)
+            .args(["--presenter", &format!("{uid}={login}")])
+            .args(["--grant", &format!("{uid}=claims")])
+            .args(["--database-url", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !socket.exists() {
+        assert_eq!(served.0.try_wait().unwrap(), None, "serve stopped");
+        assert!(Instant::now() < deadline, "serve did not listen in time");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    served
+}
+
+/// A known break until a client accepts later patches: it names the one
+/// version it works with. So under another version it must be refused for
+/// that, and the rest is tried with that one line changed.
+#[tokio::test(flavor = "current_thread")]
+async fn an_application_keeps_the_client_the_release_generated() {
+    let Some(d) = Deployment::new("client").await else {
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let out = dir.path().to_str().unwrap();
+    text_of(&d.on_ledger(&d.old, &["generate", "python-client", "--out", out]));
+    let socket = dir.path().join("serve.sock");
+    let _served = serve(&d.url, &socket).await;
+    let application = || {
+        Command::new("python3")
+            .args(["-I", "-B", "-c", APPLICATION, out])
+            .arg(ledger())
+            .args([&d.url, common::bin()])
+            .arg(&socket)
+            .output()
+            .expect("python3 runs the application")
+    };
+
+    let (made_by, this) = (&RELEASE[1..], env!("CARGO_PKG_VERSION"));
+    if made_by != this {
+        let refused = application();
+        let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(
+            !refused.status.success() && why.contains(made_by) && why.contains(this),
+            "{why}"
+        );
+        let package = dir.path().join("morpholog_client/__init__.py");
+        let source = std::fs::read_to_string(&package).unwrap();
+        let (stamp, moved) = (
+            format!("MORPHOLOG_VERSION = \"{made_by}\""),
+            format!("MORPHOLOG_VERSION = \"{this}\""),
+        );
+        assert_eq!(source.matches(&stamp).count(), 1);
+        std::fs::write(&package, source.replace(&stamp, &moved)).unwrap();
+    }
+    assert_eq!(text_of(&application()).trim(), "used three ways");
+    d.drop_it().await;
+}
+
+#[test]
+fn the_examples_are_accepted_with_the_same_hashes() {
+    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+        return;
+    };
+    let examples = common::repo_root().join("examples");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&examples)
+        .unwrap()
+        .filter_map(|entry| std::fs::read_dir(entry.unwrap().path()).ok())
+        .flatten()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "morph"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty());
+    let mut newer = Vec::new();
+    for file in &files {
+        let told = |binary: &Path, args: &[&str]| {
+            Command::new(binary).args(args).arg(file).output().unwrap()
+        };
+        if !told(&old, &["check"]).status.success() {
+            let name = file.strip_prefix(&examples).unwrap();
+            newer.push(name.to_str().unwrap().to_string());
+            continue;
+        }
+        let shown = file.display();
+        let strict = [old.as_path(), new()].map(|b| told(b, &["check", "--strict"]));
+        assert_eq!(
+            strict[0].status.success(),
+            strict[1].status.success(),
+            "{shown}: {}",
+            String::from_utf8_lossy(&strict[1].stderr)
+        );
+        let [was, is] = [old.as_path(), new()].map(|b| json_of(&told(b, &["hash"])));
+        assert_eq!(was["hash"], is["hash"], "{shown}");
+    }
+    assert_eq!(newer, NEWER_THAN_THE_RELEASE);
+}
+
+/// The same acts on two databases, one binary each.
+#[tokio::test(flavor = "current_thread")]
+async fn the_same_acts_are_decided_alike() {
+    let (Some(was), Some(is)) = (Deployment::new("was").await, Deployment::new("is").await) else {
+        return;
+    };
+    let restated = json!({
+        "new_entry_id": "e4", "prior_entry_id": "e1", "posting_date": "2026-06-02",
+        "debit_account": "cash", "credit_account": "sales", "amount": "90",
+    });
+    let mut decided = Vec::new();
+    for (name, args) in [
+        ("post_simple_entry", entry("e1", "2026-05-04")),
+        ("post_simple_entry", entry("e1", "2026-05-04")),
+        ("post_split_entry", split("e2", "100")),
+        ("post_split_entry", split("e3", "90")),
+        ("close_period", json!({"period": "2026-05-01"})),
+        ("post_simple_entry", entry("e5", "2026-05-07")),
+        ("restate_entry", restated.clone()),
+        ("restate_entry", restated),
+    ] {
+        let [was, is] =
+            [was.act(&was.old, name, &args), is.act(new(), name, &args)].map(|answer| {
+                [
+                    "status",
+                    "rule",
+                    "rule_version",
+                    "witness",
+                    "compared",
+                    "asserted",
+                    "retracted",
+                ]
+                .map(|field| answer[field].clone())
+            });
+        assert_eq!(was, is, "{name} {args}");
+        decided.push(was[1].as_str().unwrap_or("committed").to_string());
+    }
+    assert_eq!(
+        decided,
+        [
+            "committed",
+            "entry_id_unused",
+            "committed",
+            "balanced_posted_entry",
+            "committed",
+            "period_is_open",
+            "committed",
+            "new_entry_id_unused",
+        ]
+    );
+    was.drop_it().await;
+    is.drop_it().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_releases_database_needs_no_step() {
+    let Some(d) = Deployment::new("database").await else {
+        return;
+    };
+    d.commits(&d.old, "post_simple_entry", &entry("theirs", "2026-05-04"));
+    let schema = json_of(&d.run(new(), &["migrate", "--check"]));
+    assert_eq!(schema["pending"], json!([]), "{schema}");
+    text_of(&d.on_ledger(new(), &["provision", "indexes", "--check"]));
+
+    d.commits(new(), "post_simple_entry", &entry("ours", "2026-05-05"));
+    let pool = PgPool::connect(&d.url).await.unwrap();
+    let seen: Vec<String> =
+        sqlx::query_scalar("SELECT entry_id::text FROM morpholog_views.journal_entry ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    pool.close().await;
+    assert_eq!(seen, ["ours", "theirs"], "through the release's own view");
+    d.drop_it().await;
+}
+
+/// Going back once this build has written: a commit of each kind, with
+/// their intents, and a month closed.
+#[tokio::test(flavor = "current_thread")]
+async fn the_release_carries_on_after_this_build_has_written() {
+    let Some(d) = Deployment::new("back").await else {
+        return;
+    };
+    let old = d.old.clone();
+    d.commits(&old, "post_simple_entry", &entry("theirs", "2026-05-04"));
+    d.commits(new(), "post_simple_entry", &entry("ours", "2026-05-05"));
+    d.commits(new(), "post_split_entry", &split("ours_split", "100"));
+    d.commits(new(), "close_period", &json!({"period": "2026-05-01"}));
+    let restated = json!({
+        "new_entry_id": "ours_again", "prior_entry_id": "theirs", "posting_date": "2026-06-02",
+        "debit_account": "cash", "credit_account": "sales", "amount": "90",
+    });
+    d.commits(new(), "restate_entry", &restated);
+
+    text_of(&d.run(&old, &["migrate", "--check"]));
+    text_of(&d.on_ledger(&old, &["provision", "indexes", "--check"]));
+    assert_eq!(d.claims(&old), d.claims(new()));
+    for (id, day, rule) in [
+        ("ours", "2026-06-03", "entry_id_unused"),
+        ("late", "2026-05-08", "period_is_open"),
+    ] {
+        let refused = d.act(&old, "post_simple_entry", &entry(id, day));
+        assert_eq!(refused["rule"], rule, "{refused}");
+    }
+    d.commits(
+        &old,
+        "post_simple_entry",
+        &entry("theirs_after", "2026-06-04"),
+    );
+    for binary in [old.as_path(), new()] {
+        let verified = json_of(&d.run(binary, &["audit", "verify"]));
+        assert_eq!(verified["passes"], true, "{verified}");
+        assert_eq!(verified["replay"]["transitions"], 6, "{verified}");
+    }
+    d.drop_it().await;
+}
