@@ -2277,7 +2277,6 @@ impl<'a> Ctx<'a> {
             unique_keys,
             in_sum: false,
             in_consequent: None,
-            binding_calls: false,
             in_domain: false,
             live: false,
             materialise: false,
@@ -2339,11 +2338,6 @@ struct Ctx<'a> {
     /// already made. Holds the aliases of the rows the antecedent matched.
     /// Cleared under `not`, `exists`, a sum and a nested implication.
     in_consequent: Option<BTreeSet<String>>,
-    /// A defined call that binds under a sum may render as the distinct
-    /// projection of its body's branches: a live derived view's body,
-    /// which reports no witness; an invariant's diagnosis reads claim
-    /// aliases, so there it stays refused.
-    binding_calls: bool,
     /// Rendering a live derived view's domain, whose matches the view
     /// keeps once per distinct key: a call there that binds, with an
     /// `or` body, renders as the distinct projection of its branches, as
@@ -2352,7 +2346,10 @@ struct Ctx<'a> {
     /// Rendering a live derived view, not an invariant's check. A sum's
     /// target may then be arithmetic over its body's bound decimals,
     /// computed per row: the checks decide admission, and keep refusing
-    /// it. A stored number is read as [`number_sql`] says.
+    /// it. A stored number is read as [`number_sql`] says. A defined call
+    /// that binds under a sum may render as the distinct projection of its
+    /// body's branches, since a view reports no witness; an invariant's
+    /// diagnosis reads claim aliases, so there it stays refused.
     live: bool,
     /// Rendering a live view's value as a whole, where an exact value is
     /// kept as the decimal that holds it, or the row names its failure.
@@ -3767,7 +3764,7 @@ fn render_defined(
             .iter()
             .any(|arg| matches!(arg, Term::Var(x) if !env.contains_key(x)))
         {
-            if !ctx.binding_calls {
+            if !ctx.live {
                 return Err(CompileReason::SumShape {
                     detail: "a defined call under a sum that binds a parameter",
                 });
@@ -3796,7 +3793,6 @@ fn render_defined(
     }
     let (def, _) = call_frame(name, args, &env, ctx)?;
     if ctx.in_domain
-        && ctx.binding_calls
         && matches!(condition_body(def)?, Prop::Or(_))
         && args
             .iter()
@@ -4708,7 +4704,7 @@ fn value_sql(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Result<Operand, 
             let r = r?;
             if r.from.is_empty() {
                 return Err(CompileReason::SumShape {
-                    detail: if ctx.binding_calls {
+                    detail: if ctx.live {
                         "its condition only tests names already found, so there is \
                          nothing to add up: write `if(<condition>, <value>, 0)`"
                     } else {

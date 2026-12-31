@@ -64,7 +64,6 @@ pub(crate) fn compile_derived(
     // A view has no case to find, so it seeks each field.
     let no_keys = UniqueKeys::default();
     let mut ctx = Ctx::fresh(decls, defs, &no_keys);
-    ctx.binding_calls = true;
     ctx.live = true;
     ctx.in_domain = true;
     ctx.in_truth_test = true;
