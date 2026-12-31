@@ -425,7 +425,7 @@ class Session:
 
     Opening waits for the ready line, and - when ``expected_version``
     or ``expected_model_hash`` is given - refuses to open against a
-    binary of another version, or a programme whose canonical hash is
+    binary whose version will not do, or a programme whose canonical hash is
     not the one this deployment expects. Prefer the generated
     ``open_session`` and ``connect_service``, which pin both stamps
     this package was built with; construct ``Session`` or call
@@ -522,7 +522,9 @@ class Session:
         # another version is the reason either of those would differ. One
         # that states none is malformed, which the strict parse says.
         skew = (
-            envelopes.version_skew(payload, expected_version)
+            envelopes.version_skew(
+                payload, expected_version, os.environ.get("MORPHOLOG_MIN_VERSION")
+            )
             if expected_version is not None
             else None
         )

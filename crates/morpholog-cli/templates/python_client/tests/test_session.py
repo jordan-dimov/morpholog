@@ -831,6 +831,14 @@ class Startup(SessionHarness):
         with self.session(expected_version="0.0.0") as s:
             self.assertEqual(s.ready.morpholog_version, "0.0.0")
 
+    def test_a_deployments_minimum_is_asked_at_open(self):
+        os.environ["MORPHOLOG_MIN_VERSION"] = "0.0.1"
+        self.addCleanup(os.environ.pop, "MORPHOLOG_MIN_VERSION", None)
+        with self.assertRaises(MorphologError) as err:
+            self.session(mode="echo_committed", expected_version="0.0.0")
+        self.assertIn("MORPHOLOG_MIN_VERSION", str(err.exception))
+        self.assertEqual(self.recorded(), [], "no request reached the child")
+
     def test_the_version_is_diagnosed_before_protocol_and_envelope_drift(self):
         # Another protocol and a field this client does not know, from a
         # binary of another version: the version is the reason.

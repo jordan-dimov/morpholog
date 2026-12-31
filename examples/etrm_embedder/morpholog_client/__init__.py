@@ -43,8 +43,8 @@ def open_client(
     timeout: float | None = None,
 ) -> Morpholog:
     """A one-shot client checked against this package's stamps once,
-    immediately before its first call: a binary of another version
-    than it was generated for, or a file whose rules are not the ones
+    immediately before its first call: a binary of a version
+    it does not work with, or a file whose rules are not the ones
     it was generated from, is refused. It detects deployment skew at
     first use, and does not guard against a binary or file replaced
     under a client already checked. Construct ``Morpholog`` directly
@@ -67,7 +67,7 @@ def open_session(
     timeout: float | None = None,
 ) -> Session:
     """Open a session pinned to this package's stamps: a binary of
-    another version than it was generated for, or one serving other
+    a version it does not work with, or one serving other
     rules, is refused at the handshake, before a single proposal is
     written. Construct ``Session`` directly to open deliberately
     unpinned."""
@@ -87,7 +87,7 @@ def connect_service(
     timeout: float | None = None,
 ) -> Session:
     """Connect to a ``morpholog serve`` socket pinned to this package's
-    stamps: a service of another version than it was generated for,
+    stamps: a service of a version it does not work with,
     or one running other rules, is refused at the handshake, before a
     single proposal is written. ``Session.connect`` connects
     deliberately unpinned."""

@@ -635,9 +635,25 @@ fn render_models(program: &Program, validated: &ValidatedProgram<'_>) -> anyhow:
     Ok(out)
 }
 
+/// The oldest binary a client from this one works with, which is what it
+/// names. From 0.1.0 a patch changes nothing the client reads, so every
+/// patch of a minor release names its first, and generates the same bytes.
+/// A 0.0 release, or a pre-release, promises nothing and names itself.
+fn oldest_binary(version: &str) -> String {
+    let mut parts = version.splitn(3, '.');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(major), Some(minor), Some(patch))
+            if (major, minor) != ("0", "0") && !patch.contains(['-', '+']) =>
+        {
+            format!("{major}.{minor}.0")
+        }
+        _ => version.to_string(),
+    }
+}
+
 fn render_init(program: &Program) -> String {
     let hash = crate::commands::hash::canonical_hash(program);
-    let version = env!("CARGO_PKG_VERSION");
+    let version = oldest_binary(env!("CARGO_PKG_VERSION"));
     let (floor_major, floor_minor) = PYTHON_FLOOR;
     let mut out = String::new();
     module_header(&mut out, "A typed Morpholog client", program);
@@ -674,8 +690,8 @@ fn render_init(program: &Program) -> String {
              timeout: float | None = None,\n\
          ) -> Morpholog:\n    \
              \"\"\"A one-shot client checked against this package's stamps once,\n    \
-             immediately before its first call: a binary of another version\n    \
-             than it was generated for, or a file whose rules are not the ones\n    \
+             immediately before its first call: a binary of a version\n    \
+             it does not work with, or a file whose rules are not the ones\n    \
              it was generated from, is refused. It detects deployment skew at\n    \
              first use, and does not guard against a binary or file replaced\n    \
              under a client already checked. Construct ``Morpholog`` directly\n    \
@@ -696,7 +712,7 @@ fn render_init(program: &Program) -> String {
              timeout: float | None = None,\n\
          ) -> Session:\n    \
              \"\"\"Open a session pinned to this package's stamps: a binary of\n    \
-             another version than it was generated for, or one serving other\n    \
+             a version it does not work with, or one serving other\n    \
              rules, is refused at the handshake, before a single proposal is\n    \
              written. Construct ``Session`` directly to open deliberately\n    \
              unpinned.\"\"\"\n    \
@@ -714,7 +730,7 @@ fn render_init(program: &Program) -> String {
              timeout: float | None = None,\n\
          ) -> Session:\n    \
              \"\"\"Connect to a ``morpholog serve`` socket pinned to this package's\n    \
-             stamps: a service of another version than it was generated for,\n    \
+             stamps: a service of a version it does not work with,\n    \
              or one running other rules, is refused at the handshake, before a\n    \
              single proposal is written. ``Session.connect`` connects\n    \
              deliberately unpinned.\"\"\"\n    \
@@ -807,8 +823,21 @@ fn indented(indent: usize, head: &str, value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::kind_supported;
+    use super::{kind_supported, oldest_binary};
     use morpholog_test_support::kinds::every_kind;
+
+    #[test]
+    fn patches_of_one_minor_release_name_the_same_oldest_binary() {
+        for (made_by, named) in [
+            ("0.1.0", "0.1.0"),
+            ("0.1.12", "0.1.0"),
+            ("1.4.2", "1.4.0"),
+            ("0.0.27", "0.0.27"),
+            ("0.1.0-rc.1", "0.1.0-rc.1"),
+        ] {
+            assert_eq!(oldest_binary(made_by), named);
+        }
+    }
 
     /// The generated client carries a kind exactly when its every-kind
     /// fixture declares one, so the model tests generated from it reach

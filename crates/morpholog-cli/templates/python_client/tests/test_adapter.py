@@ -339,6 +339,17 @@ class AdapterDiscrimination(unittest.TestCase):
         self.assertEqual(str(again.exception), message)
         self.assertEqual(self._ran(record), ["hash model.morph"])
 
+    def test_a_deployments_minimum_is_asked_before_the_first_call(self):
+        os.environ["MORPHOLOG_MIN_VERSION"] = "0.0.1"
+        self.addCleanup(os.environ.pop, "MORPHOLOG_MIN_VERSION", None)
+        client, record = self._pinned(
+            {"hash": self.HASH, "morpholog_version": "0.0.0", "program": "p"}
+        )
+        with self.assertRaises(MorphologError) as caught:
+            client.claims()
+        self.assertIn("MORPHOLOG_MIN_VERSION asks for 0.0.1", str(caught.exception))
+        self.assertEqual(self._ran(record), ["hash model.morph"], "nothing else ran")
+
     def test_a_binary_that_predates_the_handshake_is_refused_by_that_name(self):
         # A binary from before the report carried a version answers with
         # the two-field report. The client cannot say which version it is,
