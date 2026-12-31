@@ -157,7 +157,9 @@ Statement
   let name = ValueExpr           -- value-producing binding
   let name = new Subject()       -- draws a fresh subject from the caller's source;
                                     `admit P(new Subject(), ..)` and `emit I(new Subject())`
-                                    are parsed as this let, of a generated name, then the statement
+                                    are parsed as this let, of a generated name, then the statement;
+                                    a computed argument of either, `admit P(a + 1)`, likewise as
+                                    the `let` above
   assert Claim                   -- IR name; the surface verb is `admit`
   retract Pred(args...)          -- pattern-based; idempotent on zero matches
   for binding in collection: list of Statements  -- iteration; body is scoped

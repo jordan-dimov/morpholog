@@ -663,9 +663,12 @@ where
     let transformation_body = just(Token::Indent)
         .ignore_then(
             statement_parser(table)
-                .map_with(|stmt, e| {
+                .map_with(|stmts, e| {
                     let span: SimpleSpan = e.span();
-                    (stmt, span.start()..span.end())
+                    stmts
+                        .into_iter()
+                        .map(|stmt| (stmt, span.start()..span.end()))
+                        .collect::<Vec<_>>()
                 })
                 .repeated()
                 .at_least(1)
@@ -682,7 +685,7 @@ where
             let (parameters, declared_kinds): (Vec<String>, Vec<Option<DeclaredKind>>) =
                 parameters.into_iter().unzip();
             let (body, stmt_spans): (Vec<_>, Vec<_>) =
-                super::mint::name_the_mints(&parameters, body)
+                super::generated::name_the_lets(&parameters, body.concat())
                     .into_iter()
                     .unzip();
             TopLevelDecl::Transformation(

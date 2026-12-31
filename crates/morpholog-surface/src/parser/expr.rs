@@ -9,7 +9,7 @@ use chumsky::input::ValueInput;
 use chumsky::prelude::*;
 use morpholog_core::{
     ArithOp, Builtin, CompareOp, ExtremumOp, OrderedDomain, PredicateArgKind, Prop, SumSeed, Term,
-    Unit, Value, ValueExpr, Var,
+    Unit, Value, ValueExpr,
 };
 
 use super::field_table::{FieldTable, Vocabulary, resolve_named, resolve_named_value};
@@ -226,7 +226,7 @@ where
 
 /// A term: the only thing claim-call arguments and `in` operands accept. Variables, `actor`,
 /// wildcards, and literals. `new Subject()` is refused here by name, as it is in a value: it
-/// mints only in an `admit` or `emit` argument ([`constructive_term_parser`]).
+/// mints only in an `admit` or `emit` argument ([`slot_parser`]).
 pub(super) fn term_parser<'a, I>() -> impl Parser<'a, I, Term, extra::Err<Rich<'a, Token>>> + Clone
 where
     I: ValueInput<'a, Token = Token, Span = SimpleSpan>,
@@ -253,23 +253,31 @@ where
     })
 }
 
-/// A term in a constructive slot, an `admit` or `emit` argument: every term, and
-/// `new Subject()`, which becomes the [`MINT`] placeholder for the naming pass to turn into a
-/// `let` of a generated name before the statement.
-pub(super) fn constructive_term_parser<'a, I>()
--> impl Parser<'a, I, Term, extra::Err<Rich<'a, Token>>> + Clone
+/// What an `admit` or `emit` argument is written as. Anything but a term becomes a `let`
+/// before the statement.
+#[derive(Clone)]
+pub(super) enum Slot {
+    Term(Term),
+    NewSubject,
+    Value(ValueExpr),
+}
+
+/// An argument of `admit` or `emit`: `new Subject()`, or any value expression, `value` being
+/// the grammar for those.
+pub(super) fn slot_parser<'a, I>(
+    value: impl Parser<'a, I, ValueExpr, extra::Err<Rich<'a, Token>>> + Clone,
+) -> impl Parser<'a, I, Slot, extra::Err<Rich<'a, Token>>> + Clone
 where
     I: ValueInput<'a, Token = Token, Span = SimpleSpan>,
 {
     choice((
-        mint_parser().to(Term::Var(Var::from(MINT))),
-        plain_term_parser(),
+        mint_parser().to(Slot::NewSubject),
+        value.map(|value| match value {
+            ValueExpr::Term(term) => Slot::Term(term),
+            computed => Slot::Value(computed),
+        }),
     ))
 }
-
-/// The placeholder variable an inline `new Subject()` parses to. No identifier can spell it, so
-/// it reaches nothing but the naming pass.
-pub(super) const MINT: &str = "\0new Subject()";
 
 /// `new Subject()` as tokens. `Subject` lexes as a kind keyword, not an identifier.
 fn mint_parser<'a, I>() -> impl Parser<'a, I, (), extra::Err<Rich<'a, Token>>> + Clone
@@ -307,19 +315,19 @@ where
 
 /// One item of a claim-pattern argument list: a positional term, a
 /// named `field: term` entry, or the `..` rest-marker.
-enum PatternItem {
-    Pos(Term),
-    Named(SimpleSpan, String, Term),
+enum PatternItem<T> {
+    Pos(T),
+    Named(SimpleSpan, String, T),
     Rest(SimpleSpan),
 }
 
 /// The two valid pattern-argument shapes. Shape rules (no mixing, no duplicate field, `..`
 /// last) are checked here; mapping names to positions needs the declarations, so the enclosing
 /// statement or expression does it.
-pub(super) enum PatternArgs {
-    Positional(Vec<Term>),
+pub(super) enum PatternArgs<T = Term> {
+    Positional(Vec<T>),
     Named {
-        entries: Vec<(SimpleSpan, String, Term)>,
+        entries: Vec<(SimpleSpan, String, T)>,
         rest: bool,
     },
 }
@@ -334,11 +342,11 @@ where
     pattern_args_over(term_parser())
 }
 
-/// [`pattern_args_parser`] with the given term parser in each slot, so a constructive
-/// statement can take [`constructive_term_parser`].
-pub(super) fn pattern_args_over<'a, I>(
-    term: impl Parser<'a, I, Term, extra::Err<Rich<'a, Token>>> + Clone,
-) -> impl Parser<'a, I, PatternArgs, extra::Err<Rich<'a, Token>>> + Clone
+/// [`pattern_args_parser`] with the given parser in each slot, so `admit` and `emit` can take
+/// [`slot_parser`].
+pub(super) fn pattern_args_over<'a, I, T>(
+    slot: impl Parser<'a, I, T, extra::Err<Rich<'a, Token>>> + Clone,
+) -> impl Parser<'a, I, PatternArgs<T>, extra::Err<Rich<'a, Token>>> + Clone
 where
     I: ValueInput<'a, Token = Token, Span = SimpleSpan>,
 {
@@ -346,13 +354,13 @@ where
     let named_entry = ident
         .map_with(|name, e| (e.span(), name))
         .then_ignore(just(Token::Colon))
-        .then(term.clone())
-        .map(|((span, name), term)| PatternItem::Named(span, name, term));
+        .then(slot.clone())
+        .map(|((span, name), slot)| PatternItem::Named(span, name, slot));
     let rest = just(Token::DotDot).map_with(|_, e| PatternItem::Rest(e.span()));
-    choice((named_entry, rest, term.map(PatternItem::Pos)))
+    choice((named_entry, rest, slot.map(PatternItem::Pos)))
         .separated_by(just(Token::Comma))
         .allow_trailing()
-        .collect::<Vec<PatternItem>>()
+        .collect::<Vec<PatternItem<T>>>()
         .validate(|items, e, emitter| {
             classify_pattern_items(items, e.span(), &mut |span, message| {
                 emitter.emit(Rich::custom(span, message));
@@ -362,11 +370,11 @@ where
 
 /// Sort collected pattern items into one of the two lawful shapes,
 /// refusing the shapes that are neither.
-fn classify_pattern_items(
-    items: Vec<PatternItem>,
+fn classify_pattern_items<T>(
+    items: Vec<PatternItem<T>>,
     call_span: SimpleSpan,
     refuse: &mut dyn FnMut(SimpleSpan, String),
-) -> PatternArgs {
+) -> PatternArgs<T> {
     let has_named = items.iter().any(|i| matches!(i, PatternItem::Named(..)));
     let has_rest = items.iter().any(|i| matches!(i, PatternItem::Rest(_)));
     if !has_named && !has_rest {
@@ -381,7 +389,7 @@ fn classify_pattern_items(
         );
     }
     let last = items.len().saturating_sub(1);
-    let mut entries: Vec<(SimpleSpan, String, Term)> = Vec::new();
+    let mut entries: Vec<(SimpleSpan, String, T)> = Vec::new();
     let mut rest = false;
     let mut mixed = false;
     for (i, item) in items.into_iter().enumerate() {

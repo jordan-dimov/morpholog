@@ -22,8 +22,8 @@
 mod consts;
 mod expr;
 mod field_table;
+mod generated;
 mod lets;
-mod mint;
 mod program;
 mod stmt;
 mod walk;
@@ -68,9 +68,7 @@ pub(super) const LET_VALUE: &str = "a parenthesised `let` value";
 
 /// The contexts of the statements whose arguments are terms, each with its verb, so an
 /// expression there can be told to become a `let` first.
-pub(super) const TERM_ARGUMENTS: [(&str, &str); 4] = [
-    ("an `admit` claim", "admit"),
-    ("an `emit` intent", "emit"),
+pub(super) const TERM_ARGUMENTS: [(&str, &str); 2] = [
     ("a `bind` pattern", "bind"),
     ("a `retract` pattern", "retract"),
 ];

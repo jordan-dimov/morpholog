@@ -464,20 +464,17 @@ fn a_reserved_word_used_as_a_name_is_named_as_reserved() {
 #[test]
 fn a_computed_statement_argument_names_the_let_fix() {
     let head = "program demo\npredicate Pos(book: Subject, qty: Decimal)\n\
-                intent Notify(book: Subject, qty: Decimal)\n\
                 transformation t(book, a: Decimal):\n    ";
     for (statement, verb) in [
-        ("admit Pos(book, a + 1)", "admit"),
-        ("emit Notify(book, a * 2)", "emit"),
         ("bind Pos(book, a - 1)", "bind"),
         ("retract Pos(book, a / 2)", "retract"),
-        ("admit Pos(book, round(a, 1))", "admit"),
-        ("admit Pos(book: book, qty: round(a, 1))", "admit"),
-        ("emit Notify(book, min(a, 1))", "emit"),
+        ("bind Pos(book, round(a, 1))", "bind"),
+        ("bind Pos(book: book, qty: round(a, 1))", "bind"),
+        ("retract Pos(book, min(a, 1))", "retract"),
         ("bind Pos(book, max(a, 1))", "bind"),
         ("retract Pos(book, abs(a))", "retract"),
-        ("admit Pos(book, sum(q | Pos(_, q)))", "admit"),
-        ("admit Pos(book, value Pos(book, _))", "admit"),
+        ("bind Pos(book, sum(q | Pos(_, q)))", "bind"),
+        ("retract Pos(book, value Pos(book, _))", "retract"),
     ] {
         let errors = parse_program(&format!("{head}{statement}\n")).expect_err(statement);
         assert!(
@@ -488,7 +485,7 @@ fn a_computed_statement_argument_names_the_let_fix() {
             "{statement}: {errors:?}"
         );
     }
-    for statement in ["admit Pos(book, a", "admit round(book, a)"] {
+    for statement in ["bind Pos(book, a", "bind round(book, a)"] {
         let errors = parse_program(&format!("{head}{statement}\n")).expect_err(statement);
         assert!(
             errors.iter().all(|d| !d.message.contains("computed value")),
@@ -1159,16 +1156,26 @@ transformation t(v):
     assert!(program.validate().is_ok());
 }
 
-// The `duration(...)` payload is one identifier, so it cannot be negative. Negative spans come
-// from arithmetic (`a - b`).
-parse_err!(
-    negative_duration_literals_are_deliberately_unsupported_in_surface,
-    "program neg
+// The `duration(...)` payload is one identifier, so it cannot be negative: this reads as a call
+// of a definition nobody declared. Negative spans come from arithmetic (`a - b`).
+#[test]
+fn a_negative_duration_literal_is_not_one() {
+    let program = parse_program(
+        "program neg
 predicate P(x: Duration)
 transformation t(v):
     admit P(duration(-PT6H))
-"
-);
+",
+    )
+    .unwrap();
+    let errors = program.validate().unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.to_string().contains("undeclared definition `duration`")),
+        "{errors:?}"
+    );
+}
 
 #[test]
 fn every_time_comparator_form_parses_and_round_trips() {
