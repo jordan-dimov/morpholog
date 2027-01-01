@@ -1296,110 +1296,59 @@ pub(crate) fn execute_stmt(
                 return Err(EvalError::TypeMismatch("For expects a collection".into()));
             };
             // Each iteration starts from the outer bindings, restored on
-            // exit unless it refused. Split on tracing so the untraced
-            // path allocates nothing per iteration.
+            // exit unless it refused.
             let outer = bindings.clone();
-            if trace.is_on() {
-                let mut iterations: Vec<ForIterationTrace> = vec![];
-                for (index, item) in items.into_iter().enumerate() {
-                    crate::state::tally::binding_copy(outer.len());
-                    bindings.clone_from(&outer);
-                    let item_for_trace = item.clone();
-                    bind_item(binding, item, bindings)?;
-                    let mut iter_entries: Vec<TraceEntry> = vec![];
-                    // The block ends iter_sink's borrow before
-                    // iter_entries moves.
-                    let iter_result: Result<Option<Box<RejectionReason>>, EvalError> = 'inner: {
-                        let mut iter_sink = TraceSink::On(&mut iter_entries);
-                        for inner in body {
-                            match execute_stmt(
-                                vocabulary,
-                                inner,
-                                pre_state,
-                                bindings,
-                                transition,
-                                definitions,
-                                memo,
-                                asserted,
-                                retracted,
-                                emitted,
-                                &mut iter_sink,
-                                subjects,
-                            ) {
-                                Ok(StmtOutcome::Continue) => {}
-                                Ok(StmtOutcome::Rejected(r)) => break 'inner Ok(Some(r)),
-                                Err(e) => break 'inner Err(e),
-                            }
-                        }
-                        Ok(None)
-                    };
-                    match iter_result {
-                        Err(e) => {
-                            iterations.push(ForIterationTrace {
-                                item: item_for_trace,
-                                trace: iter_entries,
-                            });
-                            trace.push(TraceEntry::For {
-                                binding: binding.to_string(),
-                                iterations,
-                            });
-                            *bindings = outer;
-                            return Err(e);
-                        }
-                        Ok(maybe_rejected) => {
-                            iterations.push(ForIterationTrace {
-                                item: item_for_trace,
-                                trace: iter_entries,
-                            });
-                            if let Some(mut r) = maybe_rejected {
-                                r.at_item(binding, bindings, collection, index);
-                                trace.push(TraceEntry::For {
-                                    binding: binding.to_string(),
-                                    iterations,
-                                });
-                                return Ok(StmtOutcome::Rejected(r));
-                            }
-                        }
+            let mut iterations: Vec<ForIterationTrace> = vec![];
+            let mut result = Ok(StmtOutcome::Continue);
+            for (index, item) in items.into_iter().enumerate() {
+                crate::state::tally::binding_copy(outer.len());
+                bindings.clone_from(&outer);
+                let traced_item = trace.is_on().then(|| item.clone());
+                bind_item(binding, item, bindings)?;
+                let mut entries: Vec<TraceEntry> = vec![];
+                let ran = run_block(
+                    vocabulary,
+                    body,
+                    pre_state,
+                    bindings,
+                    transition,
+                    definitions,
+                    memo,
+                    asserted,
+                    retracted,
+                    emitted,
+                    trace.is_on().then_some(&mut entries),
+                    subjects,
+                );
+                if let Some(item) = traced_item {
+                    iterations.push(ForIterationTrace {
+                        item,
+                        trace: entries,
+                    });
+                }
+                match ran {
+                    Ok(StmtOutcome::Continue) => {}
+                    Ok(StmtOutcome::Rejected(mut r)) => {
+                        r.at_item(binding, bindings, collection, index);
+                        result = Ok(StmtOutcome::Rejected(r));
+                        break;
+                    }
+                    Err(e) => {
+                        result = Err(e);
+                        break;
                     }
                 }
+            }
+            if !matches!(result, Ok(StmtOutcome::Rejected(_))) {
                 *bindings = outer;
+            }
+            if trace.is_on() {
                 trace.push(TraceEntry::For {
                     binding: binding.to_string(),
                     iterations,
                 });
-                Ok(StmtOutcome::Continue)
-            } else {
-                let mut off = TraceSink::Off;
-                for (index, item) in items.into_iter().enumerate() {
-                    crate::state::tally::binding_copy(outer.len());
-                    bindings.clone_from(&outer);
-                    bind_item(binding, item, bindings)?;
-                    for inner in body {
-                        match execute_stmt(
-                            vocabulary,
-                            inner,
-                            pre_state,
-                            bindings,
-                            transition,
-                            definitions,
-                            memo,
-                            asserted,
-                            retracted,
-                            emitted,
-                            &mut off,
-                            subjects,
-                        )? {
-                            StmtOutcome::Continue => {}
-                            StmtOutcome::Rejected(mut r) => {
-                                r.at_item(binding, bindings, collection, index);
-                                return Ok(StmtOutcome::Rejected(r));
-                            }
-                        }
-                    }
-                }
-                *bindings = outer;
-                Ok(StmtOutcome::Continue)
             }
+            result
         }
         Stmt::If {
             when,
