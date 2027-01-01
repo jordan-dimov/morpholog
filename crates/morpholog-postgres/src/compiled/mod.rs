@@ -630,8 +630,8 @@ async fn compared_off(
                     None => None,
                 }
             }
-            Side::Computed { expr, vars, sums } => {
-                computed_off(tx, label, chosen, prefix, expr, vars, sums).await?
+            Side::Computed { expr, cols, sums } => {
+                computed_off(tx, label, chosen, prefix, expr, cols, sums).await?
             }
         };
         let Some(value) = value else {
@@ -659,15 +659,15 @@ async fn computed_off(
     chosen: &Chosen,
     prefix: &str,
     expr: &ValueExpr,
-    vars: &[(Var, Bound)],
+    cols: &[ColRef],
     sums: &[SumPart],
 ) -> Result<Option<EvalValue>, PgError> {
     let mut bindings = std::collections::HashMap::new();
-    for (var, bound) in vars {
-        let Ok(value) = chosen.value(bound) else {
+    for (place, col) in cols.iter().enumerate() {
+        let Ok(value) = chosen.value(&Bound::Col(col.clone())) else {
             return Ok(None);
         };
-        bindings.insert(var.clone(), value);
+        bindings.insert(arith::column_var(place), value);
     }
     let mut results = Vec::with_capacity(sums.len());
     for sum in sums {
@@ -1383,7 +1383,7 @@ enum Side {
     /// evaluates it over the chosen rows' values.
     Computed {
         expr: ValueExpr,
-        vars: Vec<(Var, Bound)>,
+        cols: Vec<ColRef>,
         sums: Vec<SumPart>,
     },
 }
@@ -1418,11 +1418,11 @@ fn leaf_side(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Option<Side> {
             computed.ok()?;
             rendered.into_iter().find_map(|p| match p {
                 Pending::Value(Probe {
-                    report: ErrorReport::Value { index, vars, sums },
+                    report: ErrorReport::Value { index, cols, sums },
                     ..
                 }) => Some(Side::Computed {
                     expr: ctx.values[index].clone(),
-                    vars,
+                    cols,
                     sums,
                 }),
                 Pending::Sum(_) | Pending::Covered(_) | Pending::Value(_) => None,
@@ -2119,36 +2119,35 @@ fn report_column(
         (ErrorReport::Compare { .. }, Column::Kind) => Some("'compare'".to_string()),
         (ErrorReport::Value { .. }, Column::Kind) => Some("'value'".to_string()),
         (ErrorReport::Value { index, .. }, Column::Domain) => Some(format!("'{index}'")),
-        (ErrorReport::Value { vars, sums, .. }, Column::Left) => {
-            let vars: Vec<String> = vars
+        (ErrorReport::Value { cols, sums, .. }, Column::Left) => {
+            let vars: Vec<String> = cols
                 .iter()
-                .map(|(name, bound)| {
-                    let tagged = match bound {
-                        Bound::Col(col) => tagged_sql(col),
-                        Bound::Lit(value) => format!(
-                            "{}::jsonb",
-                            quote_literal(&serde_json::to_string(&EvalValue::from(value))?)
-                        ),
-                        Bound::Computed(_) => {
-                            return Err(PgError::InvalidState(
-                                "a check bound a computed argument".to_string(),
-                            ));
-                        }
-                    };
-                    Ok(format!("{}, {tagged}", quote_literal(name.as_str())))
+                .enumerate()
+                .map(|(place, col)| {
+                    let name = quote_literal(arith::column_var(place).as_str());
+                    format!("{name}, {}", tagged_sql(col))
                 })
-                .collect::<Result<_, PgError>>()?;
-            let mut parts = Vec::with_capacity(sums.len());
-            for sum in sums {
-                parts.push(format!(
-                    "jsonb_build_object('total', trim_scale({})::text, 'kind', ({}), 'range', ({}))",
-                    sum.total, sum.kind, sum.range
-                ));
-            }
+                .collect();
+            let sums: Vec<String> = sums
+                .iter()
+                .map(|sum| {
+                    format!(
+                        "jsonb_build_object('total', trim_scale({})::text, 'kind', ({}), 'range', ({}))",
+                        sum.total, sum.kind, sum.range
+                    )
+                })
+                .collect();
+            // PostgreSQL takes at most 100 arguments in a call.
+            let gathered = |parts: &[String], build: &str| -> String {
+                parts
+                    .chunks(50)
+                    .map(|part| format!(" || {build}({})", part.join(", ")))
+                    .collect()
+            };
             Some(format!(
-                "(jsonb_build_object('vars', jsonb_build_object({}), 'sums', jsonb_build_array({})))::text",
-                vars.join(", "),
-                parts.join(", ")
+                "(jsonb_build_object('vars', '{{}}'::jsonb{}, 'sums', '[]'::jsonb{}))::text",
+                gathered(&vars, "jsonb_build_object"),
+                gathered(&sums, "jsonb_build_array")
             ))
         }
         (ErrorReport::Compare { domain, .. }, Column::Domain) => Some(match domain {
@@ -2537,7 +2536,7 @@ enum ErrorReport {
     /// for the kernel to evaluate and name the error.
     Value {
         index: usize,
-        vars: Vec<(Var, Bound)>,
+        cols: Vec<ColRef>,
         sums: Vec<SumPart>,
     },
     /// A scope the kernel evaluates whole for each row of the enclosing

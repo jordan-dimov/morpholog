@@ -15,8 +15,8 @@
 
 use super::Ctx;
 use super::{
-    Bound, CompileReason, Env, ErrorReport, Operand, Ordered, Pending, Probe, RenderedSum, SumPart,
-    quote_literal, value_sql,
+    Bound, ColRef, CompileReason, Env, ErrorReport, Operand, Ordered, Pending, Probe, RenderedSum,
+    SumPart, quote_literal, value_sql,
 };
 use morpholog_core::{
     ArithOp, Builtin, EvalValue, PredicateArgKind, Term, Unit, Value, ValueExpr, Var,
@@ -212,19 +212,19 @@ pub(super) fn computed_operand(
     }
     cover(start, ctx)?;
     let index = ctx.values.len();
-    let mut vars = Vec::new();
+    let mut cols = Vec::new();
     let value = if ctx.live {
         // A view reports no values.
         expr.clone()
     } else {
-        written_out(expr, env, ctx, &mut vars).ok_or_else(|| CompileReason::UnvalidatedShape {
+        written_out(expr, env, ctx, &mut cols).ok_or_else(|| CompileReason::UnvalidatedShape {
             detail: "a computed value the kernel cannot be given".to_string(),
         })?
     };
     ctx.values.push(value);
     ctx.pending.push(Pending::Value(Probe {
         condition: format!("({}) IS NULL", dd.amount),
-        report: ErrorReport::Value { index, vars, sums },
+        report: ErrorReport::Value { index, cols, sums },
     }));
     if dd.rat {
         // Compared exactly (`rat_cmp_v1`), never by its equality key.
@@ -741,39 +741,47 @@ fn call(builtin: Builtin, args: &[Dd], rat: bool) -> Result<Dd, CompileReason> {
     })
 }
 
+/// The name a written-out expression gives the column at a place.
+pub(super) fn column_var(place: usize) -> Var {
+    Var::from(format!("v{place}"))
+}
+
 /// An expression with each call of a value definition written out as its
-/// body, for the kernel to evaluate with no definitions at hand. Each
-/// variable takes a name of its own, kept with what it is bound to, since a
-/// body's names are not its caller's. A sum is left as it stands: its
-/// result is given, in the order [`render`] meets them.
+/// body, for the kernel to evaluate with no definitions at hand. A variable
+/// becomes the literal it is bound to, or [`column_var`] of its column's
+/// place in `cols`, since a body's names are not its caller's. A sum is left
+/// as it stands: its result is given, in the order [`render`] meets them.
 fn written_out(
     expr: &ValueExpr,
     env: &Env,
     ctx: &mut Ctx<'_>,
-    vars: &mut Vec<(Var, Bound)>,
+    cols: &mut Vec<ColRef>,
 ) -> Option<ValueExpr> {
     Some(match expr {
-        ValueExpr::Term(Term::Var(v)) => {
-            let name = Var::from(format!("v{}", vars.len()));
-            vars.push((name.clone(), env.get(v)?.clone()));
-            ValueExpr::Term(Term::Var(name))
-        }
+        ValueExpr::Term(Term::Var(v)) => ValueExpr::Term(match env.get(v)? {
+            Bound::Lit(value) => Term::Literal(value.clone()),
+            Bound::Col(col) => {
+                cols.push(col.clone());
+                Term::Var(column_var(cols.len() - 1))
+            }
+            Bound::Computed(_) => return None,
+        }),
         ValueExpr::Term(Term::Literal(_)) | ValueExpr::Sum { .. } => expr.clone(),
         ValueExpr::Arith { op, left, right } => ValueExpr::Arith {
             op: *op,
-            left: Box::new(written_out(left, env, ctx, vars)?),
-            right: Box::new(written_out(right, env, ctx, vars)?),
+            left: Box::new(written_out(left, env, ctx, cols)?),
+            right: Box::new(written_out(right, env, ctx, cols)?),
         },
         ValueExpr::Call { builtin, args } => ValueExpr::Call {
             builtin: *builtin,
             args: args
                 .iter()
-                .map(|arg| written_out(arg, env, ctx, vars))
+                .map(|arg| written_out(arg, env, ctx, cols))
                 .collect::<Option<_>>()?,
         },
         ValueExpr::Defined { name, args } => {
             let call = super::value_call_frame(name, args, env, ctx).ok()?;
-            written_out(call.body, &call.frame, ctx, vars)?
+            written_out(call.body, &call.frame, ctx, cols)?
         }
         ValueExpr::Term(_)
         | ValueExpr::Extremum { .. }
