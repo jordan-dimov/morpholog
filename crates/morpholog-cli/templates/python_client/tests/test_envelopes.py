@@ -573,6 +573,47 @@ class VersionSkew(unittest.TestCase):
         self.assertIn("0.0.0", skew)
         self.assertIn("1.2.3", skew)
 
+    def test_which_binaries_a_client_works_with(self):
+        for expected, binary, works in (
+            ("0.1.0", "0.1.0", True),
+            ("0.1.0", "0.1.12", True),
+            ("0.1.3", "0.1.2", False),
+            ("0.1.9", "0.1.10", True),
+            ("0.1.0", "0.2.0", False),
+            ("0.1.0", "1.1.0", False),
+            ("0.1.0", "0.0.27", False),
+            ("1.4.0", "1.4.1", True),
+            # Neither a 0.0 release nor a pre-release promises anything.
+            ("0.0.27", "0.0.27", True),
+            ("0.0.27", "0.0.28", False),
+            ("0.1.0", "0.1.1-rc.1", False),
+            ("0.1.0-rc.1", "0.1.0-rc.1", True),
+            ("0.1.0-rc.1", "0.1.0", False),
+            # Longer than Python will read as a number.
+            ("0.1.0", "0.1." + "9" * 5000, False),
+        ):
+            with self.subTest(expected=expected, binary=binary):
+                skew = envelopes.version_skew({"morpholog_version": binary}, expected)
+                self.assertEqual(skew is None, works, skew)
+
+    def test_a_deployment_can_ask_for_a_later_binary_and_never_an_earlier_one(self):
+        def skew(binary: str, minimum: str) -> str | None:
+            return envelopes.version_skew({"morpholog_version": binary}, "0.1.2", minimum)
+
+        self.assertIsNone(skew("0.1.4", "0.1.4"))
+        self.assertIn("MORPHOLOG_MIN_VERSION asks for 0.1.4", skew("0.1.3", "0.1.4"))
+        self.assertIn("works with 0.1.2 and its later patches", skew("0.1.1", "0.1.0"))
+        self.assertIn("works with 0.1.2 and its later patches", skew("0.2.0", "0.2.0"))
+        self.assertIn("not a version", skew("0.1.3", "0.1"))
+
+    def test_a_pre_release_comes_before_the_release_it_is_named_for(self):
+        def skew(minimum: str) -> str | None:
+            binary = "0.1.3-rc.1"
+            return envelopes.version_skew({"morpholog_version": binary}, binary, minimum)
+
+        self.assertIsNone(skew("0.1.2"))
+        self.assertIn("asks for 0.1.3 or later", skew("0.1.3"))
+
     def test_only_the_exact_pre_versioned_report_shape_is_recognised_as_old(self):
         # The two-field report every binary before the versioned handshake
         # emitted. It states no version, so it is no version skew; it is the

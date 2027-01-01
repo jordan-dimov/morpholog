@@ -230,12 +230,15 @@ class Morpholog:
 
     Constructed directly without either pin it is unchecked: it runs
     whatever binary and file it is given. The generated ``open_client`` checks both once, immediately
-    before the first call: a binary of another version than the package was
-    generated for, or a file whose rules are not the ones it was generated
+    before the first call: a binary of a version the package does not work
+    with, or a file whose rules are not the ones it was generated
     from, is refused. That check parses the file even ahead of a call that
     needs no programme, such as ``init`` or ``migrate``. ``expected_version``
     and ``expected_model_hash`` are that same check for a client constructed
     or subclassed directly; both names are part of the pinned client surface.
+    From 0.1.0, ``expected_version`` is the oldest binary that will do: a
+    later patch of the same minor release is accepted. The environment
+    variable ``MORPHOLOG_MIN_VERSION`` can ask for a later one still.
 
     ``binary`` resolves as: explicit argument, then the
     ``MORPHOLOG_BIN`` environment variable, then ``morpholog`` on
@@ -289,7 +292,7 @@ class Morpholog:
         return self._run_raw(args, stdin, timeout=timeout, stdout=stdout)
 
     def _ensure_compatible(self) -> envelopes.HashReport | None:
-        """Refuse a binary of another version, or one serving other rules,
+        """Refuse a binary whose version will not do, or one serving other rules,
         before anything else runs. Asked of `hash`, whose report carries
         both, once per client, immediately before its first operation: a
         mismatch stays refused. It detects deployment skew at first use;
@@ -312,12 +315,16 @@ class Morpholog:
             payload = json.loads(proc.stdout)
             skew = None
             if self._expected_version is not None:
-                skew = envelopes.version_skew(payload, self._expected_version)
+                skew = envelopes.version_skew(
+                    payload,
+                    self._expected_version,
+                    os.environ.get("MORPHOLOG_MIN_VERSION"),
+                )
                 if skew is None and envelopes.predates_versioned_hash(payload):
                     skew = (
                         f"the binary predates the versioned hash report, so it is "
                         f"older than Morpholog {self._expected_version}, which this "
-                        f"client was generated for"
+                        f"client works with"
                     )
             if skew is not None:
                 self._checked = MorphologError(

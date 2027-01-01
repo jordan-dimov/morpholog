@@ -2769,21 +2769,56 @@ class RehearsalReport:
             final_record=data.nested("final_record", FinalRecord.from_json),
         )
 
-def version_skew(payload: object, expected: str) -> str | None:
-    """The version the binary states in its envelope against the one this
-    client was generated for, or ``None`` when they agree or the envelope
-    states none.
+def _release(version: str) -> tuple[int, int, int] | None:
+    """The three numbers of a plain release, or ``None`` for anything
+    else, such as a pre-release."""
+    found = re.fullmatch(r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})", version)
+    return (int(found[1]), int(found[2]), int(found[3])) if found else None
+
+
+def _works_with(actual: str, expected: str) -> bool:
+    """Whether a client that names ``expected`` works with this binary:
+    the same minor release, that patch or a later one. A 0.0 release
+    promises nothing to the next, and a pre-release to nothing, so there
+    only the version itself will do."""
+    have, need = _release(actual), _release(expected)
+    if have is None or need is None or need[:2] == (0, 0):
+        return actual == expected
+    return have[:2] == need[:2] and have >= need
+
+
+def version_skew(payload: object, expected: str, minimum: str | None = None) -> str | None:
+    """Why the binary's version, as its envelope states it, will not do:
+    this client does not work with it, or it is older than the
+    ``minimum`` the deployment asks for. ``None`` when it will, or when
+    the envelope states no version.
 
     Read before the strict parser, on purpose: a binary of another version
     may speak another protocol or carry a field this client does not know,
     and the version is the reason for that, so it is the diagnosis to give.
-    The strict parser then still sees the whole object when the versions
-    agree; this reads one key and nothing else. An envelope that states no
+    The strict parser then still sees the whole object when the version
+    will do; this reads one key and nothing else. An envelope that states no
     version is not evidence of any version, so it is left to the strict
     parser to refuse."""
     actual = payload.get("morpholog_version") if isinstance(payload, dict) else None
-    if isinstance(actual, str) and actual != expected:
-        return f"the binary is Morpholog {actual}; this client was generated for {expected}"
+    if not isinstance(actual, str):
+        return None
+    if not _works_with(actual, expected):
+        need = _release(expected)
+        later = "" if need is None or need[:2] == (0, 0) else " and its later patches"
+        return f"the binary is Morpholog {actual}; this client works with {expected}{later}"
+    if minimum is not None:
+        floor = _release(minimum)
+        if floor is None:
+            return f"MORPHOLOG_MIN_VERSION is {minimum!r}, not a version such as 0.1.2"
+        # A pre-release comes before the release it is named for.
+        numbers, dash, _ = actual.partition("-")
+        have = _release(numbers)
+        if have is None or have < floor or (dash and have == floor):
+            return (
+                f"the binary is Morpholog {actual}; MORPHOLOG_MIN_VERSION asks for "
+                f"{minimum} or later"
+            )
     return None
 
 
