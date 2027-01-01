@@ -686,7 +686,7 @@ impl Refused {
             effective,
             keys: &plan.keys,
         }
-        .broken_cases(tx, name, &prepared.impact_plans()[index], steps)
+        .broken_cases(tx, name, &prepared.impact_plans()[index], written, steps)
         .await
     }
 }

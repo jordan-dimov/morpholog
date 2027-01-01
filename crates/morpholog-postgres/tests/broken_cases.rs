@@ -66,6 +66,11 @@ transformation load(loads: Collection(vessel: Subject, ref: Subject, amount: Dec
         admit Load(v, r, n)
 transformation unload(vessel, ref, amount):
     retract Load(vessel, ref, amount)
+transformation reload(vessel, ref, amount, loads: Collection(vessel: Subject, ref: Subject, amount: Decimal)):
+    retract Load(vessel, ref, amount)
+    admit Load(vessel, ref, amount)
+    for (v, r, n) in loads:
+        admit Load(v, r, n)
 transformation see(vessel):
     admit Seen(vessel)
 "
@@ -223,6 +228,36 @@ async fn both_ways_of_checking_list_what_the_kernel_lists() {
             "a named condition"
         ]
     );
+}
+
+/// A claim taken away and admitted again is where the act left it, after
+/// the ones it did not touch, though the record gains nothing by it.
+#[tokio::test]
+async fn a_claim_admitted_again_is_listed_where_the_act_left_it() {
+    let pool = test_pool().await;
+    for (what, rule) in RULES {
+        for pg in [
+            PgProgram::new(programme(rule)),
+            PgProgram::interpreted(programme(rule)),
+        ] {
+            reset_db(&pool).await;
+            let held = ["v1", "v2", "v3"].map(|v| ClaimInstance {
+                predicate: "Load".into(),
+                args: vec![subj(v), subj("a"), dec(20)],
+            });
+            common::seed_claims(&pool, &held).await;
+            let record = in_a_commit_s_order(&pool).await;
+            let first = record.claims().iter().next().unwrap().clone();
+            let more = coll(vec![coll(vec![subj("v4"), subj("a"), dec(20)])]);
+            let reload = act("reload", [first.args.clone(), vec![more]].concat());
+            let listed = refused_alike(&pool, &pg, std::slice::from_ref(&reload)).await;
+            if what == "checked whole" {
+                let at = vessels(&listed);
+                assert_eq!(at.len(), 4);
+                assert_eq!(subj(&at[2]), first.args[0], "{at:?}");
+            }
+        }
+    }
 }
 
 /// Random acts on random records, one at a time and in twos.

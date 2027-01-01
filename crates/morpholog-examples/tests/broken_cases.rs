@@ -126,6 +126,11 @@ fn every_case_the_act_breaks_is_named_and_no_other() {
         "{}",
         both.told
     );
+    assert!(
+        !both.told.contains("for the case"),
+        "its witness says it: {}",
+        both.told
+    );
     let turned = two(vec![row("v2", "b", 30), row("v1", "a", 20)]);
     let set = |r: &Refused| BTreeSet::from_iter(r.cases());
     assert_eq!(set(&turned), set(&both));
@@ -180,6 +185,12 @@ transformation act(a, b):
     let listed = &refused.rule.broken_cases;
     assert_eq!(listed[0].witness, listed[1].witness);
     assert_eq!(listed[0].witness[0].var.as_str(), "n");
+    for named in [
+        "  for the case:\n    account = a\n    amount = 5\n  judged under:\n    n = 5\n",
+        "This case fails too:\n    account = b\n    amount = 5\n",
+    ] {
+        assert!(refused.told.contains(named), "{}", refused.told);
+    }
 }
 
 /// A case can match more than once: through an `or`, through a `_`, by two

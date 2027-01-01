@@ -452,6 +452,13 @@ impl Explanation {
                             "\nWould violate invariant `{}`:\n  {}\n",
                             inv.name, inv.rule,
                         ));
+                        // A condition's own names are all its witness has.
+                        if let Some(first) = inv.broken_cases.first()
+                            && first.case.iter().any(|w| !inv.witness.contains(w))
+                        {
+                            s.push_str("  for the case:\n");
+                            push_case(&mut s, &first.case);
+                        }
                         push_witness(&mut s, &inv.witness);
                         push_compared(&mut s, inv.compared.as_ref(), &inv.compared_branches);
                         push_other_cases(&mut s, inv);
@@ -563,18 +570,22 @@ fn push_witness(s: &mut String, witness: &[WitnessBinding]) {
     }
 }
 
+fn push_case(s: &mut String, case: &[WitnessBinding]) {
+    for w in case {
+        s.push_str(&format!(
+            "    {} = {}\n",
+            w.var,
+            render_eval_value(&w.value)
+        ));
+    }
+}
+
 /// The failing cases after the one the refusal names, and how many are not
 /// listed.
 fn push_other_cases(s: &mut String, inv: &InvariantRejection) {
     for other in inv.broken_cases.iter().skip(1) {
         s.push_str("\nThis case fails too:\n");
-        for w in &other.case {
-            s.push_str(&format!(
-                "    {} = {}\n",
-                w.var,
-                render_eval_value(&w.value)
-            ));
-        }
+        push_case(s, &other.case);
         if other.witness != other.case {
             push_witness(s, &other.witness);
         }

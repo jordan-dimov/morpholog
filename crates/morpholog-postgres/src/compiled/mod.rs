@@ -78,7 +78,7 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::error::{PgError, classify};
-use crate::propose::{LoadFilter, LoadScope};
+use crate::propose::{LoadFilter, LoadScope, Written};
 use crate::sql_quote::{quote_ident, quote_literal};
 
 use extremes::Extremes;
@@ -290,19 +290,22 @@ impl KernelFallback<'_> {
     }
 
     /// Every failing case of the invariant that refused this act, as the
-    /// kernel lists them from what [`Self::verdict`] would read.
+    /// kernel lists them from what [`Self::verdict`] would read. `written` is
+    /// the change as the act made it: a claim taken away and admitted again is
+    /// no effect, and still moves after the others.
     pub(crate) async fn broken_cases(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         name: &InvariantName,
         plan: &ImpactPlan,
+        written: &Written,
         steps: &[DeltaStep],
     ) -> Result<Option<BrokenCases>, PgError> {
         let pre = self.pre_state(tx, &self.reads(name, plan), steps).await?;
         execution::broken_cases_under_effective_delta(
             name,
-            &self.effective.asserted,
-            &self.effective.retracted,
+            &written.asserted,
+            &written.retracted,
             &pre,
             self.admission,
             self.effective,
