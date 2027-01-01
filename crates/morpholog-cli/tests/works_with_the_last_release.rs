@@ -332,57 +332,53 @@ async fn serve(binary: &Path, ledger: &Path, url: &str, socket: &Path) -> Served
     served
 }
 
-/// Whether a client `made_by` one version is to accept the binary of
+/// Whether a client that names one version is to accept the binary of
 /// another: from 0.1.0, any patch of its minor release.
-fn accepts(made_by: &str, binary: &str) -> bool {
+fn accepts(named: &str, binary: &str) -> bool {
     let series = |version: &str| version.rsplit_once('.').map(|(s, _)| s.to_string());
-    made_by == binary || (series(made_by) == series(binary) && !made_by.starts_with("0.0."))
+    named == binary || (series(named) == series(binary) && !named.starts_with("0.0."))
 }
 
 /// An application on the client `maker` generates, and `binary` under it,
-/// each with its version. Where the client is to refuse the version, it must
+/// of version `used`. Where the client is to refuse that version, it must
 /// say so, and the rest is tried with that one line changed.
-async fn an_application_runs(d: &Deployment, maker: (&Path, &str), binary: (&Path, &str)) {
+async fn an_application_runs(d: &Deployment, maker: &Path, binary: &Path, used: &str) {
     let dir = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
         .unwrap();
     let out = dir.path().to_str().unwrap();
-    text_of(&d.on_ledger(maker.0, &["generate", "python-client", "--out", out]));
+    text_of(&d.on_ledger(maker, &["generate", "python-client", "--out", out]));
     let socket = dir.path().join("serve.sock");
-    let _served = serve(binary.0, &d.ledger, &d.url, &socket).await;
+    let _served = serve(binary, &d.ledger, &d.url, &socket).await;
     let application = || {
         Command::new("python3")
             .args(["-I", "-B", "-c", APPLICATION, out])
             .arg(&d.ledger)
             .arg(&d.url)
-            .arg(binary.0)
+            .arg(binary)
             .arg(&socket)
             .output()
             .expect("python3 runs the application")
     };
 
-    let (made_by, used) = (maker.1, binary.1);
-    if !accepts(made_by, used) {
+    // Not always its maker's version: from 0.1.0, the first of the series.
+    let package = dir.path().join("morpholog_client/__init__.py");
+    let source = std::fs::read_to_string(&package).unwrap();
+    let (before, rest) = source.split_once("\nMORPHOLOG_VERSION = \"").unwrap();
+    let (named, after) = rest.split_once('"').unwrap();
+    if !accepts(named, used) {
         let refused = application();
         let why = String::from_utf8_lossy(&refused.stderr).into_owned();
         assert!(
-            !refused.status.success() && why.contains(made_by) && why.contains(used),
+            !refused.status.success() && why.contains(named) && why.contains(used),
             "{why}"
         );
-        let package = dir.path().join("morpholog_client/__init__.py");
-        let source = std::fs::read_to_string(&package).unwrap();
-        let (stamp, moved) = (
-            format!("MORPHOLOG_VERSION = \"{made_by}\""),
-            format!("MORPHOLOG_VERSION = \"{used}\""),
-        );
-        assert_eq!(source.matches(&stamp).count(), 1);
-        std::fs::write(&package, source.replace(&stamp, &moved)).unwrap();
+        let moved = format!("{before}\nMORPHOLOG_VERSION = \"{used}\"{after}");
+        std::fs::write(&package, moved).unwrap();
     }
     assert_eq!(text_of(&application()).trim(), "used three ways");
 }
-
-const THIS: &str = env!("CARGO_PKG_VERSION");
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_application_keeps_the_client_the_release_generated() {
@@ -390,7 +386,7 @@ async fn an_application_keeps_the_client_the_release_generated() {
         return;
     };
     d.migrates();
-    an_application_runs(&d, (&d.old, &RELEASE[1..]), (new(), THIS)).await;
+    an_application_runs(&d, &d.old, new(), env!("CARGO_PKG_VERSION")).await;
     d.drop_it().await;
 }
 
@@ -401,7 +397,7 @@ async fn an_application_keeps_this_builds_client_when_the_binary_goes_back() {
     let Some(d) = Deployment::new("goes_back").await else {
         return;
     };
-    an_application_runs(&d, (new(), THIS), (&d.old, &RELEASE[1..])).await;
+    an_application_runs(&d, new(), &d.old, &RELEASE[1..]).await;
     d.drop_it().await;
 }
 
