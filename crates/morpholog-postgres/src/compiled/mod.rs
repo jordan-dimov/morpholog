@@ -1388,34 +1388,6 @@ enum Side {
     },
 }
 
-/// The variables the diagnostic re-evaluates, in first-occurrence order.
-/// Sums have their own recorded results; the other stopped constructs
-/// are not re-evaluated by this diagnostic.
-fn computed_vars<'a>(expr: &'a ValueExpr, out: &mut Vec<&'a Var>) {
-    match expr {
-        ValueExpr::Term(Term::Var(v)) => {
-            if !out.contains(&v) {
-                out.push(v);
-            }
-        }
-        ValueExpr::Arith { left, right, .. } => {
-            computed_vars(left, out);
-            computed_vars(right, out);
-        }
-        ValueExpr::Call { args, .. } => {
-            for arg in args {
-                computed_vars(arg, out);
-            }
-        }
-        ValueExpr::Term(_)
-        | ValueExpr::Sum { .. }
-        | ValueExpr::Extremum { .. }
-        | ValueExpr::ValueOf { .. }
-        | ValueExpr::Cond { .. }
-        | ValueExpr::Defined { .. } => {}
-    }
-}
-
 /// The operand of a comparison the diagnosis may blame, or `None` for a
 /// form the compiler does not render, which the comparison itself would
 /// have refused.
@@ -1444,29 +1416,26 @@ fn leaf_side(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Option<Side> {
             let computed = value_sql(expr, env, ctx);
             let rendered: Vec<Pending> = ctx.pending.drain(start..).collect();
             computed.ok()?;
-            let sums = rendered.into_iter().find_map(|p| match p {
+            rendered.into_iter().find_map(|p| match p {
                 Pending::Value(Probe {
-                    report: ErrorReport::Value { sums, .. },
+                    report: ErrorReport::Value { index, vars, sums },
                     ..
-                }) => Some(sums),
+                }) => Some(Side::Computed {
+                    expr: ctx.values[index].clone(),
+                    vars,
+                    sums,
+                }),
                 Pending::Sum(_) | Pending::Covered(_) | Pending::Value(_) => None,
-            })?;
-            let mut vars = Vec::new();
-            computed_vars(expr, &mut vars);
-            Some(Side::Computed {
-                expr: expr.clone(),
-                vars: vars
-                    .into_iter()
-                    .filter_map(|v| env.get(v).map(|bound| (v.clone(), bound.clone())))
-                    .collect(),
-                sums,
             })
+        }
+        ValueExpr::Defined { name, args } => {
+            let call = value_call_frame(name, args, env, ctx).ok()?;
+            leaf_side(call.body, &call.frame, ctx)
         }
         ValueExpr::Term(_)
         | ValueExpr::Extremum { .. }
         | ValueExpr::ValueOf { .. }
-        | ValueExpr::Cond { .. }
-        | ValueExpr::Defined { .. } => None,
+        | ValueExpr::Cond { .. } => None,
     }
 }
 
@@ -2153,8 +2122,22 @@ fn report_column(
         (ErrorReport::Value { vars, sums, .. }, Column::Left) => {
             let vars: Vec<String> = vars
                 .iter()
-                .map(|(name, tagged)| format!("{}, {tagged}", quote_literal(name)))
-                .collect();
+                .map(|(name, bound)| {
+                    let tagged = match bound {
+                        Bound::Col(col) => tagged_sql(col),
+                        Bound::Lit(value) => format!(
+                            "{}::jsonb",
+                            quote_literal(&serde_json::to_string(&EvalValue::from(value))?)
+                        ),
+                        Bound::Computed(_) => {
+                            return Err(PgError::InvalidState(
+                                "a check bound a computed argument".to_string(),
+                            ));
+                        }
+                    };
+                    Ok(format!("{}, {tagged}", quote_literal(name.as_str())))
+                })
+                .collect::<Result<_, PgError>>()?;
             let mut parts = Vec::with_capacity(sums.len());
             for sum in sums {
                 parts.push(format!(
@@ -2554,7 +2537,7 @@ enum ErrorReport {
     /// for the kernel to evaluate and name the error.
     Value {
         index: usize,
-        vars: Vec<(String, String)>,
+        vars: Vec<(Var, Bound)>,
         sums: Vec<SumPart>,
     },
     /// A scope the kernel evaluates whole for each row of the enclosing

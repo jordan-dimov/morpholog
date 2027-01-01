@@ -16,7 +16,7 @@
 use super::Ctx;
 use super::{
     Bound, CompileReason, Env, ErrorReport, Operand, Ordered, Pending, Probe, RenderedSum, SumPart,
-    computed_vars, quote_literal, tagged_json, tagged_sql, value_sql,
+    quote_literal, value_sql,
 };
 use morpholog_core::{
     ArithOp, Builtin, EvalValue, PredicateArgKind, Term, Unit, Value, ValueExpr, Var,
@@ -212,8 +212,16 @@ pub(super) fn computed_operand(
     }
     cover(start, ctx)?;
     let index = ctx.values.len();
-    ctx.values.push(expr.clone());
-    let vars = bound_vars(expr, env)?;
+    let mut vars = Vec::new();
+    let value = if ctx.live {
+        // A view reports no values.
+        expr.clone()
+    } else {
+        written_out(expr, env, ctx, &mut vars).ok_or_else(|| CompileReason::UnvalidatedShape {
+            detail: "a computed value the kernel cannot be given".to_string(),
+        })?
+    };
+    ctx.values.push(value);
     ctx.pending.push(Pending::Value(Probe {
         condition: format!("({}) IS NULL", dd.amount),
         report: ErrorReport::Value { index, vars, sums },
@@ -733,30 +741,45 @@ fn call(builtin: Builtin, args: &[Dd], rat: bool) -> Result<Dd, CompileReason> {
     })
 }
 
-/// The variables a computed value reads outside its sums, as tagged
-/// values the kernel evaluates the expression over.
-fn bound_vars(expr: &ValueExpr, env: &Env) -> Result<Vec<(String, String)>, CompileReason> {
-    let mut vars = Vec::new();
-    computed_vars(expr, &mut vars);
-    vars.into_iter()
-        // A live view's, which reports no values.
-        .filter(|v| !matches!(env.get(v), Some(Bound::Computed(_))))
-        .map(|v| {
-            let tagged = match env.get(v) {
-                Some(Bound::Col(col)) => tagged_sql(col),
-                Some(Bound::Lit(value)) => format!(
-                    "{}::jsonb",
-                    quote_literal(&tagged_json(&EvalValue::from(value))?)
-                ),
-                Some(Bound::Computed(_)) | None => {
-                    return Err(CompileReason::UnvalidatedShape {
-                        detail: format!("unbound variable in value position: {v}"),
-                    });
-                }
-            };
-            Ok((v.as_str().to_string(), tagged))
-        })
-        .collect()
+/// An expression with each call of a value definition written out as its
+/// body, for the kernel to evaluate with no definitions at hand. Each
+/// variable takes a name of its own, kept with what it is bound to, since a
+/// body's names are not its caller's. A sum is left as it stands: its
+/// result is given, in the order [`render`] meets them.
+fn written_out(
+    expr: &ValueExpr,
+    env: &Env,
+    ctx: &mut Ctx<'_>,
+    vars: &mut Vec<(Var, Bound)>,
+) -> Option<ValueExpr> {
+    Some(match expr {
+        ValueExpr::Term(Term::Var(v)) => {
+            let name = Var::from(format!("v{}", vars.len()));
+            vars.push((name.clone(), env.get(v)?.clone()));
+            ValueExpr::Term(Term::Var(name))
+        }
+        ValueExpr::Term(Term::Literal(_)) | ValueExpr::Sum { .. } => expr.clone(),
+        ValueExpr::Arith { op, left, right } => ValueExpr::Arith {
+            op: *op,
+            left: Box::new(written_out(left, env, ctx, vars)?),
+            right: Box::new(written_out(right, env, ctx, vars)?),
+        },
+        ValueExpr::Call { builtin, args } => ValueExpr::Call {
+            builtin: *builtin,
+            args: args
+                .iter()
+                .map(|arg| written_out(arg, env, ctx, vars))
+                .collect::<Option<_>>()?,
+        },
+        ValueExpr::Defined { name, args } => {
+            let call = super::value_call_frame(name, args, env, ctx).ok()?;
+            written_out(call.body, &call.frame, ctx, vars)?
+        }
+        ValueExpr::Term(_)
+        | ValueExpr::Extremum { .. }
+        | ValueExpr::ValueOf { .. }
+        | ValueExpr::Cond { .. } => return None,
+    })
 }
 
 type Bindings = std::collections::HashMap<Var, EvalValue>;
