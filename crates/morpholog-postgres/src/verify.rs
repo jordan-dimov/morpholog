@@ -12,7 +12,7 @@ use crate::propose::{
 };
 use crate::replay::{EffectKind, Replay, RowEffect, Upkeep};
 use crate::role_rebindings::RoleRebindings;
-use crate::txn::{TxIsolation, begin_isolated_tx};
+use crate::txn::{TxIsolation, begin_isolated_tx, begin_record_tx};
 use crate::witnesses::WitnessesReport;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
@@ -441,7 +441,7 @@ pub async fn coverage_replay(
     pool: &PgPool,
     program: &ValidatedProgram<'_>,
 ) -> Result<CoverageReport, PgError> {
-    let mut tx = begin_isolated_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
+    let mut tx = begin_record_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
     let mut tracker = CoverageTracker::new(program);
     let needs_pre = tracker.needs_pre_state();
     // The ordinary upkeep: this fold copies its state after a row when a

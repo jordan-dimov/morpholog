@@ -3,7 +3,7 @@ use crate::attestation::AuditAttestation;
 use crate::audit_pages::AuditPages;
 use crate::error::{PgError, classify, classify_checked_query};
 use crate::propose::AuditedInvariantCheck;
-use crate::txn::{TxIsolation, begin_isolated_tx};
+use crate::txn::{TxIsolation, begin_record_tx};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use morpholog_core::{
@@ -432,7 +432,7 @@ pub(crate) async fn list_audit_rows_pausing(
     pool: &PgPool,
     mut between_pages: impl AsyncFnMut(&[AuditRow]),
 ) -> Result<Vec<AuditRow>, PgError> {
-    let mut tx = begin_isolated_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
+    let mut tx = begin_record_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
     let mut pages = AuditPages::new(None);
     let mut rows = Vec::new();
     loop {
@@ -765,7 +765,7 @@ pub async fn begin_audit_tail<'p>(
     // Horizon strictly before the snapshot - the ordering the
     // lossless-resume proof rests on.
     let horizon = audit_resume_watermark(pool).await?;
-    let mut tx = begin_isolated_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
+    let mut tx = begin_record_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
     let cursor = match after {
         Some(tid) => Some(settled(audit_cursor_for(&mut tx, tid).await?, horizon)?),
         None => None,

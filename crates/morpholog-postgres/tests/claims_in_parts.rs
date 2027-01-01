@@ -109,11 +109,11 @@ async fn views_are_kept_and_follow_a_predicate_that_moves() {
                         obj_description(oid), pg_get_viewdef(oid))
                    FROM pg_class WHERE relkind = 'v'
                     AND relnamespace IN ('app'::regnamespace, 'morpholog_views'::regnamespace) ORDER BY 1";
-    let grants = "SELECT concat_ws(' ', a.grantee, a.privilege_type, a.is_grantable)
+    let grants = "SELECT concat_ws(' ', a.grantor, a.grantee, a.privilege_type, a.is_grantable)
                     FROM pg_class c, aclexplode(c.relacl) a
                    WHERE c.oid = 'morpholog.claims'::regclass AND a.grantee <> c.relowner
                   UNION ALL
-                  SELECT concat_ws(' ', t.attname, a.grantee, a.privilege_type, a.is_grantable)
+                  SELECT concat_ws(' ', t.attname, a.grantor, a.grantee, a.privilege_type, a.is_grantable)
                     FROM pg_attribute t, aclexplode(t.attacl) a WHERE t.attrelid = 'morpholog.claims'::regclass
                    ORDER BY 1";
     let file = "SELECT c.relname::text || ' ' || c.relfilenode FROM pg_class c
@@ -250,6 +250,22 @@ transformation mark(on, by):
     db.drop().await;
 }
 
+/// A read of the record alone leaves the claims table free, so a slow
+/// export holds up no move of a predicate.
+#[tokio::test]
+async fn an_export_of_the_record_leaves_the_claims_free() {
+    let db = Before::new("exporting").await;
+    apply_migrations(&db.pool).await.unwrap();
+    let take = "BEGIN; LOCK TABLE morpholog.claims IN ACCESS EXCLUSIVE MODE NOWAIT; ROLLBACK";
+    let mut tail = morpholog_postgres::begin_audit_tail(&db.pool, None)
+        .await
+        .unwrap();
+    assert!(!tail.next_page().await.unwrap().is_empty());
+    run_sql(&db.pool, take).await;
+    drop(tail);
+    db.drop().await;
+}
+
 /// What cannot follow the claims is named, all at once, and the database
 /// is left as it was.
 #[tokio::test]
@@ -309,6 +325,40 @@ async fn what_cannot_follow_is_named_and_nothing_changes() {
             "CREATE VIEW public.alone AS SELECT count(*) FROM ONLY morpholog.claims",
             "view public.alone, which reads ONLY",
             "DROP VIEW public.alone",
+        ),
+        (
+            "CREATE FUNCTION public.named(morpholog.claims) RETURNS text LANGUAGE sql
+                 AS 'SELECT $1.predicate_name';
+             SELECT public.named(c) FROM morpholog.claims AS c",
+            "function public.named(morpholog.claims), which uses the type of its rows",
+            "SELECT public.named(c) FROM morpholog.claims AS c;
+             DROP FUNCTION public.named(morpholog.claims)",
+        ),
+        (
+            "CREATE TABLE public.copied (kept morpholog.claims[])",
+            "column kept of table public.copied",
+            "DROP TABLE public.copied",
+        ),
+        (
+            "CREATE DOMAIN public.checked AS morpholog.claims CHECK ((VALUE).predicate_name <> '')",
+            "type public.checked",
+            "DROP DOMAIN public.checked",
+        ),
+        (
+            "GRANT USAGE ON SCHEMA morpholog TO pg_monitor;
+             GRANT SELECT, UPDATE (arguments) ON morpholog.claims TO pg_monitor WITH GRANT OPTION;
+             SET ROLE pg_monitor;
+             GRANT SELECT ON morpholog.claims TO pg_read_all_stats;
+             RESET ROLE",
+            "SELECT on table morpholog.claims granted to pg_read_all_stats by pg_monitor",
+            "REVOKE SELECT ON morpholog.claims FROM pg_monitor CASCADE",
+        ),
+        (
+            "SET ROLE pg_monitor;
+             GRANT UPDATE (arguments) ON morpholog.claims TO PUBLIC;
+             RESET ROLE",
+            "UPDATE on column arguments of table morpholog.claims granted to PUBLIC by pg_monitor",
+            "REVOKE UPDATE (arguments) ON morpholog.claims FROM pg_monitor CASCADE",
         ),
     ] {
         run_sql(&db.pool, make).await;

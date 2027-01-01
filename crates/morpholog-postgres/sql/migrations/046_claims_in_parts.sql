@@ -43,6 +43,26 @@ BEGIN
                    ELSE true
                END
         UNION ALL
+        -- The name `morpholog.claims` also names the type of its rows, and
+        -- the new table has a type of its own.
+        SELECT format('%s, which uses the type of its rows', pg_describe_object(d.classid, d.objid, d.objsubid))
+          FROM pg_depend d
+         WHERE d.refclassid = 'pg_type'::regclass AND d.deptype <> 'i'
+           AND d.refobjid IN (SELECT unnest(ARRAY[t.oid, t.typarray]) FROM pg_type t
+                               WHERE t.typrelid = 'morpholog.claims'::regclass)
+        UNION ALL
+        -- A grant made again would be the owner's own, and would outlast
+        -- the one it came from.
+        SELECT format('%s on %s granted to %s by %s, who does not own it', a.privilege_type,
+                      pg_describe_object('pg_class'::regclass, c.oid, a.field),
+                      CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END, a.grantor::regrole)
+          FROM pg_class c, LATERAL (
+              SELECT 0 AS field, w.* FROM aclexplode(c.relacl) w
+              UNION ALL
+              SELECT t.attnum, w.* FROM pg_attribute t, aclexplode(t.attacl) w
+               WHERE t.attrelid = c.oid AND NOT t.attisdropped) a
+         WHERE c.oid = 'morpholog.claims'::regclass AND a.grantor <> c.relowner
+        UNION ALL
         SELECT 'row security on table morpholog.claims' FROM pg_class
          WHERE oid = 'morpholog.claims'::regclass AND relrowsecurity
         UNION ALL
@@ -66,7 +86,7 @@ BEGIN
     IF held IS NOT NULL THEN
         RAISE EXCEPTION 'the claims table cannot be put in parts while these are made over it: %', held
             USING ERRCODE = 'dependent_objects_still_exist',
-                  HINT = 'save what you need of each and drop it, migrate, then make it again. A view that belongs to another role needs no dropping when a superuser migrates.';
+                  HINT = 'save what you need of each and drop or revoke it, migrate, then make it again. A view that belongs to another role needs no dropping when a superuser migrates.';
     END IF;
 
     CREATE TEMPORARY TABLE claims_readers ON COMMIT DROP AS

@@ -151,8 +151,10 @@ on the live database.
    over: a materialised view, a function with a parsed body, a foreign
    key, a trigger, a policy or a publication on `morpholog.claims` (one of
    all tables, or of its schema, included), a view that reads `ONLY` the
-   table, and a view of another role when the owner migrates. Save and drop what it
-   names, migrate, and make it again; for another role's view, run
+   table, a function, column or domain that uses the type of its rows, a
+   grant on it that someone other than its owner made, and a view of
+   another role when the owner migrates. Save what it names, drop or
+   revoke it, migrate, and make it again; for another role's view, run
    `migrate` as a superuser instead.
    A process of v0.0.26 that was left running can save no claim after it,
    but it can still retract one and emit an intent: stop them all first.
