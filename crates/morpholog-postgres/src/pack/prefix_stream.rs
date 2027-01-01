@@ -25,7 +25,7 @@ use crate::error::{PgError, classify_checked_query};
 use crate::merkle::Digest;
 use crate::prefix_verify::PrefixVerifier;
 use crate::role_rebindings::{RebindingScope, RoleRebindings};
-use crate::txn::{TxIsolation, begin_isolated_tx};
+use crate::txn::{TxIsolation, begin_record_tx};
 
 /// Line 1 of a complete-prefix pack.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,7 +57,7 @@ pub async fn begin_prefix_export(
     pool: &PgPool,
     tree_size: Option<i64>,
 ) -> Result<PrefixExport<'_>, PgError> {
-    let mut tx = begin_isolated_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
+    let mut tx = begin_record_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
     let mut checkpoints = load_checkpoint_chain(&mut tx).await?;
     let covering = covering_checkpoint(&checkpoints, tree_size)?;
     checkpoints.retain(|c| c.tree_size <= covering.tree_size);

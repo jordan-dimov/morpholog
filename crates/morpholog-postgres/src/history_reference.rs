@@ -141,7 +141,7 @@ async fn act(pool: &PgPool, model: &mut Model, dice: &mut Dice, n: i64, semantic
         let (predicate, key, digits, by) = row;
         let came = sqlx::query(
             "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
-             VALUES ($1, $2, $3) ON CONFLICT (predicate_name, arguments_hash) DO NOTHING",
+             VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
         )
         .bind(predicate)
         .bind(args(key, digits))

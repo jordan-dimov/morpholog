@@ -12,9 +12,7 @@ pub(crate) enum TxIsolation {
 }
 
 impl TxIsolation {
-    /// The full `SET TRANSACTION` statement, as a `'static` literal so
-    /// per-transaction setup allocates nothing.
-    fn set_statement(self) -> &'static str {
+    fn setting(self) -> &'static str {
         match self {
             TxIsolation::Serializable => "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
             TxIsolation::SerializableReadOnlyDeferrable => {
@@ -27,13 +25,34 @@ impl TxIsolation {
     }
 }
 
-/// Begin a transaction at the given isolation level.
+/// Keeps every predicate where it is until the transaction ends. It comes
+/// before the snapshot, which the first query takes. Otherwise a move could
+/// finish between the two, and the transaction would look for the claims
+/// where they are now with a snapshot from before they were there, and find
+/// none.
+const KEEP_THE_PARTS: &str = "LOCK TABLE ONLY morpholog.claims IN ACCESS SHARE MODE";
+
+/// Begin a transaction that may read or write claims.
 pub(crate) async fn begin_isolated_tx(
     pool: &PgPool,
     isolation: TxIsolation,
 ) -> Result<Transaction<'_, Postgres>, PgError> {
+    let mut tx = begin_record_tx(pool, isolation).await?;
+    sqlx::raw_sql(KEEP_THE_PARTS)
+        .execute(&mut *tx)
+        .await
+        .map_err(classify)?;
+    Ok(tx)
+}
+
+/// Begin a transaction that reads the record and no claim, so that a long
+/// export holds up no move.
+pub(crate) async fn begin_record_tx(
+    pool: &PgPool,
+    isolation: TxIsolation,
+) -> Result<Transaction<'_, Postgres>, PgError> {
     let mut tx = pool.begin().await.map_err(classify)?;
-    sqlx::query(isolation.set_statement())
+    sqlx::raw_sql(isolation.setting())
         .execute(&mut *tx)
         .await
         .map_err(classify)?;
@@ -74,10 +93,17 @@ pub(crate) async fn begin_authorised_proposal_tx<'a>(
     // One round trip. JIT is off for the whole proposal: a check's
     // correlated subqueries push its estimated cost past the threshold,
     // and compiling then costs over 100ms for a sub-millisecond plan.
-    sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL jit = off")
-        .execute(&mut *tx)
-        .await
-        .map_err(classify)?;
+    // Parallel workers are off too: PostgreSQL offers one for every part of
+    // a partitioned table however small, and starting it costs about 4ms.
+    // The lock is before the snapshot: see `KEEP_THE_PARTS`.
+    sqlx::raw_sql(
+        "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL jit = off;
+         SET LOCAL max_parallel_workers_per_gather = 0;
+         LOCK TABLE ONLY morpholog.claims IN ACCESS SHARE MODE",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(classify)?;
     // Name and OID in one statement. If the session's role was dropped,
     // or dropped and created again, `session_user` itself errors, so a
     // session never records its successor's OID.

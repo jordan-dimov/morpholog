@@ -7,7 +7,11 @@
     reason = "each test binary uses a different subset of these helpers"
 )]
 
-use std::path::PathBuf;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde_json::{Value, json};
 
 pub(crate) fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_morpholog")
@@ -248,4 +252,59 @@ pub(crate) fn v0_0_24() -> Option<PathBuf> {
         ),
     ];
     release_binary("v0.0.24", ASSETS)
+}
+
+/// A resident process of one release on one file.
+pub(crate) struct Session {
+    child: Child,
+    requests: Option<ChildStdin>,
+    answers: BufReader<ChildStdout>,
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "a broken process fails the test that started it"
+)]
+impl Session {
+    pub(crate) fn open(binary: &Path, url: &str, file: &Path) -> Self {
+        let mut child = Command::new(binary)
+            .arg("session")
+            .arg(file)
+            .env("DATABASE_URL", url)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn a session");
+        let requests = child.stdin.take();
+        let answers = BufReader::new(child.stdout.take().unwrap());
+        let mut session = Self {
+            child,
+            requests,
+            answers,
+        };
+        assert_eq!(session.answer()["status"], "ready");
+        session
+    }
+
+    fn answer(&mut self) -> Value {
+        let mut line = String::new();
+        self.answers.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("no answer: {line:?}"))
+    }
+
+    pub(crate) fn act(&mut self, name: &str, args: Value) -> Value {
+        let request = json!({
+            "op": "propose", "transformation": name, "actor": "clerk", "args_named": args,
+        });
+        writeln!(self.requests.as_mut().unwrap(), "{request}").unwrap();
+        self.answer()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        drop(self.requests.take());
+        let _ = self.child.wait();
+    }
 }

@@ -13,7 +13,9 @@
 
 mod common;
 
-use common::{expect_committed, pg_program, propose_pg_as, reset_db, run_sql, test_pool};
+use common::{
+    Deployment, expect_committed, pg_program, propose_pg_as, reset_db, run_sql, test_pool,
+};
 use morpholog_core::{ClaimInstance, Program};
 use morpholog_postgres::{
     ClaimRead, PgError, PgPool, PgProgram, VerifyOutcome, apply_migrations, begin_audit_tail,
@@ -595,7 +597,9 @@ async fn two_writers_turn_about(pool: &PgPool) -> Vec<Result<(), String>> {
 async fn writers_of_several_acts_do_not_conflict() {
     const SETTING: &str = "SELECT proconfig::text FROM pg_proc
          WHERE oid = 'morpholog.audit_order_assign'::regproc";
-    let pool = test_pool().await;
+    // Its own, since a view left in a shared one holds on to the claims.
+    let d = Deployment::new(&format!("morpholog_writers_{}", std::process::id())).await;
+    let pool = d.pool.clone();
     let setting =
         async || -> Option<String> { sqlx::query_scalar(SETTING).fetch_one(&pool).await.unwrap() };
     let installed = setting().await;
@@ -608,12 +612,15 @@ async fn writers_of_several_acts_do_not_conflict() {
          DELETE FROM morpholog.schema_migrations WHERE version >= 41",
     )
     .await;
+    run_sql(&pool, common::UNDO_46).await;
     run_sql(&pool, common::UNDO_42_ON).await;
     assert_ne!(setting().await, installed);
     let report = apply_migrations(&pool).await.unwrap();
     assert!(report.applied.iter().any(|m| m.version == 41), "{report:?}");
     assert_eq!(setting().await, installed);
     assert_eq!(two_writers_turn_about(&pool).await, [Ok(()), Ok(())]);
+    drop(pool);
+    d.finish().await;
 }
 
 /// The function's setting is its own: the caller's is as it was, on or

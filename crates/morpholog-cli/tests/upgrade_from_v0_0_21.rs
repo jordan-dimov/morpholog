@@ -224,7 +224,7 @@ async fn indexes(url: &str) -> BTreeMap<String, u32> {
     let pool = PgPool::connect(url).await.unwrap();
     let rows: Vec<(String, sqlx::postgres::types::Oid)> = sqlx::query_as(
         "SELECT c.relname::text, c.oid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-         WHERE i.indrelid = 'morpholog.claims'::regclass
+         WHERE i.indrelid IN (to_regclass('morpholog.claims'), to_regclass('morpholog.claims_shared'))
            AND (c.relname LIKE 'morpholog\\_ci\\_%' OR c.relname LIKE 'ops\\_%')",
     )
     .fetch_all(&pool)

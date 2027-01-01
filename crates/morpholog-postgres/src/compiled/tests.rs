@@ -637,7 +637,7 @@ fn ledger_required_indexes_are_pinned() {
     assert_eq!(
         first.create_sql(),
         format!(
-            "CREATE INDEX CONCURRENTLY \"{}\" ON morpholog.claims USING btree ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 0)))) WHERE predicate_name = 'JournalEntry'",
+            "CREATE INDEX CONCURRENTLY \"{}\" ON morpholog.claims_shared USING btree ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 0)))) WHERE predicate_name = 'JournalEntry'",
             first.index_name()
         )
     );

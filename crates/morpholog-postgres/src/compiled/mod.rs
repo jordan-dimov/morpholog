@@ -931,7 +931,7 @@ impl IndexSpec {
     /// cannot run inside a transaction.
     pub(crate) fn create_sql(&self) -> String {
         format!(
-            "CREATE INDEX CONCURRENTLY {} ON morpholog.claims USING btree (({})) WHERE {}",
+            "CREATE INDEX CONCURRENTLY {} ON morpholog.claims_shared USING btree (({})) WHERE {}",
             quote_ident(&self.index_name()),
             self.expression_sql(),
             self.partial_predicate_sql()
@@ -1002,7 +1002,7 @@ impl StatisticsSpec {
 
     pub(crate) fn create_sql(&self) -> String {
         format!(
-            "CREATE STATISTICS morpholog.{} ON ({}) FROM morpholog.claims",
+            "CREATE STATISTICS morpholog.{} ON ({}) FROM morpholog.claims_shared",
             quote_ident(&self.name()),
             self.expression_sql()
         )

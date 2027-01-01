@@ -32,7 +32,7 @@ use crate::merkle::{
     verify_consistency_proof, verify_inclusion_proof,
 };
 use crate::prefix_verify::PrefixVerifier;
-use crate::txn::{TxIsolation, begin_isolated_tx};
+use crate::txn::{TxIsolation, begin_record_tx};
 
 /// The evidence-pack format this binary writes. Every pack announces its
 /// format beside its kind and the release that wrote it, so a verifier
@@ -297,7 +297,7 @@ fn check_inclusions(
 /// latest, or the one at `tree_size` if given). Reads under `SERIALIZABLE
 /// READ ONLY DEFERRABLE`. Errors if there is no such checkpoint.
 pub async fn export_pack(pool: &PgPool, tree_size: Option<i64>) -> Result<EvidencePack, PgError> {
-    let mut tx = begin_isolated_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
+    let mut tx = begin_record_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
 
     let mut checkpoints = load_checkpoint_chain(&mut tx).await?;
 
@@ -569,7 +569,7 @@ pub async fn export_window(
     start: WindowStart,
     to_tree_size: Option<i64>,
 ) -> Result<WindowEvidencePack, PgError> {
-    let mut tx = begin_isolated_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
+    let mut tx = begin_record_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
     let checkpoints = load_checkpoint_chain(&mut tx).await?;
 
     let to_checkpoint = covering_checkpoint(&checkpoints, to_tree_size)?;
@@ -966,7 +966,7 @@ pub async fn export_selective(
     tree_size: Option<i64>,
     transitions: &[Uuid],
 ) -> Result<SelectiveEvidencePack, PgError> {
-    let mut tx = begin_isolated_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
+    let mut tx = begin_record_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
     let checkpoints = load_checkpoint_chain(&mut tx).await?;
     let covering = covering_checkpoint(&checkpoints, tree_size)?;
 

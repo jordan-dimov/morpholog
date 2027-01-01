@@ -9,7 +9,7 @@ use crate::clock::{self, Span};
 use crate::error::{PgError, classify};
 use crate::pack::{EvidencePack, verify_pack};
 use crate::replay::{Change, Replay, Upkeep};
-use crate::txn::{TxIsolation, begin_isolated_tx};
+use crate::txn::{TxIsolation, begin_record_tx};
 use morpholog_core::{PreparedProgram, RecordedProposal, Rehearsal, RehearsalReport, State};
 use sqlx::PgPool;
 
@@ -88,7 +88,7 @@ pub async fn rehearse_candidate(
     on_progress: &mut dyn FnMut(RehearsalProgress),
 ) -> Result<RehearsalReport, PgError> {
     let mut rehearsal = Rehearsal::new(program);
-    let mut tx = begin_isolated_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
+    let mut tx = begin_record_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
     // count(*) is never null, but Postgres cannot prove it.
     let rows = sqlx::query!(r#"SELECT count(*) AS "count!" FROM morpholog.audit"#)
         .fetch_one(&mut *tx)

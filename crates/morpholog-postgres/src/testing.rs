@@ -158,12 +158,12 @@ BEGIN
         DROP FUNCTION morpholog.compare_fields(jsonb, text[]);
         ALTER FUNCTION morpholog.compare_fields_aside(jsonb, text[]) RENAME TO compare_fields;
     END IF;
-    -- A test may have put the key back as it was before migration 38.
+    -- A test may have given the claims another key.
     IF NOT EXISTS (SELECT 1 FROM pg_attrdef d JOIN pg_attribute a
                      ON a.attrelid = d.adrelid AND a.attnum = d.adnum
                     WHERE d.adrelid = 'morpholog.claims'::regclass
                       AND a.attname = 'arguments_hash'
-                      AND pg_get_expr(d.adbin, d.adrelid) LIKE '%claim_key_v1%') THEN
+                      AND pg_get_expr(d.adbin, d.adrelid) ~ '^(morpholog\\.)?claim_key_v1') THEN
         ALTER TABLE morpholog.claims
             ALTER COLUMN arguments_hash SET EXPRESSION AS (morpholog.claim_key_v1(arguments));
     END IF;

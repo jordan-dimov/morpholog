@@ -1,6 +1,6 @@
 //! What the last release left behind, under this build, and the way back:
 //! its generated client, its programmes, its database, and its own binary
-//! on a database this build has written.
+//! on a database this build has migrated.
 //!
 //! Before 0.1.0 a release may break one of these. The break is then
 //! written into the test that found it, and into the release notes.
@@ -238,6 +238,10 @@ impl Deployment {
         assert_eq!(answer["status"], "committed", "{name}: {answer}");
     }
 
+    fn migrates(&self) {
+        text_of(&self.run(new(), &["migrate"]));
+    }
+
     /// Every claim of the ledger's predicates, as this binary lists them.
     fn claims(&self, binary: &Path) -> Vec<String> {
         ["JournalEntry", "JournalLine", "PeriodClosed"]
@@ -328,6 +332,7 @@ async fn an_application_keeps_the_client_the_release_generated() {
     let Some(d) = Deployment::new("client").await else {
         return;
     };
+    d.migrates();
     let dir = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
@@ -443,6 +448,7 @@ async fn the_same_acts_are_decided_alike() {
     let (Some(was), Some(is)) = (Deployment::new("was").await, Deployment::new("is").await) else {
         return;
     };
+    is.migrates();
     let restated = json!({
         "new_entry_id": "e4", "prior_entry_id": "e1", "posting_date": "2026-06-02",
         "debit_account": "cash", "credit_account": "sales", "amount": "90",
@@ -484,14 +490,21 @@ async fn the_same_acts_are_decided_alike() {
     is.drop_it().await;
 }
 
+/// A break: the release's database needs `migrate`, which puts the claims
+/// table in parts. Its indexes and its views need nothing more.
 #[tokio::test(flavor = "current_thread")]
-async fn the_releases_database_needs_no_step() {
+async fn the_releases_database_needs_one_step() {
     let Some(d) = Deployment::new("database").await else {
         return;
     };
     d.commits(&d.old, "post_simple_entry", &entry("theirs", "2026-05-04"));
     let schema = json_of(&d.run(new(), &["migrate", "--check"]));
-    assert_eq!(schema["pending"], json!([]), "{schema}");
+    assert_eq!(
+        schema["pending"],
+        json!([{"version": 46, "name": "claims_in_parts"}]),
+        "{schema}"
+    );
+    d.migrates();
     text_of(&d.on_ledger(new(), &["provision", "indexes", "--check"]));
 
     d.commits(new(), "post_simple_entry", &entry("ours", "2026-05-05"));
@@ -506,43 +519,76 @@ async fn the_releases_database_needs_no_step() {
     d.drop_it().await;
 }
 
-/// Going back once this build has written: a commit of each kind, with
-/// their intents, and a month closed.
+/// A break: once this build has migrated the database, the release no
+/// longer opens it, so the way back is the backup. It says so, and writes
+/// nothing.
 #[tokio::test(flavor = "current_thread")]
-async fn the_release_carries_on_after_this_build_has_written() {
+async fn the_release_refuses_a_database_this_build_has_migrated() {
     let Some(d) = Deployment::new("back").await else {
         return;
     };
     let old = d.old.clone();
     d.commits(&old, "post_simple_entry", &entry("theirs", "2026-05-04"));
-    d.commits(new(), "post_simple_entry", &entry("ours", "2026-05-05"));
-    d.commits(new(), "post_split_entry", &split("ours_split", "100"));
-    d.commits(new(), "close_period", &json!({"period": "2026-05-01"}));
-    let restated = json!({
-        "new_entry_id": "ours_again", "prior_entry_id": "theirs", "posting_date": "2026-06-02",
-        "debit_account": "cash", "credit_account": "sales", "amount": "90",
-    });
-    d.commits(new(), "restate_entry", &restated);
-
-    text_of(&d.run(&old, &["migrate", "--check"]));
-    text_of(&d.on_ledger(&old, &["provision", "indexes", "--check"]));
-    assert_eq!(d.claims(&old), d.claims(new()));
-    for (id, day, rule) in [
-        ("ours", "2026-06-03", "entry_id_unused"),
-        ("late", "2026-05-08", "period_is_open"),
-    ] {
-        let refused = d.act(&old, "post_simple_entry", &entry(id, day));
-        assert_eq!(refused["rule"], rule, "{refused}");
-    }
-    d.commits(
-        &old,
-        "post_simple_entry",
-        &entry("theirs_after", "2026-06-04"),
+    d.migrates();
+    let held = d.claims(new());
+    let refused = d.act(&old, "post_simple_entry", &entry("after", "2026-05-06"));
+    assert_eq!(refused["status"], "error", "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("46"),
+        "{refused}"
     );
-    for binary in [old.as_path(), new()] {
-        let verified = json_of(&d.run(binary, &["audit", "verify"]));
-        assert_eq!(verified["passes"], true, "{verified}");
-        assert_eq!(verified["replay"]["transitions"], 6, "{verified}");
+    assert!(!d.run(&old, &["audit", "verify"]).status.success());
+    assert_eq!(d.claims(new()), held);
+    d.drop_it().await;
+}
+
+const NOTES: &str = "program notes
+predicate Note(n: Subject)
+transformation note(n):
+    admit Note(n)
+transformation strike(n):
+    bind held: Note(n)
+    retract Note(n)
+transformation tell(n):
+    require held: Note(n)
+    emit Told(n)
+intent Told(n: Subject)
+";
+
+/// A process of the release that nobody stopped. It can save no claim, and
+/// the attempt leaves nothing behind. It can still take a claim away and
+/// ask for a delivery, so an upgrade has to stop it.
+#[tokio::test]
+async fn a_process_of_the_release_left_running_saves_no_claim() {
+    let Some(d) = Deployment::new("running").await else {
+        return;
+    };
+    let file = common::write_fixture("notes", NOTES);
+    let mut left = common::Session::open(&d.old, &d.url, &file);
+    for n in ["a", "b"] {
+        assert_eq!(left.act("note", json!({"n": n}))["status"], "committed");
     }
+    d.migrates();
+    let pool = PgPool::connect(&d.url).await.unwrap();
+    let recorded = async || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT concat_ws(' ', (SELECT count(*) FROM morpholog.claims),
+                                   (SELECT count(*) FROM morpholog.audit),
+                                   (SELECT count(*) FROM morpholog.outbox))",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = recorded().await;
+    let refused = left.act("note", json!({"n": "c"}));
+    assert!(refused.to_string().contains("ON CONFLICT"), "{refused}");
+    assert_eq!(recorded().await, before);
+    for act in ["tell", "strike"] {
+        let done = left.act(act, json!({"n": "a"}));
+        assert_eq!(done["status"], "committed", "{act}: {done}");
+    }
+    drop(left);
+    pool.close().await;
     d.drop_it().await;
 }

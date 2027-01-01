@@ -49,7 +49,7 @@ pub(crate) async fn reset(pool: &PgPool) {
         .expect("truncate");
     let ours: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-         WHERE i.indrelid = 'morpholog.claims'::regclass AND c.relname LIKE 'morpholog_ci_%'",
+         WHERE i.indrelid = 'morpholog.claims_shared'::regclass AND c.relname LIKE 'morpholog_ci_%'",
     )
     .fetch_all(pool)
     .await
@@ -89,7 +89,7 @@ async fn indexes_in_plan_alone(pool: &PgPool, sql: &str, only: &str) -> BTreeSet
     let setup = format!(
         "DO $$ DECLARE r record; BEGIN
            FOR r IN SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-                    WHERE i.indrelid = 'morpholog.claims'::regclass
+                    WHERE i.indrelid = 'morpholog.claims_shared'::regclass
                       AND c.relname LIKE 'morpholog\\_ci\\_%' AND c.relname <> '{only}' LOOP
              EXECUTE format('DROP INDEX morpholog.%I', r.relname);
            END LOOP;
@@ -769,7 +769,7 @@ transformation record(item, amount):
     let relation_locks: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_locks
           WHERE pid = pg_backend_pid() AND mode = 'SIReadLock' AND locktype = 'relation'
-            AND relation = 'morpholog.claims'::regclass",
+            AND relation = 'morpholog.claims_shared'::regclass",
     )
     .fetch_one(&mut *tx)
     .await
@@ -1009,7 +1009,7 @@ transformation add_line(x, line, q):
     let relation_locks: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_locks
           WHERE pid = pg_backend_pid() AND mode = 'SIReadLock' AND locktype = 'relation'
-            AND relation = 'morpholog.claims'::regclass",
+            AND relation = 'morpholog.claims_shared'::regclass",
     )
     .fetch_one(&mut *tx)
     .await
@@ -1807,4 +1807,34 @@ transformation open(order):
             .collect();
         assert_eq!(failing, expected, "{keys} orders");
     }
+}
+
+/// An act's reads start no parallel worker. PostgreSQL offers one for each
+/// part of the claims table however small, and starting it costs more than
+/// the whole of a small act's checks.
+#[tokio::test]
+async fn an_act_starts_no_parallel_worker() {
+    let pool = test_pool().await;
+    let program = PreparedProgram::new(morpholog_examples::double_entry_ledger::program()).unwrap();
+    let plan = async |tx: &mut sqlx::PgConnection| {
+        sqlx::raw_sql("SET LOCAL parallel_setup_cost = 0; SET LOCAL parallel_tuple_cost = 0")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query_scalar::<_, String>("EXPLAIN SELECT count(*) FROM morpholog.claims")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap()
+            .join("\n")
+    };
+    let mut tx = pool.begin().await.unwrap();
+    let otherwise = plan(&mut tx).await;
+    tx.rollback().await.unwrap();
+    assert!(otherwise.contains("Gather"), "{otherwise}");
+    let (mut tx, _, _) = crate::txn::begin_authorised_proposal_tx(&pool, &program, &"clerk".into())
+        .await
+        .unwrap();
+    let in_an_act = plan(&mut tx).await;
+    tx.rollback().await.unwrap();
+    assert!(!in_an_act.contains("Gather"), "{in_an_act}");
 }

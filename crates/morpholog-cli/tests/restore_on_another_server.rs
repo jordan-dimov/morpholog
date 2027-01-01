@@ -480,6 +480,10 @@ fn the_new_key_waits_for_a_prepared_transaction() {
         "DROP MATERIALIZED VIEW morpholog.audit_order_generation;
          ALTER TABLE morpholog.audit_order_txn DROP COLUMN generation,
              ADD CONSTRAINT audit_order_txn_pkey PRIMARY KEY (xid);
+         ALTER TABLE morpholog.claims DETACH PARTITION morpholog.claims_shared;
+         DROP TABLE morpholog.claims;
+         ALTER TABLE morpholog.claims_shared RENAME TO claims;
+         ALTER TABLE morpholog.index_requirement DROP COLUMN predicate_name;
          DELETE FROM morpholog.schema_migrations WHERE version >= 45;
          {trigger}"
     ));

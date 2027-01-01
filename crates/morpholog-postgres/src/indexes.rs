@@ -284,9 +284,13 @@ pub async fn provision_indexes(
     reconcile(pool, programs, true, prune).await
 }
 
-/// One index on the claims table as the catalogue describes it.
+/// One index on the claims table as the catalogue describes it. One made
+/// over the whole table is known by the name it was given there, not the
+/// name PostgreSQL gives its piece on a part.
 struct CatalogueIndex {
     name: String,
+    /// Made over the whole table, so not one this build made.
+    whole: bool,
     valid: bool,
     /// A btree over one expression and nothing else: the only shape a
     /// specification produces, so anything else cannot be equivalent.
@@ -297,7 +301,10 @@ struct CatalogueIndex {
 
 async fn catalogue(conn: &mut sqlx::PgConnection) -> Result<Vec<CatalogueIndex>, PgError> {
     let rows = sqlx::query!(
-        r#"SELECT c.relname AS "name!",
+        r#"SELECT coalesce((SELECT whole.relname FROM pg_inherits h
+                             JOIN pg_class whole ON whole.oid = h.inhparent
+                            WHERE h.inhrelid = c.oid), c.relname) AS "name!",
+                  c.relispartition AS "whole!",
                   i.indisvalid AS "valid!",
                   am.amname AS "am!",
                   i.indnkeyatts AS "keys!",
@@ -307,7 +314,7 @@ async fn catalogue(conn: &mut sqlx::PgConnection) -> Result<Vec<CatalogueIndex>,
            FROM pg_index i
            JOIN pg_class c ON c.oid = i.indexrelid
            JOIN pg_am am ON am.oid = c.relam
-           WHERE i.indrelid = 'morpholog.claims'::regclass"#
+           WHERE i.indrelid = 'morpholog.claims_shared'::regclass"#
     )
     .fetch_all(&mut *conn)
     .await
@@ -316,6 +323,7 @@ async fn catalogue(conn: &mut sqlx::PgConnection) -> Result<Vec<CatalogueIndex>,
         .into_iter()
         .map(|r| CatalogueIndex {
             name: r.name,
+            whole: r.whole,
             valid: r.valid,
             one_expression: r.am == "btree" && r.keys == 1 && r.indkey == "0",
             expression: r.expression,
@@ -378,6 +386,14 @@ fn classify_spec(
         ix.one_expression && ix.expression == normalised.0 && ix.partial == normalised.1
     };
     if let Some(ours) = catalogue.iter().find(|ix| ix.name == name) {
+        if ours.whole {
+            return (
+                IndexAction::Conflict,
+                "the index under this name is made over the whole claims table, and Morpholog's \
+                 is made on the part that holds the predicate"
+                    .to_string(),
+            );
+        }
         if !equivalent(ours) {
             return (
                 IndexAction::Conflict,
@@ -431,7 +447,7 @@ async fn catalogue_statistics(
     name: &str,
 ) -> Result<Option<CatalogueStatistics>, PgError> {
     let row = sqlx::query!(
-        r#"SELECT s.stxrelid = 'morpholog.claims'::regclass AS "on_claims!",
+        r#"SELECT s.stxrelid = 'morpholog.claims_shared'::regclass AS "on_claims!",
                   (SELECT string_agg(a.attname::text, ', ' ORDER BY a.attnum)
                    FROM pg_attribute a
                    WHERE a.attrelid = s.stxrelid AND a.attnum = ANY(s.stxkeys)) AS "columns?",
@@ -534,7 +550,7 @@ fn classify_statistics(
     (
         StatisticsAction::Conflict,
         format!(
-            "the statistics under this name differ from Morpholog's ({} on morpholog.claims, default target): {}",
+            "the statistics under this name differ from Morpholog's ({} on morpholog.claims_shared, default target): {}",
             listed(normalised),
             differences.join("; ")
         ),
@@ -975,8 +991,8 @@ async fn reconcile_locked(
             for spec in program.specs() {
                 sqlx::query!(
                     "INSERT INTO morpholog.index_requirement
-                        (program_identity, spec_digest, program_hash, positions)
-                     VALUES ($1, $2, $3, $4)",
+                        (program_identity, spec_digest, program_hash, positions, predicate_name)
+                     VALUES ($1, $2, $3, $4, $5)",
                     program.identity,
                     spec.digest(),
                     program.hash,
@@ -985,6 +1001,7 @@ async fn reconcile_locked(
                         .iter()
                         .map(|p| *p as i32)
                         .collect::<Vec<i32>>(),
+                    spec.predicate.as_str(),
                 )
                 .execute(&mut *tx)
                 .await

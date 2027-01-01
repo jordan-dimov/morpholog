@@ -12,7 +12,7 @@ use crate::checkpoints::{Checkpoint, TreeVerification};
 use crate::error::{PgError, classify};
 use crate::pack::{EvidencePack, verify_pack};
 use crate::replay::{Replay, Upkeep};
-use crate::txn::{TxIsolation, begin_isolated_tx};
+use crate::txn::{TxIsolation, begin_record_tx};
 use jiff::Timestamp;
 use morpholog_core::{
     BatchScore, CandidateScore, CandidateScorer, CaseOutcome, CaseResult, EvalError,
@@ -112,7 +112,7 @@ pub async fn score_candidate(
 ) -> Result<CandidateScore, PgError> {
     // Reject an unscorable candidate before opening any transaction.
     let mut scorer = build_scorer(program)?;
-    let mut tx = begin_isolated_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
+    let mut tx = begin_record_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
     // The boundary resolves inside the replay snapshot, so it and the
     // replayed rows describe the same world even under concurrent
     // writers.

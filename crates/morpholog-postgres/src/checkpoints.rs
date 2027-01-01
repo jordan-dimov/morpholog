@@ -40,7 +40,7 @@ use crate::merkle::{Digest, audit_leaf_hash, merkle_root};
 use crate::prefix_verify::PrefixVerifier;
 use crate::role_rebindings::{RebindingFold, RebindingScope, RoleRebindings};
 use crate::signing;
-use crate::txn::{TxIsolation, begin_isolated_tx};
+use crate::txn::{TxIsolation, begin_record_tx};
 use crate::verify::{VerifyPass, VerifyProgress};
 
 /// What an `AuditSigningKey` claim authorises a key for. Bound into the
@@ -539,7 +539,7 @@ pub async fn create_checkpoint(
     // serializable snapshot would see the same rows. A deferrable one would
     // also wait for every serializable writer on the cluster, in any
     // database, to finish.
-    let mut read_tx = begin_isolated_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
+    let mut read_tx = begin_record_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
     let (leaves, last) = collect_leaves(&mut read_tx, horizon).await?;
     let tree_size = leaves.len() as i64;
     if let Some(id) = covering {
@@ -968,7 +968,7 @@ async fn verify_audit_tree_walk(
     policy: Option<&SignaturePolicy>,
     on_progress: &mut dyn FnMut(VerifyProgress),
 ) -> Result<(TreeVerification, Vec<Checkpoint>, RebindingFold), PgError> {
-    let mut tx = begin_isolated_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
+    let mut tx = begin_record_tx(pool, TxIsolation::SerializableReadOnlyDeferrable).await?;
 
     let checkpoints = load_checkpoint_chain(&mut tx).await?;
 

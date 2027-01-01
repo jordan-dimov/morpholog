@@ -125,6 +125,11 @@ pub(crate) const MIGRATIONS: &[(i32, &str, &str)] = &[
         "audit_order_generation",
         include_str!("../sql/migrations/045_audit_order_generation.sql"),
     ),
+    (
+        46,
+        "claims_in_parts",
+        include_str!("../sql/migrations/046_claims_in_parts.sql"),
+    ),
 ];
 
 /// The migration that keys a claim by value, after merging the claims the
@@ -563,7 +568,7 @@ BEGIN
                                    WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END,
                       c.oid::regclass, keeper)
           FROM pg_class c
-         WHERE relnamespace = 'morpholog'::regnamespace AND relkind IN ('r', 'm', 'v', 'S')
+         WHERE relnamespace = 'morpholog'::regnamespace AND relkind IN ('r', 'p', 'm', 'v', 'S')
            AND relowner = runner AND relowner <> keeper
            AND NOT EXISTS (SELECT FROM pg_depend
                             WHERE classid = 'pg_class'::regclass AND objid = c.oid
