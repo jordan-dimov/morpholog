@@ -630,8 +630,8 @@ async fn compared_off(
                     None => None,
                 }
             }
-            Side::Computed { expr, vars, sums } => {
-                computed_off(tx, label, chosen, prefix, expr, vars, sums).await?
+            Side::Computed { expr, cols, sums } => {
+                computed_off(tx, label, chosen, prefix, expr, cols, sums).await?
             }
         };
         let Some(value) = value else {
@@ -659,15 +659,15 @@ async fn computed_off(
     chosen: &Chosen,
     prefix: &str,
     expr: &ValueExpr,
-    vars: &[(Var, Bound)],
+    cols: &[ColRef],
     sums: &[SumPart],
 ) -> Result<Option<EvalValue>, PgError> {
     let mut bindings = std::collections::HashMap::new();
-    for (var, bound) in vars {
-        let Ok(value) = chosen.value(bound) else {
+    for (place, col) in cols.iter().enumerate() {
+        let Ok(value) = chosen.value(&Bound::Col(col.clone())) else {
             return Ok(None);
         };
-        bindings.insert(var.clone(), value);
+        bindings.insert(arith::column_var(place), value);
     }
     let mut results = Vec::with_capacity(sums.len());
     for sum in sums {
@@ -1383,37 +1383,9 @@ enum Side {
     /// evaluates it over the chosen rows' values.
     Computed {
         expr: ValueExpr,
-        vars: Vec<(Var, Bound)>,
+        cols: Vec<ColRef>,
         sums: Vec<SumPart>,
     },
-}
-
-/// The variables the diagnostic re-evaluates, in first-occurrence order.
-/// Sums have their own recorded results; the other stopped constructs
-/// are not re-evaluated by this diagnostic.
-fn computed_vars<'a>(expr: &'a ValueExpr, out: &mut Vec<&'a Var>) {
-    match expr {
-        ValueExpr::Term(Term::Var(v)) => {
-            if !out.contains(&v) {
-                out.push(v);
-            }
-        }
-        ValueExpr::Arith { left, right, .. } => {
-            computed_vars(left, out);
-            computed_vars(right, out);
-        }
-        ValueExpr::Call { args, .. } => {
-            for arg in args {
-                computed_vars(arg, out);
-            }
-        }
-        ValueExpr::Term(_)
-        | ValueExpr::Sum { .. }
-        | ValueExpr::Extremum { .. }
-        | ValueExpr::ValueOf { .. }
-        | ValueExpr::Cond { .. }
-        | ValueExpr::Defined { .. } => {}
-    }
 }
 
 /// The operand of a comparison the diagnosis may blame, or `None` for a
@@ -1444,29 +1416,26 @@ fn leaf_side(expr: &ValueExpr, env: &Env, ctx: &mut Ctx<'_>) -> Option<Side> {
             let computed = value_sql(expr, env, ctx);
             let rendered: Vec<Pending> = ctx.pending.drain(start..).collect();
             computed.ok()?;
-            let sums = rendered.into_iter().find_map(|p| match p {
+            rendered.into_iter().find_map(|p| match p {
                 Pending::Value(Probe {
-                    report: ErrorReport::Value { sums, .. },
+                    report: ErrorReport::Value { index, cols, sums },
                     ..
-                }) => Some(sums),
+                }) => Some(Side::Computed {
+                    expr: ctx.values[index].clone(),
+                    cols,
+                    sums,
+                }),
                 Pending::Sum(_) | Pending::Covered(_) | Pending::Value(_) => None,
-            })?;
-            let mut vars = Vec::new();
-            computed_vars(expr, &mut vars);
-            Some(Side::Computed {
-                expr: expr.clone(),
-                vars: vars
-                    .into_iter()
-                    .filter_map(|v| env.get(v).map(|bound| (v.clone(), bound.clone())))
-                    .collect(),
-                sums,
             })
+        }
+        ValueExpr::Defined { name, args } => {
+            let call = value_call_frame(name, args, env, ctx).ok()?;
+            leaf_side(call.body, &call.frame, ctx)
         }
         ValueExpr::Term(_)
         | ValueExpr::Extremum { .. }
         | ValueExpr::ValueOf { .. }
-        | ValueExpr::Cond { .. }
-        | ValueExpr::Defined { .. } => None,
+        | ValueExpr::Cond { .. } => None,
     }
 }
 
@@ -2150,22 +2119,35 @@ fn report_column(
         (ErrorReport::Compare { .. }, Column::Kind) => Some("'compare'".to_string()),
         (ErrorReport::Value { .. }, Column::Kind) => Some("'value'".to_string()),
         (ErrorReport::Value { index, .. }, Column::Domain) => Some(format!("'{index}'")),
-        (ErrorReport::Value { vars, sums, .. }, Column::Left) => {
-            let vars: Vec<String> = vars
+        (ErrorReport::Value { cols, sums, .. }, Column::Left) => {
+            let vars: Vec<String> = cols
                 .iter()
-                .map(|(name, tagged)| format!("{}, {tagged}", quote_literal(name)))
+                .enumerate()
+                .map(|(place, col)| {
+                    let name = quote_literal(arith::column_var(place).as_str());
+                    format!("{name}, {}", tagged_sql(col))
+                })
                 .collect();
-            let mut parts = Vec::with_capacity(sums.len());
-            for sum in sums {
-                parts.push(format!(
-                    "jsonb_build_object('total', trim_scale({})::text, 'kind', ({}), 'range', ({}))",
-                    sum.total, sum.kind, sum.range
-                ));
-            }
+            let sums: Vec<String> = sums
+                .iter()
+                .map(|sum| {
+                    format!(
+                        "jsonb_build_object('total', trim_scale({})::text, 'kind', ({}), 'range', ({}))",
+                        sum.total, sum.kind, sum.range
+                    )
+                })
+                .collect();
+            // PostgreSQL takes at most 100 arguments in a call.
+            let gathered = |parts: &[String], build: &str| -> String {
+                parts
+                    .chunks(50)
+                    .map(|part| format!(" || {build}({})", part.join(", ")))
+                    .collect()
+            };
             Some(format!(
-                "(jsonb_build_object('vars', jsonb_build_object({}), 'sums', jsonb_build_array({})))::text",
-                vars.join(", "),
-                parts.join(", ")
+                "(jsonb_build_object('vars', '{{}}'::jsonb{}, 'sums', '[]'::jsonb{}))::text",
+                gathered(&vars, "jsonb_build_object"),
+                gathered(&sums, "jsonb_build_array")
             ))
         }
         (ErrorReport::Compare { domain, .. }, Column::Domain) => Some(match domain {
@@ -2554,7 +2536,7 @@ enum ErrorReport {
     /// for the kernel to evaluate and name the error.
     Value {
         index: usize,
-        vars: Vec<(String, String)>,
+        cols: Vec<ColRef>,
         sums: Vec<SumPart>,
     },
     /// A scope the kernel evaluates whole for each row of the enclosing

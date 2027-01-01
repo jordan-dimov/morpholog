@@ -4074,3 +4074,154 @@ transformation watch(slots):
         assert_eq!(decided, expected, "{label}");
     }
 }
+
+/// A comparison that calls calculations is refused, and fails, as if each
+/// were written out where it is called: with the figures it compared, and
+/// with the kernel's own error.
+#[tokio::test]
+async fn a_called_calculation_reports_as_if_written_out() {
+    let source = |rule: &str| {
+        format!(
+            "program calls
+predicate Price(dataset: Subject, day: Subject, price: Decimal)
+define prices_on(day) = (count(Price(_, day, _)))
+define total(dataset, day) = (sum(p | Price(dataset, day, p)))
+define twice(x) = (x * 2)
+define above(x, day) = (x - prices_on(day))
+define share(day) = (12 / (prices_on(day) - 2))
+invariant the_rule:
+    Price(day, x, price) implies {rule}
+transformation load(dataset, day, price):
+    admit Price(dataset, day, price)
+"
+        )
+    };
+    let held = [(
+        "Price",
+        serde_json::json!([subject("x"), subject("mon"), decimal("3")]),
+    )];
+    // The act brings a price of 5 for the same day: two prices, 8 in all.
+    for (rule, expected) in [
+        ("prices_on(x) <= 1", "refused"),
+        ("prices_on(x) <= 2", "accepted"),
+        ("1 >= prices_on(x)", "refused"),
+        ("prices_on(x) + 1 <= 2", "refused"),
+        ("prices_on(x) + 1 <= 3", "accepted"),
+        ("total(day, x) - prices_on(x) = 5", "refused"),
+        ("total(day, x) - prices_on(x) = 6", "accepted"),
+        // `above` has a `day` and an `x` of its own.
+        ("above(price, x) <= 2", "refused"),
+        ("twice(price) + above(price, x) <= 12", "refused"),
+        ("twice(price) + above(price, x) <= 13", "accepted"),
+        ("twice(2) >= price", "refused"),
+        ("share(x) <= 5", "failed"),
+        ("share(x) + 1 <= 5", "failed"),
+        ("above(price, x) / (prices_on(x) - 2) <= 5", "failed"),
+    ] {
+        let act = vec![subj("x"), subj("mon"), dec(5)];
+        let decided = match arithmetic_probe(&source(rule), &held, "load", act).await {
+            Verdict::Accepted => "accepted",
+            Verdict::Rejected => "refused",
+            Verdict::Errored(e) => {
+                assert_eq!(e, EvalError::DivisionByZero, "{rule}");
+                "failed"
+            }
+        };
+        assert_eq!(decided, expected, "{rule}");
+    }
+}
+
+/// Additions of many operands, in tens so that the expression stays shallow.
+fn added(operands: &[String]) -> String {
+    let tens: Vec<String> = operands
+        .chunks(10)
+        .map(|ten| format!("({})", ten.join(" + ")))
+        .collect();
+    tens.join(" + ")
+}
+
+/// PostgreSQL takes at most 100 arguments in a call, so a calculation's
+/// operands are gathered fifty at a time. At each side of that limit, and
+/// over three groups, every one of them reaches the kernel: the values
+/// compared and the error both turn on the last column.
+#[tokio::test]
+async fn a_calculation_over_many_operands_reports_as_the_kernel() {
+    for count in [50_i64, 51, 120] {
+        let columns: Vec<String> = (0..count).map(|i| format!("c{i}")).collect();
+        let (names, sum) = (columns.join(", "), added(&columns));
+        let source = |rule: &str| {
+            format!(
+                "program many
+predicate Row({}: Decimal)
+define repeated(x) = ({} + 0)
+invariant the_rule:
+    Row({names}) implies {rule}
+transformation load({names}):
+    admit Row({names})
+",
+                columns.join(": Decimal, "),
+                added(&vec!["x".to_string(); columns.len()]),
+            )
+        };
+        let last = columns.len() - 1;
+        let total: i64 = (1..=count).sum();
+        for (rule, fails) in [
+            ("repeated(7) <= 5".to_string(), false),
+            (format!("repeated(c{last}) <= 5"), false),
+            (format!("{sum} <= 5"), false),
+            (format!("1 / (repeated(7) - {}) <= 5", 7 * count), true),
+            (
+                format!("1 / (repeated(c{last}) - {}) <= 5", count * count),
+                true,
+            ),
+            (format!("1 / ({sum} - {total}) <= 5"), true),
+        ] {
+            let act: Vec<EvalValue> = (1..=count).map(dec).collect();
+            let decided = arithmetic_probe(&source(&rule), &[], "load", act).await;
+            let expected = match decided {
+                Verdict::Errored(e) => fails && e == EvalError::DivisionByZero,
+                Verdict::Rejected => !fails,
+                Verdict::Accepted => false,
+            };
+            assert!(expected, "{count} operands: {rule}");
+        }
+    }
+}
+
+/// The same for a calculation's totals: the last is the only one that is
+/// not 1, so losing any of them changes the error.
+#[tokio::test]
+async fn a_calculation_over_many_totals_reports_as_the_kernel() {
+    for count in [100_usize, 101, 120] {
+        let mut totals = vec!["rows(x)".to_string(); count - 1];
+        totals.push("weight(x)".to_string());
+        let sum = added(&totals);
+        let source = |rule: &str| {
+            format!(
+                "program many_totals
+predicate Row(x: Subject, weight: Decimal)
+define rows(x) = (count(Row(x, _)))
+define weight(x) = (sum(w | Row(x, w)))
+invariant the_rule:
+    Row(x, _) implies {rule}
+transformation load(x, weight):
+    admit Row(x, weight)
+"
+            )
+        };
+        let total = count + 6;
+        for (rule, fails) in [
+            (format!("{sum} <= 5"), false),
+            (format!("1 / ({sum} - {total}) <= 5"), true),
+        ] {
+            let act = vec![subj("a"), dec(7)];
+            let decided = arithmetic_probe(&source(&rule), &[], "load", act).await;
+            let expected = match decided {
+                Verdict::Errored(e) => fails && e == EvalError::DivisionByZero,
+                Verdict::Rejected => !fails,
+                Verdict::Accepted => false,
+            };
+            assert!(expected, "{count} totals: {rule}");
+        }
+    }
+}
