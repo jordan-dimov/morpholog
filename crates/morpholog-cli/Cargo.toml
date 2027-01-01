@@ -10,6 +10,10 @@ repository.workspace = true
 name = "morpholog"
 path = "src/main.rs"
 
+[features]
+# The allocator of the Linux binaries we publish. Only a musl build uses it.
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
 morpholog-core = { path = "../morpholog-core" }
 morpholog-postgres = { path = "../morpholog-postgres" }
@@ -31,6 +35,9 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # The digest of a zone file `generate local-days` read.
 sha2 = { workspace = true }
+
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false, optional = true }
 
 [dev-dependencies]
 # Tests only: the binary stays file-path-driven and bundles no
