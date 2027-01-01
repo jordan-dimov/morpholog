@@ -18,12 +18,17 @@ mod common;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 const RELEASE: &str = "v0.0.26";
+
+/// The commit the release was made from. Git holds a commit to its id, so
+/// its programmes are the ones that were shipped.
+const COMMIT: &str = "63dbb2b7eb26afdbd554e0d82fdd92278c348919";
 
 /// The release's assets, as published: architecture, OS, target triple
 /// and the archive's sha256.
@@ -47,9 +52,6 @@ const ASSETS: &[(&str, &str, &str, &str)] = &[
         "d8f96c8daa4f9fb917d23c6d6d19c85c6da4ae6415742f257c02f896a631e7d0",
     ),
 ];
-
-/// Examples that use something the release cannot read.
-const NEWER_THAN_THE_RELEASE: &[&str] = &[];
 
 /// The application's side, on the client the release generated: one call
 /// at a time, through a session and through `serve`. Each way commits an
@@ -92,8 +94,40 @@ fn new() -> &'static Path {
     Path::new(common::bin())
 }
 
-fn ledger() -> PathBuf {
-    common::repo_root().join("examples/03_double_entry_ledger/ledger.morph")
+/// The release's binary and its `examples/`, each fetched once. With the
+/// release out of reach, none.
+fn release() -> Option<(PathBuf, PathBuf)> {
+    static EXAMPLES: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let binary = common::release_binary(RELEASE, ASSETS)?;
+    let examples = EXAMPLES.get_or_init(fetch_examples).clone()?;
+    Some((binary, examples))
+}
+
+fn fetch_examples() -> Option<PathBuf> {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let kept = tmp.join(format!("examples-{COMMIT}"));
+    if !kept.exists() {
+        let own = tempfile::TempDir::new_in(tmp).unwrap();
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(own.path())
+                .args(args)
+                .status()
+                .expect("spawn git")
+                .success()
+        };
+        assert!(git(&["init", "-q"]));
+        let url = "https://github.com/jordan-dimov/morpholog";
+        if !git(&["fetch", "-q", "--depth", "1", url, COMMIT]) {
+            assert!(std::env::var_os("CI").is_none(), "fetch {COMMIT}");
+            eprintln!("skipped: could not fetch {COMMIT}");
+            return None;
+        }
+        assert!(git(&["checkout", "-q", COMMIT, "--", "examples"]));
+        std::fs::rename(own.path().join("examples"), &kept).unwrap();
+    }
+    Some(kept)
 }
 
 fn json_of(output: &Output) -> Value {
@@ -111,6 +145,7 @@ fn text_of(output: &Output) -> String {
 /// ledger, with its views in place.
 struct Deployment {
     old: PathBuf,
+    ledger: PathBuf,
     admin: PgPool,
     name: String,
     url: String,
@@ -119,7 +154,7 @@ struct Deployment {
 impl Deployment {
     /// With the release out of reach, none.
     async fn new(label: &str) -> Option<Self> {
-        let old = common::release_binary(RELEASE, ASSETS)?;
+        let (old, examples) = release()?;
         let base = common::database_url();
         let name = format!("morpholog_cli_last_{label}_{}", std::process::id());
         let admin = PgPool::connect(&common::with_database(&base, "postgres"))
@@ -137,6 +172,7 @@ impl Deployment {
         let url = common::with_database(&base, &name);
         let deployment = Self {
             old: old.clone(),
+            ledger: examples.join("03_double_entry_ledger/ledger.morph"),
             admin,
             name,
             url,
@@ -162,9 +198,8 @@ impl Deployment {
     }
 
     fn on_ledger(&self, binary: &Path, args: &[&str]) -> Output {
-        let file = ledger();
         let mut args = args.to_vec();
-        args.push(file.to_str().unwrap());
+        args.push(self.ledger.to_str().unwrap());
         self.run(binary, &args)
     }
 
@@ -173,7 +208,7 @@ impl Deployment {
             binary,
             &[
                 "propose",
-                ledger().to_str().unwrap(),
+                self.ledger.to_str().unwrap(),
                 name,
                 "--actor",
                 "clerk",
@@ -236,11 +271,11 @@ impl Drop for Served {
     }
 }
 
-async fn serve(url: &str, socket: &Path) -> Served {
+async fn serve(ledger: &Path, url: &str, socket: &Path) -> Served {
     let hash = json_of(
         &Command::new(new())
             .arg("hash")
-            .arg(ledger())
+            .arg(ledger)
             .output()
             .unwrap(),
     );
@@ -249,7 +284,7 @@ async fn serve(url: &str, socket: &Path) -> Served {
     let mut served = Served(
         Command::new(new())
             .arg("serve")
-            .arg(ledger())
+            .arg(ledger)
             .args(["--expect-hash", hash["hash"].as_str().unwrap()])
             .arg("--socket")
             .arg(socket)
@@ -285,11 +320,11 @@ async fn an_application_keeps_the_client_the_release_generated() {
     let out = dir.path().to_str().unwrap();
     text_of(&d.on_ledger(&d.old, &["generate", "python-client", "--out", out]));
     let socket = dir.path().join("serve.sock");
-    let _served = serve(&d.url, &socket).await;
+    let _served = serve(&d.ledger, &d.url, &socket).await;
     let application = || {
         Command::new("python3")
             .args(["-I", "-B", "-c", APPLICATION, out])
-            .arg(ledger())
+            .arg(&d.ledger)
             .args([&d.url, common::bin()])
             .arg(&socket)
             .output()
@@ -318,12 +353,11 @@ async fn an_application_keeps_the_client_the_release_generated() {
 }
 
 #[test]
-fn the_examples_are_accepted_with_the_same_hashes() {
-    let Some(old) = common::release_binary(RELEASE, ASSETS) else {
+fn the_releases_programmes_are_accepted_with_the_same_hashes() {
+    let Some((old, examples)) = release() else {
         return;
     };
-    let examples = common::repo_root().join("examples");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&examples)
+    let mut files: Vec<PathBuf> = std::fs::read_dir(examples)
         .unwrap()
         .filter_map(|entry| std::fs::read_dir(entry.unwrap().path()).ok())
         .flatten()
@@ -332,17 +366,13 @@ fn the_examples_are_accepted_with_the_same_hashes() {
         .collect();
     files.sort();
     assert!(!files.is_empty());
-    let mut newer = Vec::new();
     for file in &files {
+        let shown = file.display();
         let told = |binary: &Path, args: &[&str]| {
             Command::new(binary).args(args).arg(file).output().unwrap()
         };
-        if !told(&old, &["check"]).status.success() {
-            let name = file.strip_prefix(&examples).unwrap();
-            newer.push(name.to_str().unwrap().to_string());
-            continue;
-        }
-        let shown = file.display();
+        text_of(&told(&old, &["check"]));
+        text_of(&told(new(), &["check"]));
         let strict = [old.as_path(), new()].map(|b| told(b, &["check", "--strict"]));
         assert_eq!(
             strict[0].status.success(),
@@ -353,7 +383,43 @@ fn the_examples_are_accepted_with_the_same_hashes() {
         let [was, is] = [old.as_path(), new()].map(|b| json_of(&told(b, &["hash"])));
         assert_eq!(was["hash"], is["hash"], "{shown}");
     }
-    assert_eq!(newer, NEWER_THAN_THE_RELEASE);
+}
+
+/// The fields of the release's answer that this build gives otherwise, or
+/// not at all. A new field is no difference. Left out: the transition's
+/// fresh id, and `reason`, whose wording may change.
+fn changed(was: &Value, is: &Value) -> Vec<String> {
+    let was = was.as_object().expect("an answer is an object");
+    was.iter()
+        .filter(|(field, _)| !["transition_id", "reason"].contains(&field.as_str()))
+        .filter(|(field, value)| is.get(field.as_str()) != Some(value))
+        .map(|(field, _)| field.clone())
+        .collect()
+}
+
+#[test]
+fn a_changed_effect_is_noticed() {
+    let was = json!({
+        "status": "committed", "transition_id": "1",
+        "asserted_claims": [{"predicate": "P", "args": [1]}],
+        "retracted_claims": [{"predicate": "P", "args": [0]}],
+        "emitted_intents": [{"name": "I", "args": [1]}],
+    });
+    let with = |field: &str, value: Value| {
+        let mut is = was.clone();
+        is[field] = value;
+        changed(&was, &is)
+    };
+    assert!(with("transition_id", json!("2")).is_empty());
+    assert!(with("a_new_field", json!(1)).is_empty());
+    let claim = json!([{"predicate": "P", "args": [2]}]);
+    assert_eq!(with("asserted_claims", claim), ["asserted_claims"]);
+    for field in ["retracted_claims", "emitted_intents"] {
+        assert_eq!(with(field, json!([])), [field]);
+        let mut is = was.clone();
+        is.as_object_mut().unwrap().remove(field);
+        assert_eq!(changed(&was, &is), [field], "left out");
+    }
 }
 
 /// The same acts on two databases, one binary each.
@@ -377,21 +443,14 @@ async fn the_same_acts_are_decided_alike() {
         ("restate_entry", restated.clone()),
         ("restate_entry", restated),
     ] {
-        let [was, is] =
-            [was.act(&was.old, name, &args), is.act(new(), name, &args)].map(|answer| {
-                [
-                    "status",
-                    "rule",
-                    "rule_version",
-                    "witness",
-                    "compared",
-                    "asserted",
-                    "retracted",
-                ]
-                .map(|field| answer[field].clone())
-            });
-        assert_eq!(was, is, "{name} {args}");
-        decided.push(was[1].as_str().unwrap_or("committed").to_string());
+        let (was, is) = (was.act(&was.old, name, &args), is.act(new(), name, &args));
+        let differs = changed(&was, &is);
+        assert!(
+            differs.is_empty(),
+            "{name} {args}: {differs:?}\n{was}\n{is}"
+        );
+        let what = is["rule"].as_str().unwrap_or("committed");
+        decided.push(what.to_string());
     }
     assert_eq!(
         decided,
