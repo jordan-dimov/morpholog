@@ -37,7 +37,7 @@ fn ledger_compiles_fully_in_programme_order() {
 fn balanced_posted_entry_sql_is_pinned() {
     let program = ledger_program();
     let set = compiled(&program);
-    let sql = set.invariants[2].violation_sql(None);
+    let sql = set.invariants[2].violation_sql(None, None);
     assert_eq!(
         sql,
         r#"/* morpholog compiled invariant balanced_posted_entry v1 stage1 */
@@ -85,7 +85,7 @@ LIMIT 1"#
 fn supersedes_uniqueness_sql_is_pinned() {
     let program = ledger_program();
     let set = compiled(&program);
-    let sql = set.invariants[1].violation_sql(None);
+    let sql = set.invariants[1].violation_sql(None, None);
     assert_eq!(
         sql,
         r#"/* morpholog compiled invariant supersedes_unique_by_prior_entry_id v1 stage1 */
@@ -104,7 +104,7 @@ LIMIT 1"#
 fn journal_entry_has_lines_sql_is_pinned() {
     let program = ledger_program();
     let set = compiled(&program);
-    let sql = set.invariants[3].violation_sql(None);
+    let sql = set.invariants[3].violation_sql(None, None);
     assert_eq!(
         sql,
         r#"/* morpholog compiled invariant journal_entry_has_lines v1 stage1 */
@@ -391,7 +391,7 @@ fn a_quantity_ordering_against_a_literal_is_pinned() {
     let inv = &set.invariants[0];
     assert_eq!(inv.name.as_str(), "quantity_is_positive");
     assert_eq!(
-        inv.violation_sql(None),
+        inv.violation_sql(None, None),
         r#"/* morpholog compiled invariant quantity_is_positive v1 stage1 */
 SELECT 1 AS "w"
 FROM morpholog.claims t0
@@ -432,7 +432,7 @@ fn a_timestamp_ordering_is_pinned() {
     let inv = &set.invariants[1];
     assert_eq!(inv.name.as_str(), "delivery_period_is_ordered");
     assert_eq!(
-        inv.violation_sql(None),
+        inv.violation_sql(None, None),
         r#"/* morpholog compiled invariant delivery_period_is_ordered v1 stage1 */
 SELECT 1 AS "w"
 FROM morpholog.claims t0
@@ -494,7 +494,7 @@ invariant closed_on_the_open_date:
 ";
     let program = morpholog_surface::parse_program(source).expect("parses");
     let set = compiled(&program);
-    let sql = set.invariants[0].violation_sql(None);
+    let sql = set.invariants[0].violation_sql(None, None);
     assert!(
         sql.contains("(morpholog.claim_digest(morpholog.value_key_v1(t0.arguments -> 1))) = (morpholog.claim_digest(morpholog.value_key_v1(t1.arguments -> 1)))"),
         "date join compares the keys' digests, got:\n{sql}"
@@ -515,7 +515,7 @@ fn the_provenance_comment_neutralises_a_hostile_invariant_name() {
         .build();
     let set = compile_invariants(&program.validated().expect("validates"))
         .expect("in-fragment body compiles");
-    let sql = set.invariants[0].violation_sql(None);
+    let sql = set.invariants[0].violation_sql(None, None);
     // The whole comment head: exactly one opener, exactly one closer.
     // PostgreSQL block comments NEST, so an embedded `/*` would swallow
     // the statement.
@@ -872,7 +872,7 @@ fn two_orderings_in_a_consequent_are_pinned() {
     let inv = &set.invariants[0];
     assert_eq!(inv.name.as_str(), "coverage_terms_within_range");
     assert_eq!(
-        inv.violation_sql(None),
+        inv.violation_sql(None, None),
         r#"/* morpholog compiled invariant coverage_terms_within_range v1 stage1 */
 SELECT 1 AS "w"
 FROM morpholog.claims t0
@@ -906,7 +906,7 @@ fn an_ordering_under_a_nested_scope_is_pinned() {
     let inv = &set.invariants[1];
     assert_eq!(inv.name.as_str(), "r");
     assert_eq!(
-        inv.violation_sql(None),
+        inv.violation_sql(None, None),
         r#"/* morpholog compiled invariant r v1 stage1 */
 SELECT 1 AS "w"
 FROM morpholog.claims t0
@@ -930,7 +930,7 @@ fn a_date_ordering_is_pinned() {
     let inv = &set.invariants[2];
     assert_eq!(inv.name.as_str(), "dates_are_ordered");
     assert_eq!(
-        inv.violation_sql(None),
+        inv.violation_sql(None, None),
         r#"/* morpholog compiled invariant dates_are_ordered v1 stage1 */
 SELECT 1 AS "w"
 FROM morpholog.claims t0
@@ -964,10 +964,10 @@ invariant opened_this_millennium:
     let set = compiled(&program);
     assert!(
         set.invariants[0]
-            .violation_sql(None)
+            .violation_sql(None, None)
             .contains("(morpholog.date_ordinal(t0.arguments -> 1)) > (20000101::integer)"),
         "{}",
-        set.invariants[0].violation_sql(None)
+        set.invariants[0].violation_sql(None, None)
     );
 }
 
@@ -996,7 +996,7 @@ fn the_generated_selector_call_is_pinned() {
     let inv = &set.invariants[1];
     assert_eq!(inv.name.as_str(), "asked_terms_are_good");
     assert_eq!(
-        inv.violation_sql(None),
+        inv.violation_sql(None, None),
         r#"/* morpholog compiled invariant asked_terms_are_good v1 stage1 */
 SELECT 1 AS "w"
 FROM morpholog.claims t0, morpholog.claims t1
@@ -1268,7 +1268,7 @@ fn deeply_nested_arithmetic_compiles_within_budget_or_refuses() {
     let mins = morpholog_surface::parse_program(&nested(250, "min({b}, {l})")).expect("parses");
     let set = compiled(&mins);
     assert!(
-        set.invariants[0].violation_sql(None).len() < 1024 * 1024,
+        set.invariants[0].violation_sql(None, None).len() < 1024 * 1024,
         "a chain of min stays linear"
     );
     let products = morpholog_surface::parse_program(&nested(250, "({b}) * 2")).expect("parses");
@@ -1312,7 +1312,7 @@ fn an_exclusive_literal_or_compiles_under_a_sum() {
     let set = compiled(&sum_fragment(
         "sum(q | P(k, q) and S(k, s) and (s = #a or s = #b)) <= cap",
     ));
-    let sql = set.invariants[0].violation_sql(None);
+    let sql = set.invariants[0].violation_sql(None, None);
     assert!(sql.contains(" OR "), "{sql}");
 }
 
@@ -1422,7 +1422,7 @@ fn a_repeated_literal_in_an_or_under_a_sum_is_refused() {
 #[test]
 fn a_bound_call_under_a_sum_compiles_as_a_truth_test() {
     let set = compiled(&sum_fragment("sum(q | P(k, q) and open(k)) <= cap"));
-    let sql = set.invariants[0].violation_sql(None);
+    let sql = set.invariants[0].violation_sql(None, None);
     assert!(
         sql.contains("EXISTS (SELECT 1 FROM morpholog.claims"),
         "{sql}"
@@ -1501,7 +1501,7 @@ transformation put(item, box, who):
 ",
     )
     .expect("parses");
-    let sql = compiled(&program).invariants[0].violation_sql(None);
+    let sql = compiled(&program).invariants[0].violation_sql(None, None);
     assert_eq!(
         sql,
         r#"/* morpholog compiled invariant an_item_is_in_a_box_and_was_entered_properly v1 stage1 */
@@ -1559,7 +1559,7 @@ transformation add(line, book, day, size):
             .iter()
             .find(|i| i.name.as_str() == "the_rule")
             .expect("the rule compiles");
-        let sql = rule.violation_sql(Some("the case"));
+        let sql = rule.violation_sql(Some("the case"), None);
         sql.split_once("SELECT DISTINCT ON (").map(|(_, rest)| {
             // The case is held before the claims are grouped.
             let (keys, rest) = rest.split_once(") t0.arguments").expect("a key list");
@@ -1604,4 +1604,48 @@ transformation add(line, book, day, size):
     ] {
         assert_eq!(asked(&rule), keys, "{rule}");
     }
+}
+
+/// A sum is given its case's value wherever its body is written: in the
+/// total, and in the test of what the body compares. A literal of the rule
+/// is never written into, whatever it says.
+#[test]
+fn a_sum_is_given_its_cases_value_wherever_its_body_is_written() {
+    let program = sum_fragment("sum(q | P(k, q) and q > 0) <= cap");
+    let set = compiled(&program);
+    let inv = &set.invariants[0];
+    let given = |keys: &[&str]| {
+        let admitted: Vec<_> = keys
+            .iter()
+            .map(|k| claim_instance("P", &[subj(k), dec(1)]))
+            .collect();
+        let CaseFilter::Bounded(cases) = inv.case_filter(&admitted, &[]) else {
+            panic!("a claim bounds the rule to its key");
+        };
+        let sql = inv.violation_sql(Some("the case"), Some(&cases));
+        (
+            sql.matches("FROM morpholog.claims t1").count(),
+            sql.matches("h7").count(),
+        )
+    };
+    let (bodies, values) = given(&["h7"]);
+    assert!(bodies > 1, "the body is written {bodies} times");
+    assert_eq!(values, bodies);
+    assert_eq!(given(&["h7", "h8"]).1, 0, "two cases have no one value");
+
+    let col = |alias: &str| ColRef {
+        alias: alias.to_string(),
+        predicate: "P".into(),
+        position: 0,
+        kind: PredicateArgKind::Subject,
+    };
+    let tie = Tie {
+        sql: "(a) = (b)".to_string(),
+        outer: col("t0"),
+        inner: col("t1"),
+    };
+    let text = "'(a) = (b)' OR 'it''s (a) = (b)' OR (a) = (b) OR x";
+    let cut = Query::cut(text, &[tie]);
+    assert_eq!(cut.tied.len(), 1);
+    assert_eq!(cut.rest, " OR x");
 }
