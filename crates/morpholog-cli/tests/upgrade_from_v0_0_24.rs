@@ -17,12 +17,13 @@
 
 mod common;
 
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
+
+use common::Session;
 
 const IN_FORCE: &str = "program approvals
 predicate Approval(request: Subject, approved_by: Subject, requested_by: Subject)
@@ -72,57 +73,6 @@ fn act(binary: &Path, url: &str, file: &Path, name: &str, args: &Value) -> Value
         ],
     );
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", stderr(&output)))
-}
-
-/// A resident process of one release on one file.
-struct Session {
-    child: Child,
-    requests: Option<ChildStdin>,
-    answers: BufReader<ChildStdout>,
-}
-
-impl Session {
-    fn open(binary: &Path, url: &str, file: &Path) -> Self {
-        let mut child = Command::new(binary)
-            .arg("session")
-            .arg(file)
-            .env("DATABASE_URL", url)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn a session");
-        let requests = child.stdin.take();
-        let answers = BufReader::new(child.stdout.take().unwrap());
-        let mut session = Self {
-            child,
-            requests,
-            answers,
-        };
-        assert_eq!(session.answer()["status"], "ready");
-        session
-    }
-
-    fn answer(&mut self) -> Value {
-        let mut line = String::new();
-        self.answers.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap_or_else(|_| panic!("no answer: {line:?}"))
-    }
-
-    fn act(&mut self, name: &str, args: Value) -> Value {
-        let request = json!({
-            "op": "propose", "transformation": name, "actor": "clerk", "args_named": args,
-        });
-        writeln!(self.requests.as_mut().unwrap(), "{request}").unwrap();
-        self.answer()
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        drop(self.requests.take());
-        let _ = self.child.wait();
-    }
 }
 
 /// A database of its own that the release made, dropped at the end.

@@ -12,6 +12,7 @@
 use morpholog_core::format::canonical_hash;
 use morpholog_examples::double_entry_ledger;
 use morpholog_postgres::{PgPool, ViewsVerification, apply_migrations, render_views, verify_views};
+use morpholog_test_support::subj;
 
 mod common;
 use common::run_sql;
@@ -162,6 +163,81 @@ async fn views_are_kept_and_follow_a_predicate_that_moves() {
         ),
         "the seal still holds"
     );
+    db.drop().await;
+}
+
+/// Remaking a view trusts nothing: one that was altered under its seal is
+/// still found altered, by name.
+#[tokio::test]
+async fn a_view_altered_before_is_still_found_altered() {
+    let db = Before::new("altered").await;
+    run_sql(
+        &db.pool,
+        "DO $$ BEGIN EXECUTE 'CREATE OR REPLACE VIEW morpholog_views.journal_entry AS '
+             || rtrim(pg_get_viewdef('morpholog_views.journal_entry'::regclass), ';') || ' LIMIT 1'; END $$",
+    )
+    .await;
+    let altered = async || match verify_views(&db.pool, VIEWS).await.unwrap() {
+        ViewsVerification::Tampered {
+            mismatched,
+            missing,
+        } => (mismatched, missing),
+        other => panic!("{other:?}"),
+    };
+    let before = altered().await;
+    assert_eq!(before, (vec!["journal_entry".to_string()], vec![]));
+    apply_migrations(&db.pool).await.unwrap();
+    assert_eq!(altered().await, before);
+    db.drop().await;
+}
+
+/// A claim that is held already is a no-op. One that another's unique index
+/// keeps out is not held, so the act fails and nothing is recorded.
+#[tokio::test]
+async fn a_claim_kept_out_by_another_index_is_not_taken_for_a_held_one() {
+    let db = Before::new("unique").await;
+    apply_migrations(&db.pool).await.unwrap();
+    run_sql(
+        &db.pool,
+        "CREATE UNIQUE INDEX theirs ON morpholog.claims_shared ((arguments ->> 0)) WHERE predicate_name = 'Mark'",
+    )
+    .await;
+    let program = common::pg_program(
+        morpholog_surface::parse_program(
+            "program marks
+predicate Mark(on: Subject, by: Subject)
+transformation mark(on, by):
+    admit Mark(on, by)
+",
+        )
+        .unwrap(),
+    );
+    let mark = async |by: &str| {
+        morpholog_postgres::propose_against_pg(
+            &db.pool,
+            &program,
+            &common::attested(&morpholog_core::Transition {
+                transformation_name: "mark".into(),
+                args: vec![subj("page"), subj(by)],
+                actor: "clerk".into(),
+                decided_at: None,
+            }),
+        )
+        .await
+    };
+    for _ in 0..2 {
+        common::expect_committed(mark("ann").await.unwrap());
+    }
+    let records = "SELECT operations::text FROM morpholog.audit
+                    WHERE operations::text LIKE '%Mark%' ORDER BY audit_order";
+    let recorded = db.texts(records).await;
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    let refused = mark("bob").await.expect_err("their index").to_string();
+    assert!(
+        refused.contains("`Mark`") && refused.contains("unique index"),
+        "{refused}"
+    );
+    assert_eq!(db.texts(records).await, recorded);
     db.drop().await;
 }
 

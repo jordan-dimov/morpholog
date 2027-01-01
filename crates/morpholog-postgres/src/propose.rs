@@ -1967,6 +1967,26 @@ pub(crate) async fn write_claim_delta(
         if inserted {
             inserted_here.insert(claim.clone());
         } else {
+            // The whole table has no key to name in `ON CONFLICT`, so a
+            // unique index of somebody else's skips a claim as silently.
+            let held = sqlx::query_scalar!(
+                r#"SELECT EXISTS (
+                       SELECT 1 FROM morpholog.claims
+                        WHERE predicate_name = $1
+                          AND arguments_hash = morpholog.claim_key_v1($2)) AS "held!""#,
+                claim.predicate.as_str(),
+                args_json,
+            )
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(classify_checked_query)?;
+            if !held {
+                return Err(PgError::InvalidState(format!(
+                    "a claim of `{}` is not held, and a unique index or constraint that is not \
+                     Morpholog's own, on a table that holds the claims, refuses it",
+                    claim.predicate
+                )));
+            }
             present.insert(claim.clone());
         }
     }

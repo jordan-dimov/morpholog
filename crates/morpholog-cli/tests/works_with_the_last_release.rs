@@ -541,3 +541,54 @@ async fn the_release_refuses_a_database_this_build_has_migrated() {
     assert_eq!(d.claims(new()), held);
     d.drop_it().await;
 }
+
+const NOTES: &str = "program notes
+predicate Note(n: Subject)
+transformation note(n):
+    admit Note(n)
+transformation strike(n):
+    bind held: Note(n)
+    retract Note(n)
+transformation tell(n):
+    require held: Note(n)
+    emit Told(n)
+intent Told(n: Subject)
+";
+
+/// A process of the release that nobody stopped. It can save no claim, and
+/// the attempt leaves nothing behind. It can still take a claim away and
+/// ask for a delivery, so an upgrade has to stop it.
+#[tokio::test]
+async fn a_process_of_the_release_left_running_saves_no_claim() {
+    let Some(d) = Deployment::new("running").await else {
+        return;
+    };
+    let file = common::write_fixture("notes", NOTES);
+    let mut left = common::Session::open(&d.old, &d.url, &file);
+    for n in ["a", "b"] {
+        assert_eq!(left.act("note", json!({"n": n}))["status"], "committed");
+    }
+    d.migrates();
+    let pool = PgPool::connect(&d.url).await.unwrap();
+    let recorded = async || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT concat_ws(' ', (SELECT count(*) FROM morpholog.claims),
+                                   (SELECT count(*) FROM morpholog.audit),
+                                   (SELECT count(*) FROM morpholog.outbox))",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = recorded().await;
+    let refused = left.act("note", json!({"n": "c"}));
+    assert!(refused.to_string().contains("ON CONFLICT"), "{refused}");
+    assert_eq!(recorded().await, before);
+    for act in ["tell", "strike"] {
+        let done = left.act(act, json!({"n": "a"}));
+        assert_eq!(done["status"], "committed", "{act}: {done}");
+    }
+    drop(left);
+    pool.close().await;
+    d.drop_it().await;
+}

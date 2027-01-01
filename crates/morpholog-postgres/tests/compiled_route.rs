@@ -803,10 +803,15 @@ async fn a_failing_compiled_check_is_an_operational_error_never_a_decision() {
 
     // A line whose amount is not a number: a corrupt row is the only way
     // to make a correct query fail. Only a posting onto that entry reads
-    // it. The claim's own key would refuse it, so that is put aside.
-    morpholog_postgres::testing::key_claims_by_text(&pool)
-        .await
-        .unwrap();
+    // it. The claim's own key would refuse it, so that row alone has another.
+    sqlx::raw_sql(
+        r#"ALTER TABLE morpholog.claims ALTER COLUMN arguments_hash SET EXPRESSION AS (
+               CASE WHEN arguments @> '[{"value": "abc"}]' THEN morpholog.claim_digest(arguments)
+                    ELSE morpholog.claim_key_v1(arguments) END)"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let corrupted = sqlx::query(
         "UPDATE morpholog.claims
             SET arguments = jsonb_set(arguments, '{3,value}', '\"abc\"')

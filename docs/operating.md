@@ -153,6 +153,8 @@ on the live database.
    view of another role when the owner migrates. Save and drop what it
    names, migrate, and make it again; for another role's view, run
    `migrate` as a superuser instead.
+   A process of v0.0.26 that was left running can save no claim after it,
+   but it can still retract one and emit an intent: stop them all first.
 6. When the release notes name a new least-privilege role:
    `morpholog init --skip-if-exists --least-privilege --role-prefix <prefix> --database-url "$DATABASE_URL"`
    with the deployment's own prefix. It creates and records only the
