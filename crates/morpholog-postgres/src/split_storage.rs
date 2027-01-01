@@ -1,0 +1,426 @@
+//! A predicate split by one field, and brought back: nothing is lost, the
+//! lists say where every claim is, and what the record decides is as it was.
+//!
+//! The attacker capability modelled is none: an operator, and the roles the
+//! database gives an application. `DATABASE_URL`-gated.
+
+use morpholog_core::{PreparedProgram, Transition};
+use morpholog_test_support::subj;
+use sqlx::PgPool;
+
+use crate::storage::{move_predicate_holding, split_predicate};
+use crate::{LockPolicy, PgError, PgProgram, PgProposalOutcome, Proposal, propose_against_pg};
+
+const DESK: &str = "program desk
+predicate Placed(order: Subject, contract: Subject, trader: Subject)
+    unique by (order)
+predicate Halted(contract: Subject)
+transformation place(order, contract, trader):
+    require trading: not Halted(contract)
+    require unused: not Placed(order, _, _)
+    admit Placed(order, contract, trader)
+transformation cancel(order):
+    bind Placed(order, contract, trader)
+    retract Placed(order, contract, trader)
+transformation halt(contract):
+    admit Halted(contract)
+invariant one_order_a_trader:
+    (Placed(a, contract, trader) and Placed(b, contract, trader)) implies a = b
+";
+
+fn programme(source: &str) -> PreparedProgram {
+    PreparedProgram::new(morpholog_surface::parse_program(source).expect("parses"))
+        .expect("prepares")
+}
+
+struct Desk {
+    pool: PgPool,
+    program: PgProgram,
+}
+
+impl Desk {
+    /// An empty record that knows the programme.
+    async fn empty() -> Self {
+        let url = std::env::var("DATABASE_URL")
+            .expect("DATABASE_URL must be set for these tests (e.g. postgres:///morpholog_dev)");
+        let pool = PgPool::connect(&crate::with_connection_defaults(&url))
+            .await
+            .expect("failed to connect to PostgreSQL test database");
+        crate::testing::reset_database(&pool).await.expect("reset");
+        let desk = Self {
+            pool,
+            program: PgProgram::new(programme(DESK)),
+        };
+        desk.back().await;
+        crate::declare_fields(&desk.pool, &[programme(DESK)], None)
+            .await
+            .expect("declares");
+        desk
+    }
+
+    /// With thirty orders in ten contracts.
+    async fn trading() -> Self {
+        let desk = Self::empty().await;
+        for n in 0..30 {
+            let (order, contract) = (format!("o{n}"), format!("c{}", n % 10));
+            desk.accepts("place", &[&order, &contract, &format!("t{n}")])
+                .await;
+        }
+        desk
+    }
+
+    async fn act(&self, name: &str, args: &[&str]) -> PgProposalOutcome {
+        let act = Proposal::gateway(&Transition {
+            transformation_name: name.into(),
+            args: args.iter().map(|a| subj(a)).collect(),
+            actor: "desk".into(),
+            decided_at: None,
+        });
+        propose_against_pg(&self.pool, &self.program, &act)
+            .await
+            .expect("runs")
+    }
+
+    async fn accepts(&self, name: &str, args: &[&str]) {
+        let done = self.act(name, args).await;
+        assert!(
+            matches!(done, PgProposalOutcome::Committed { .. }),
+            "{name} {args:?}: {done:?}"
+        );
+    }
+
+    async fn split(&self, listed: &[&str]) -> Result<crate::MovePlan, PgError> {
+        let policy = LockPolicy::default();
+        split_predicate(
+            &self.pool,
+            self.program.prepared(),
+            "Placed",
+            "contract",
+            listed,
+            &policy,
+        )
+        .await
+    }
+
+    async fn back(&self) {
+        let stored = crate::stored_predicates(&self.pool).await.expect("asks");
+        for predicate in stored.into_iter().filter(|s| s.apart) {
+            let policy = LockPolicy::default();
+            crate::move_predicate(&self.pool, &predicate.predicate, false, &policy)
+                .await
+                .expect("comes back");
+        }
+    }
+
+    async fn texts(&self, sql: &str) -> Vec<String> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
+            .fetch_all(&self.pool)
+            .await
+            .expect("asks")
+    }
+
+    async fn run(&self, sql: &str) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+            .execute(&self.pool)
+            .await
+            .expect("runs");
+    }
+
+    async fn claims(&self) -> Vec<String> {
+        self.texts(
+            "SELECT concat_ws(' ', predicate_name, arguments, asserted_in, asserted_at)
+               FROM morpholog.claims ORDER BY 1",
+        )
+        .await
+    }
+
+    /// The list, by name.
+    async fn list(&self) -> String {
+        let found = self
+            .texts("SELECT relname::text FROM pg_class WHERE relname LIKE 'ids\\_of\\_%' AND relkind = 'p'")
+            .await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0].clone()
+    }
+
+    /// The listed fields, after holding every row to a claim and every claim
+    /// to its rows.
+    async fn listed(&self) -> Vec<String> {
+        let list = self.list().await;
+        let fields = self
+            .texts(&format!(
+                "SELECT substring(relid::regclass::text FROM '\\d+$') FROM pg_partition_tree('morpholog.{list}')
+                  WHERE isleaf ORDER BY 1"
+            ))
+            .await;
+        let key = "morpholog.claim_digest(morpholog.value_key_v1";
+        let due = fields
+            .iter()
+            .map(|f| {
+                format!(
+                    "SELECT {f}, {key}(arguments -> {f})), {key}(arguments -> 1)), arguments_hash
+                       FROM morpholog.claims WHERE predicate_name = 'Placed'"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ");
+        let differ = self
+            .texts(&format!(
+                "SELECT x::text FROM ((({due}) EXCEPT ALL TABLE morpholog.{list})
+                            UNION ALL (TABLE morpholog.{list} EXCEPT ALL ({due}))) x"
+            ))
+            .await;
+        assert_eq!(differ, Vec::<String>::new(), "the list is not exact");
+        fields
+    }
+
+    /// Everything the record's schema holds, by kind and name.
+    async fn objects(&self) -> Vec<String> {
+        self.texts(
+            "SELECT concat_ws(' ', relkind, relname) FROM pg_class WHERE relnamespace = 'morpholog'::regnamespace
+             UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE pronamespace = 'morpholog'::regnamespace
+             UNION ALL SELECT 'statistics ' || stxname FROM pg_statistic_ext WHERE stxnamespace = 'morpholog'::regnamespace
+             UNION ALL SELECT 'trigger ' || tgname FROM pg_trigger WHERE NOT tgisinternal
+             ORDER BY 1",
+        )
+        .await
+    }
+}
+
+fn refusal(done: Result<crate::MovePlan, PgError>) -> String {
+    match done {
+        Err(PgError::InvalidState(why)) => why,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// Split, brought back and split again, the claims are the ones there were
+/// and nothing is left behind.
+#[tokio::test]
+async fn a_split_and_its_return_lose_nothing() {
+    let desk = Desk::trading().await;
+    let (claims, objects) = (desk.claims().await, desk.objects().await);
+    let made = |o: &&String| o.contains("claims_of_") || o.contains("ids_of_");
+    assert_eq!(objects.iter().find(made), None, "left by another test");
+    for _ in 0..2 {
+        let moved = desk.split(&["order"]).await.expect("splits");
+        assert!(
+            moved.apart && !moved.there && moved.claims == 30,
+            "{moved:?}"
+        );
+        assert_eq!(desk.claims().await, claims);
+        assert_eq!(desk.listed().await, ["0"]);
+        let used = desk
+            .texts(
+                "SELECT DISTINCT tableoid::regclass::text FROM morpholog.claims WHERE predicate_name = 'Placed'",
+            )
+            .await;
+        assert!(
+            (5..=10).contains(&used.len()),
+            "ten contracts are in {used:?}"
+        );
+        assert!(desk.split(&["order"]).await.expect("splits").there);
+
+        desk.back().await;
+        assert_eq!(desk.claims().await, claims);
+        assert_eq!(desk.objects().await, objects);
+    }
+}
+
+/// From a part of its own, too.
+#[tokio::test]
+async fn a_predicate_apart_can_be_split() {
+    let desk = Desk::trading().await;
+    let claims = desk.claims().await;
+    let policy = LockPolicy::default();
+    crate::move_predicate(&desk.pool, "Placed", true, &policy)
+        .await
+        .expect("moves");
+    desk.split(&["order"]).await.expect("splits");
+    assert_eq!(desk.claims().await, claims);
+    assert_eq!(desk.listed().await, ["0"]);
+    let apart = crate::move_predicate(&desk.pool, "Placed", true, &policy)
+        .await
+        .expect("moves");
+    assert!(!apart.there, "a split part is not one table");
+    assert_eq!(desk.claims().await, claims);
+    desk.back().await;
+}
+
+/// The same acts are accepted and refused, by the same rules, and the list
+/// follows each.
+#[tokio::test]
+async fn acts_on_a_split_record_decide_what_they_did() {
+    let acts: [(&str, &[&str]); 7] = [
+        ("place", &["o1", "c5", "t90"]),
+        ("place", &["new", "c5", "t5"]),
+        ("place", &["new", "c5", "t90"]),
+        ("cancel", &["o1"]),
+        ("place", &["o1", "c7", "t1"]),
+        ("halt", &["c7"]),
+        ("place", &["more", "c7", "t91"]),
+    ];
+    let mut told = Vec::new();
+    for split in [false, true] {
+        let desk = Desk::trading().await;
+        if split {
+            desk.split(&["order", "trader"]).await.expect("splits");
+        }
+        let mut outcomes = Vec::new();
+        for (name, args) in acts {
+            outcomes.push(match desk.act(name, args).await {
+                PgProposalOutcome::Committed { .. } => "committed".to_string(),
+                PgProposalOutcome::Rejected {
+                    reason,
+                    rule,
+                    witness,
+                    ..
+                } => format!("{rule:?} {reason} {witness:?}"),
+            });
+            if split {
+                assert_eq!(desk.listed().await, ["0", "2"]);
+            }
+        }
+        let kept = desk
+            .texts("SELECT arguments::text FROM morpholog.claims ORDER BY 1")
+            .await;
+        desk.back().await;
+        told.push((outcomes, kept));
+    }
+    assert!(
+        told[0].0.iter().filter(|o| *o == "committed").count() == 4,
+        "{told:?}"
+    );
+    assert_eq!(told[0], told[1]);
+}
+
+/// Two programmes need different lists. The second adds its own, and what
+/// the first needs stays.
+#[tokio::test]
+async fn a_list_is_added_and_none_is_taken_away() {
+    let desk = Desk::trading().await;
+    desk.split(&[]).await.expect("splits");
+    for (wanted, held) in [
+        (vec!["trader"], vec!["2"]),
+        (vec!["order"], vec!["0", "2"]),
+        (vec!["trader"], vec!["0", "2"]),
+    ] {
+        desk.split(&wanted).await.expect("adds");
+        assert_eq!(desk.listed().await, held);
+        desk.accepts(
+            "place",
+            &[
+                &format!("after {wanted:?} {held:?}"),
+                "c3",
+                &format!("{held:?}{wanted:?}"),
+            ],
+        )
+        .await;
+        assert_eq!(desk.listed().await, held);
+    }
+    desk.back().await;
+}
+
+/// What a split cannot keep is refused before anything changes.
+#[tokio::test]
+async fn a_split_refuses_what_it_cannot_keep() {
+    let desk = Desk::trading().await;
+    desk.run(
+        "CREATE UNIQUE INDEX theirs ON morpholog.claims_shared ((arguments -> 0)) WHERE predicate_name = 'Placed'",
+    )
+    .await;
+    let why = refusal(desk.split(&["order"]).await);
+    assert!(why.contains("unique index theirs"), "{why}");
+    desk.run("DROP INDEX morpholog.theirs").await;
+
+    desk.split(&["order"]).await.expect("splits");
+    let policy = LockPolicy::default();
+    let by_trader = split_predicate(
+        &desk.pool,
+        desk.program.prepared(),
+        "Placed",
+        "trader",
+        &[],
+        &policy,
+    );
+    let why = refusal(by_trader.await);
+    assert!(why.contains("split by another field"), "{why}");
+
+    // Put on one part, it would be lost with it.
+    let part = desk
+        .texts("SELECT min(relid::regclass::text) FROM pg_partition_tree('morpholog.claims') WHERE isleaf AND level = 2")
+        .await;
+    desk.run(&format!(
+        "CREATE INDEX on_one ON {} (asserted_at);
+         CREATE FUNCTION public.told_of() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+         CREATE TRIGGER telling AFTER INSERT ON {} FOR EACH ROW EXECUTE FUNCTION public.told_of()",
+        part[0], part[0]
+    ))
+    .await;
+    let why = refusal(crate::move_predicate(&desk.pool, "Placed", false, &policy).await);
+    assert!(
+        why.contains("index on_one") && why.contains("trigger telling"),
+        "{why}"
+    );
+    desk.run(&format!(
+        "DROP INDEX morpholog.on_one; DROP TRIGGER telling ON {}; DROP FUNCTION public.told_of()",
+        part[0]
+    ))
+    .await;
+    desk.back().await;
+}
+
+/// A predicate nobody declared, or declared otherwise, would have every part
+/// read by the first act that brings it.
+#[tokio::test]
+async fn a_split_asks_for_the_fields_declared_here() {
+    let desk = Desk::empty().await;
+    desk.split(&["order"]).await.expect("an empty one splits");
+    desk.back().await;
+    desk.run(
+        "UPDATE morpholog.claim_fields SET replaced_at = now() WHERE predicate_name = 'Placed'",
+    )
+    .await;
+    let why = refusal(desk.split(&["order"]).await);
+    assert!(why.contains("is not declared in this database"), "{why}");
+    for (predicate, by, says) in [
+        ("Nobody", "contract", "keeps no claims of `Nobody`"),
+        ("Placed", "nothing", "has no field `nothing`"),
+    ] {
+        let policy = LockPolicy::default();
+        let asked = split_predicate(
+            &desk.pool,
+            desk.program.prepared(),
+            predicate,
+            by,
+            &[],
+            &policy,
+        );
+        let why = refusal(asked.await);
+        assert!(why.contains(says), "{why}");
+    }
+}
+
+/// Stopped when all is done but the commit, a split has changed nothing.
+#[tokio::test]
+async fn a_split_that_is_stopped_changes_nothing() {
+    let desk = Desk::trading().await;
+    let (claims, objects) = (desk.claims().await, desk.objects().await);
+    let to = crate::storage::Place::Split(crate::split::Split {
+        by: 1,
+        listed: [0].into(),
+    });
+    let policy = LockPolicy::default();
+    let (done, ready) = tokio::sync::oneshot::channel();
+    let cut = move_predicate_holding(&desk.pool, "Placed", &to, &policy, async || {
+        done.send(()).expect("waits");
+        std::future::pending::<()>().await;
+    });
+    tokio::select! {
+        ended = cut => panic!("it did not wait: {ended:?}"),
+        _ = ready => {}
+    }
+    assert_eq!(desk.claims().await, claims);
+    assert_eq!(desk.objects().await, objects);
+    desk.accepts("place", &["next", "c1", "t99"]).await;
+}

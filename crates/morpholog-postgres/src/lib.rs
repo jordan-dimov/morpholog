@@ -22,6 +22,8 @@ mod independent_cases;
 #[cfg(test)]
 mod move_race;
 #[cfg(test)]
+mod split_storage;
+#[cfg(test)]
 mod unique_key_race;
 
 pub use sql_views::{
@@ -88,6 +90,7 @@ mod scope_differential;
 mod score;
 mod signing;
 mod snapshots;
+mod split;
 mod sql_quote;
 mod storage;
 mod transact;

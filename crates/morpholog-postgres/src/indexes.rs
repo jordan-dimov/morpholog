@@ -41,7 +41,7 @@ use crate::compiled::{IndexSpec, SEEK_REPRESENTATION, StatisticsSpec};
 use crate::error::{PgError, classify, classify_checked_query};
 use crate::program::PgProgram;
 use crate::sql_quote::quote_ident;
-use crate::storage::{Parts, parts};
+use crate::storage::{Parts, Place, parts};
 
 /// One advisory lock for index reconciliation on the claims table.
 const RECONCILE_LOCK_KEY: i64 = 0x4d4f_5250_4849_4458;
@@ -685,6 +685,11 @@ impl Prospective {
         for (digest, identities) in &self.required {
             if let Some(positions) = self.position_of.get(digest) {
                 let part = match self.predicate_of.get(digest) {
+                    // Its indexes have no condition, so PostgreSQL
+                    // estimates from them.
+                    Some(predicate) if matches!(parts.place(predicate), Place::Split(_)) => {
+                        continue;
+                    }
                     Some(predicate) => parts.holding(predicate),
                     None => crate::compiled::SHARED_PART,
                 };
