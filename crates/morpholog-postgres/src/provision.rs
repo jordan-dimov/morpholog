@@ -57,10 +57,20 @@ async fn initialise(
         return Ok(InitOutcome::AlreadyInitialised);
     }
     crate::migrations::refuse_beside_the_derived_cache(&mut tx).await?;
+    let path = sqlx::query_scalar!(r#"SELECT current_setting('search_path') AS "path!""#)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(classify)?;
     // The file records the baseline, so the fresh schema says it is at
     // the head.
     sqlx::raw_sql(SCHEMA_SQL)
         .execute(&mut *tx)
+        .await
+        .map_err(classify)?;
+    // The file sets it for the session, and the connection goes back to the
+    // caller's pool.
+    sqlx::query_scalar!("SELECT set_config('search_path', $1, false)", path)
+        .fetch_one(&mut *tx)
         .await
         .map_err(classify)?;
     if let Some((actor, login)) = root {
