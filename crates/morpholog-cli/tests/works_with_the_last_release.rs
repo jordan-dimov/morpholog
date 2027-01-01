@@ -1,6 +1,7 @@
 //! What the last release left behind, under this build, and the way back:
-//! its generated client, its programmes, its database, and its own binary
-//! on a database this build has migrated.
+//! its generated client, its programmes, its database, and its own binary,
+//! on its own database with this build's client and on one this build has
+//! migrated.
 //!
 //! Before 0.1.0 a release may break one of these. The break is then
 //! written into the test that found it, and into the release notes.
@@ -30,6 +31,9 @@ const RELEASE: &str = "v0.0.26";
 /// its programmes are the ones that were shipped.
 const COMMIT: &str = "63dbb2b7eb26afdbd554e0d82fdd92278c348919";
 
+/// The ledger, in the release's `examples/`.
+const LEDGER: &str = "03_double_entry_ledger/ledger.morph";
+
 /// The release's assets, as published: architecture, OS, target triple
 /// and the archive's sha256.
 const ASSETS: &[(&str, &str, &str, &str)] = &[
@@ -53,7 +57,7 @@ const ASSETS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-/// The application's side, on the client the release generated: one call
+/// The application's side, on a client one of the two generated: one call
 /// at a time, through a session and through `serve`. Each way commits an
 /// entry, is refused the same entry by a gate and an unbalanced one by a
 /// rule, and reads the first back.
@@ -121,7 +125,8 @@ fn release() -> Option<(PathBuf, PathBuf)> {
 fn fetch_examples() -> Option<PathBuf> {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let kept = tmp.join(format!("examples-{COMMIT}"));
-    if !kept.exists() {
+    // A file, not the folder: the cache CI restores has folders emptied.
+    if !kept.join(LEDGER).exists() {
         let own = tempfile::TempDir::new_in(tmp).unwrap();
         let git = |args: &[&str]| {
             Command::new("git")
@@ -140,6 +145,9 @@ fn fetch_examples() -> Option<PathBuf> {
             return None;
         }
         assert!(git(&["checkout", "-q", COMMIT, "--", "examples"]));
+        if kept.exists() {
+            std::fs::remove_dir_all(&kept).unwrap();
+        }
         std::fs::rename(own.path().join("examples"), &kept).unwrap();
     }
     Some(kept)
@@ -187,7 +195,7 @@ impl Deployment {
         let url = common::with_database(&base, &name);
         let deployment = Self {
             old: old.clone(),
-            ledger: examples.join("03_double_entry_ledger/ledger.morph"),
+            ledger: examples.join(LEDGER),
             admin,
             name,
             url,
@@ -290,9 +298,9 @@ impl Drop for Served {
     }
 }
 
-async fn serve(ledger: &Path, url: &str, socket: &Path) -> Served {
+async fn serve(binary: &Path, ledger: &Path, url: &str, socket: &Path) -> Served {
     let hash = json_of(
-        &Command::new(new())
+        &Command::new(binary)
             .arg("hash")
             .arg(ledger)
             .output()
@@ -301,7 +309,7 @@ async fn serve(ledger: &Path, url: &str, socket: &Path) -> Served {
     let uid = std::fs::metadata(socket.parent().unwrap()).unwrap().uid();
     let login = common::session_user(url).await;
     let mut served = Served(
-        Command::new(new())
+        Command::new(binary)
             .arg("serve")
             .arg(ledger)
             .args(["--expect-hash", hash["hash"].as_str().unwrap()])
@@ -324,51 +332,72 @@ async fn serve(ledger: &Path, url: &str, socket: &Path) -> Served {
     served
 }
 
-/// A known break until a client accepts later patches: it names the one
-/// version it works with. So under another version it must be refused for
-/// that, and the rest is tried with that one line changed.
+/// Whether a client that names one version is to accept the binary of
+/// another: from 0.1.0, any patch of its minor release.
+fn accepts(named: &str, binary: &str) -> bool {
+    let series = |version: &str| version.rsplit_once('.').map(|(s, _)| s.to_string());
+    named == binary || (series(named) == series(binary) && !named.starts_with("0.0."))
+}
+
+/// An application on the client `maker` generates, and `binary` under it,
+/// of version `used`. Where the client is to refuse that version, it must
+/// say so, and the rest is tried with that one line changed.
+async fn an_application_runs(d: &Deployment, maker: &Path, binary: &Path, used: &str) {
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let out = dir.path().to_str().unwrap();
+    text_of(&d.on_ledger(maker, &["generate", "python-client", "--out", out]));
+    let socket = dir.path().join("serve.sock");
+    let _served = serve(binary, &d.ledger, &d.url, &socket).await;
+    let application = || {
+        Command::new("python3")
+            .args(["-I", "-B", "-c", APPLICATION, out])
+            .arg(&d.ledger)
+            .arg(&d.url)
+            .arg(binary)
+            .arg(&socket)
+            .output()
+            .expect("python3 runs the application")
+    };
+
+    // Not always its maker's version: from 0.1.0, the first of the series.
+    let package = dir.path().join("morpholog_client/__init__.py");
+    let source = std::fs::read_to_string(&package).unwrap();
+    let (before, rest) = source.split_once("\nMORPHOLOG_VERSION = \"").unwrap();
+    let (named, after) = rest.split_once('"').unwrap();
+    if !accepts(named, used) {
+        let refused = application();
+        let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(
+            !refused.status.success() && why.contains(named) && why.contains(used),
+            "{why}"
+        );
+        let moved = format!("{before}\nMORPHOLOG_VERSION = \"{used}\"{after}");
+        std::fs::write(&package, moved).unwrap();
+    }
+    assert_eq!(text_of(&application()).trim(), "used three ways");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn an_application_keeps_the_client_the_release_generated() {
     let Some(d) = Deployment::new("client").await else {
         return;
     };
     d.migrates();
-    let dir = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()
-        .unwrap();
-    let out = dir.path().to_str().unwrap();
-    text_of(&d.on_ledger(&d.old, &["generate", "python-client", "--out", out]));
-    let socket = dir.path().join("serve.sock");
-    let _served = serve(&d.ledger, &d.url, &socket).await;
-    let application = || {
-        Command::new("python3")
-            .args(["-I", "-B", "-c", APPLICATION, out])
-            .arg(&d.ledger)
-            .args([&d.url, common::bin()])
-            .arg(&socket)
-            .output()
-            .expect("python3 runs the application")
-    };
+    an_application_runs(&d, &d.old, new(), env!("CARGO_PKG_VERSION")).await;
+    d.drop_it().await;
+}
 
-    let (made_by, this) = (&RELEASE[1..], env!("CARGO_PKG_VERSION"));
-    if made_by != this {
-        let refused = application();
-        let why = String::from_utf8_lossy(&refused.stderr).into_owned();
-        assert!(
-            !refused.status.success() && why.contains(made_by) && why.contains(this),
-            "{why}"
-        );
-        let package = dir.path().join("morpholog_client/__init__.py");
-        let source = std::fs::read_to_string(&package).unwrap();
-        let (stamp, moved) = (
-            format!("MORPHOLOG_VERSION = \"{made_by}\""),
-            format!("MORPHOLOG_VERSION = \"{this}\""),
-        );
-        assert_eq!(source.matches(&stamp).count(), 1);
-        std::fs::write(&package, source.replace(&stamp, &moved)).unwrap();
-    }
-    assert_eq!(text_of(&application()).trim(), "used three ways");
+/// Going back: the application has this build's client, and the release's
+/// binary is put under it again.
+#[tokio::test(flavor = "current_thread")]
+async fn an_application_keeps_this_builds_client_when_the_binary_goes_back() {
+    let Some(d) = Deployment::new("goes_back").await else {
+        return;
+    };
+    an_application_runs(&d, new(), &d.old, &RELEASE[1..]).await;
     d.drop_it().await;
 }
 
