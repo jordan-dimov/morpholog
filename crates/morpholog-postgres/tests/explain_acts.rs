@@ -17,9 +17,8 @@ use morpholog_core::{
 };
 use morpholog_postgres::{
     PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome, Proposal,
-    explain_acts_against_pg, explain_against_pg, propose_against_pg,
-    propose_against_pg_with_rejection_state, propose_all_against_pg,
-    propose_all_against_pg_explaining,
+    explain_acts_against_pg, explain_against_pg, propose_against_pg, propose_against_pg_explaining,
+    propose_all_against_pg, propose_all_against_pg_explaining,
 };
 use morpholog_surface::parse_program;
 use morpholog_test_support::differential::{normalize_uuids, sample_args, sample_state};
@@ -154,6 +153,23 @@ fn apart_from_its_run(explanation: &Explanation) -> String {
     }
 }
 
+/// One act refused, with its explanation.
+async fn refused(pool: &PgPool, pg: &PgProgram, act: &Proposal) -> (Blamed, Explanation) {
+    let outcome = propose_against_pg_explaining(pool, pg, act).await.unwrap();
+    let PgProposalOutcome::Rejected {
+        witness,
+        compared,
+        compared_branches,
+        explanation,
+        ..
+    } = outcome
+    else {
+        panic!("the act is refused");
+    };
+    let explanation = explanation.expect("asked for");
+    ((witness, compared, compared_branches), *explanation)
+}
+
 /// What a refusal blames: the bindings and the values compared.
 type Blamed = (Vec<WitnessBinding>, Option<Compared>, Vec<Compared>);
 
@@ -175,7 +191,8 @@ fn blamed(explanation: &Explanation) -> Blamed {
 
 /// Explain, then transact the same acts on the same record: the two
 /// stop at the same act for the same rule, blaming the same bindings and
-/// values, or both admit every act.
+/// values, or both admit every act. A refused act sent alone, not as a
+/// batch, says the same again.
 async fn agree(pool: &PgPool, pg: &PgProgram, acts: &[Proposal]) -> Vec<Explanation> {
     let explained = explain(pool, pg, acts).await;
     match propose_all_against_pg_explaining(pool, pg, acts)
@@ -205,6 +222,11 @@ async fn agree(pool: &PgPool, pg: &PgProgram, acts: &[Proposal]) -> Vec<Explanat
             let explanation = explanation.expect("asked for");
             assert_eq!(blamed(&explanation), (witness, compared, compared_branches));
             assert_eq!(apart_from_its_run(&explanation), apart_from_its_run(last));
+            if let [alone] = acts {
+                let (blames, explanation) = refused(pool, pg, alone).await;
+                assert_eq!(blamed(&explanation), blames);
+                assert_eq!(apart_from_its_run(&explanation), apart_from_its_run(last));
+            }
         }
     }
     explained
@@ -513,12 +535,7 @@ transformation ship(ref):
             assert!(matches!(added, PgAtomicOutcome::Committed { .. }));
         }
         let explained = explain_against_pg(&pool, &pg, &ship).await.unwrap();
-        let refusal = propose_against_pg_with_rejection_state(&pool, &pg, &ship)
-            .await
-            .unwrap();
-        let refused = refusal
-            .explanation(pg.prepared(), &shipping)
-            .expect("the shipment is refused");
+        let (_, refused) = refused(&pool, &pg, &ship).await;
         assert_eq!(refused_by(&explained).as_deref(), Some("all_small"));
         assert!(!blamed(&explained).0.is_empty());
         assert_eq!(blamed(&explained), blamed(&refused), "admitted {order:?}");
@@ -565,14 +582,7 @@ transformation order(part, qty: Decimal):
     let explained = explain(&pool, &pg, std::slice::from_ref(&order))
         .await
         .remove(0);
-    let refusal = propose_against_pg_with_rejection_state(&pool, &pg, &order)
-        .await
-        .unwrap();
-    let PgProposalOutcome::Rejected { witness, .. } = &refusal.outcome else {
-        panic!("the order is refused");
-    };
-    let decided_with = witness.clone();
-    let refused = refusal.explanation(pg.prepared(), &ordering).unwrap();
+    let ((decided_with, ..), refused) = refused(&pool, &pg, &order).await;
 
     let gate_of = |explanation: &Explanation| match &explanation.verdict {
         Verdict::Rejected(Rejection::Gate(gate)) => gate.clone(),
@@ -597,6 +607,12 @@ transformation order(part, qty: Decimal):
     let ticketed = &told.also_refused[0].witness;
     assert_eq!(drawn(ticketed, "first"), drawn(&decided_with, "first"));
     assert_ne!(drawn(ticketed, "second"), drawn(ticketed, "first"));
+
+    let unasked = propose_against_pg(&pool, &pg, &order).await.unwrap();
+    let PgProposalOutcome::Rejected { explanation, .. } = unasked else {
+        panic!("the act is refused");
+    };
+    assert_eq!(explanation, None);
 }
 
 /// A batch asked to explain itself decides and records as one not asked.
@@ -796,19 +812,13 @@ transformation open(day):
     assert!(matches!(joined, PgAtomicOutcome::Committed { .. }));
     let explained = agree(&pool, &pg, std::slice::from_ref(&open)).await;
     names(&explained[0], "ann");
-    let refusal = propose_against_pg_with_rejection_state(&pool, &pg, &open)
-        .await
-        .unwrap();
-    let refused = refusal.explanation(pg.prepared(), &opening).unwrap();
-    names(&refused, "ann");
-    assert_eq!(blamed(&refused), blamed(&explained[0]));
 
     let PgProposalOutcome::Rejected { witness, .. } =
         propose_against_pg(&pool, &pg, &open).await.unwrap()
     else {
         panic!("the gate refuses");
     };
-    assert_eq!(witness, blamed(&refused).0);
+    assert_eq!(witness, blamed(&explained[0]).0);
     // Every refusal above is recorded with the member in its witness.
     let recorded: (i64, i64) = sqlx::query_as(
         "SELECT count(*), count(*) FILTER (WHERE witness::text LIKE '%ann%')

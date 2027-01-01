@@ -718,6 +718,7 @@ pub morpholog_postgres::PgProposalOutcome::Committed::transition_id: uuid::Uuid
 pub morpholog_postgres::PgProposalOutcome::Rejected
 pub morpholog_postgres::PgProposalOutcome::Rejected::compared: core::option::Option<morpholog_core::propose::Compared>
 pub morpholog_postgres::PgProposalOutcome::Rejected::compared_branches: alloc::vec::Vec<morpholog_core::propose::Compared>
+pub morpholog_postgres::PgProposalOutcome::Rejected::explanation: core::option::Option<alloc::boxed::Box<morpholog_core::explain::Explanation>>
 pub morpholog_postgres::PgProposalOutcome::Rejected::reason: alloc::string::String
 pub morpholog_postgres::PgProposalOutcome::Rejected::refused_by: morpholog_postgres::RefusedBy
 pub morpholog_postgres::PgProposalOutcome::Rejected::rule: core::option::Option<alloc::string::String>
@@ -2494,20 +2495,6 @@ impl core::marker::Unpin for morpholog_postgres::RejectionRow
 impl core::marker::UnsafeUnpin for morpholog_postgres::RejectionRow
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::RejectionRow
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::RejectionRow
-pub struct morpholog_postgres::RejectionStateOutcome
-pub morpholog_postgres::RejectionStateOutcome::decided_at: jiff::timestamp::Timestamp
-pub morpholog_postgres::RejectionStateOutcome::drawn_subjects: alloc::vec::Vec<morpholog_core::ir::Subject>
-pub morpholog_postgres::RejectionStateOutcome::outcome: morpholog_postgres::PgProposalOutcome
-pub morpholog_postgres::RejectionStateOutcome::rejection_state: core::option::Option<morpholog_core::state::State>
-impl morpholog_postgres::RejectionStateOutcome
-pub fn morpholog_postgres::RejectionStateOutcome::explanation(&self, &morpholog_core::prepared::PreparedProgram, &morpholog_core::propose::Transition) -> core::option::Option<morpholog_core::explain::Explanation>
-impl core::marker::Freeze for morpholog_postgres::RejectionStateOutcome
-impl core::marker::Send for morpholog_postgres::RejectionStateOutcome
-impl core::marker::Sync for morpholog_postgres::RejectionStateOutcome
-impl core::marker::Unpin for morpholog_postgres::RejectionStateOutcome
-impl core::marker::UnsafeUnpin for morpholog_postgres::RejectionStateOutcome
-impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::RejectionStateOutcome
-impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::RejectionStateOutcome
 pub struct morpholog_postgres::RenderedViews
 pub morpholog_postgres::RenderedViews::base_view_count: usize
 pub morpholog_postgres::RenderedViews::derived_view_count: usize
@@ -3237,8 +3224,8 @@ pub async fn morpholog_postgres::plan_indexes(&sqlx_postgres::PgPool, &[&morphol
 pub async fn morpholog_postgres::process_one_outbox_row<D>(&sqlx_postgres::PgPool, &str, &str, core::time::Duration, &D, core::option::Option<&morpholog_postgres::CompensationSpec>, jiff::timestamp::Timestamp) -> core::result::Result<morpholog_postgres::ProcessOutcome, morpholog_postgres::PgError> where D: morpholog_postgres::Deliverer
 pub async fn morpholog_postgres::program_misfits(impl sqlx_postgres::PgExecutor<'_>, &morpholog_core::prepared::PreparedProgram) -> core::result::Result<alloc::vec::Vec<morpholog_postgres::Misfit>, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::propose_against_pg(&sqlx_postgres::PgPool, &morpholog_postgres::PgProgram, &morpholog_postgres::Proposal) -> core::result::Result<morpholog_postgres::PgProposalOutcome, morpholog_postgres::PgError>
+pub async fn morpholog_postgres::propose_against_pg_explaining(&sqlx_postgres::PgPool, &morpholog_postgres::PgProgram, &morpholog_postgres::Proposal) -> core::result::Result<morpholog_postgres::PgProposalOutcome, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::propose_against_pg_timed(&sqlx_postgres::PgPool, &morpholog_postgres::PgProgram, &morpholog_postgres::Proposal) -> core::result::Result<morpholog_postgres::TimedProposalOutcome, morpholog_postgres::PgError>
-pub async fn morpholog_postgres::propose_against_pg_with_rejection_state(&sqlx_postgres::PgPool, &morpholog_postgres::PgProgram, &morpholog_postgres::Proposal) -> core::result::Result<morpholog_postgres::RejectionStateOutcome, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::propose_against_pg_with_trace(&sqlx_postgres::PgPool, &morpholog_postgres::PgProgram, &morpholog_postgres::Proposal) -> core::result::Result<morpholog_postgres::PgTracedOutcome, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::propose_all_against_pg(&sqlx_postgres::PgPool, &morpholog_postgres::PgProgram, &[morpholog_postgres::Proposal]) -> core::result::Result<morpholog_postgres::PgAtomicOutcome, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::propose_all_against_pg_explaining(&sqlx_postgres::PgPool, &morpholog_postgres::PgProgram, &[morpholog_postgres::Proposal]) -> core::result::Result<morpholog_postgres::PgAtomicOutcome, morpholog_postgres::PgError>

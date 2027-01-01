@@ -185,14 +185,8 @@ async fn decide_all(
         let written = match decided {
             Ok(written) => written,
             Err(refused) => {
-                let explanation = explaining.then(|| {
-                    Box::new(prepared.explain_refusal(
-                        transition,
-                        refused.state.as_ref().unwrap_or(&state),
-                        &refused.reason,
-                        &mut draws.and_more(),
-                    ))
-                });
+                let explanation =
+                    explaining.then(|| refused.explanation(prepared, transition, &state, &draws));
                 let (reason, at) = (&refused.reason, (row, explanation));
                 return refuse(pool, tx, transformation, transition, reason, at).await;
             }

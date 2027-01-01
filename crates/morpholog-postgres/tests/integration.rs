@@ -2336,7 +2336,7 @@ async fn a_refusal_is_explained_by_the_draws_that_refused() {
     use morpholog_core::ir_builder::{
         assert_, claim, let_new_subject, params, predicate, program, require, transformation, var,
     };
-    use morpholog_postgres::{PgProposalOutcome, RejectionStateOutcome};
+    use morpholog_postgres::PgProposalOutcome;
 
     let pool = test_pool().await;
     reset_db(&pool).await;
@@ -2358,52 +2358,32 @@ async fn a_refusal_is_explained_by_the_draws_that_refused() {
         .build();
     let pg = common::pg_program(p.clone());
     let transition = common::test_transition(&t, vec![]);
-    let RejectionStateOutcome {
-        outcome,
-        rejection_state,
-        drawn_subjects,
-        decided_at,
-    } = morpholog_postgres::propose_against_pg_with_rejection_state(
+    let PgProposalOutcome::Rejected {
+        witness,
+        explanation: Some(explanation),
+        ..
+    } = morpholog_postgres::propose_against_pg_explaining(
         &pool,
         &pg,
         &common::attested(&transition),
     )
     .await
-    .unwrap();
-    assert!(matches!(outcome, PgProposalOutcome::Rejected { .. }));
-    assert_eq!(drawn_subjects.len(), 1, "the refusing execution drew once");
-    let refused = RejectionStateOutcome {
-        outcome,
-        rejection_state,
-        drawn_subjects: drawn_subjects.clone(),
-        decided_at,
+    .unwrap()
+    else {
+        panic!("a refusal is explained");
     };
-    let replayed = refused
-        .explanation(pg.prepared(), &transition)
-        .expect("a refusal is explained");
-    let state = refused
-        .rejection_state
-        .expect("a refusal carries its state");
-    let rendered = format!("{replayed:?}");
-    assert!(rendered.contains(drawn_subjects[0].as_str()), "{rendered}");
-    // The replay is exactly the explanation of the refusing execution's
-    // own inputs: its state, its draws in order, and its decision time.
-    let at_refusal = morpholog_core::Transition {
-        decided_at: Some(decided_at),
-        ..transition.clone()
+    let [drawn] = &witness[..] else {
+        panic!("the gate read one subject: {witness:?}");
     };
-    let direct =
-        pg.prepared()
-            .explain(&at_refusal, &state, &mut drawn_subjects.clone().into_iter());
-    assert_eq!(replayed, direct);
-    let rerun = morpholog_test_support::explain(
-        &p,
-        &transition,
-        &state,
-        &mut morpholog_postgres::runtime_subjects(),
-    );
-    assert!(
-        !format!("{rerun:?}").contains(drawn_subjects[0].as_str()),
-        "a run with new subjects describes another execution"
-    );
+    let morpholog_core::Verdict::Rejected(morpholog_core::Rejection::Gate(gate)) =
+        &explanation.verdict
+    else {
+        panic!("the gate refuses: {explanation:?}");
+    };
+    assert_eq!(gate.witness, witness);
+    let EvalValue::Subject(drawn) = &drawn.value else {
+        panic!("a subject was drawn: {drawn:?}");
+    };
+    let missing = &gate.directly_missing_claims[0].rendered;
+    assert!(missing.contains(drawn.as_str()), "{missing}");
 }

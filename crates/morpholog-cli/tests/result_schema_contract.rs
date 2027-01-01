@@ -255,6 +255,7 @@ fn rejected_outcome() -> PgProposalOutcome {
         witness: Vec::new(),
         compared: None,
         compared_branches: Vec::new(),
+        explanation: None,
         refused_by: morpholog_postgres::RefusedBy::Invariant,
     }
 }
@@ -278,6 +279,7 @@ fn rejected_with_witness_outcome() -> PgProposalOutcome {
         witness: witness_sample(),
         compared: None,
         compared_branches: Vec::new(),
+        explanation: None,
         refused_by: morpholog_postgres::RefusedBy::Invariant,
     }
 }
@@ -389,6 +391,7 @@ fn a_refusal_by_a_named_gate_names_its_parameters_as_pinned() {
         witness: Vec::new(),
         compared: None,
         compared_branches: Vec::new(),
+        explanation: None,
         refused_by,
     };
     let enriched = |outcome: &PgProposalOutcome| {
@@ -442,6 +445,7 @@ fn run_outcomes_serialize_as_pinned() {
             witness: gate_witness_sample(),
             compared: None,
             compared_branches: Vec::new(),
+            explanation: None,
             refused_by: morpholog_postgres::RefusedBy::Gate,
         }),
     );
@@ -457,6 +461,7 @@ fn run_outcomes_serialize_as_pinned() {
             witness: vec![item],
             compared: None,
             compared_branches: Vec::new(),
+            explanation: None,
             refused_by: morpholog_postgres::RefusedBy::Gate,
         }),
     );
@@ -469,6 +474,7 @@ fn run_outcomes_serialize_as_pinned() {
             witness: gate_witness_sample(),
             compared: Some(compared_sample()),
             compared_branches: Vec::new(),
+            explanation: None,
             refused_by: morpholog_postgres::RefusedBy::Gate,
         }),
     );
@@ -487,6 +493,7 @@ fn run_outcomes_serialize_as_pinned() {
                 right: EvalValue::Decimal(Decimal::from(10)),
             }),
             compared_branches: Vec::new(),
+            explanation: None,
             refused_by: morpholog_postgres::RefusedBy::Gate,
         }),
     );
@@ -499,6 +506,7 @@ fn run_outcomes_serialize_as_pinned() {
             witness: gate_witness_sample(),
             compared: None,
             compared_branches: compared_branches_sample(),
+            explanation: None,
             refused_by: morpholog_postgres::RefusedBy::Gate,
         }),
     );
@@ -726,6 +734,7 @@ fn traced_run(
                 },
                 Outcome::Rejected { reason } => PgProposalOutcome::Rejected {
                     reason: reason.to_string(),
+                    explanation: None,
                     refused_by: match &reason {
                         RejectionReason::Invariant { .. } => {
                             morpholog_postgres::RefusedBy::Invariant
@@ -1835,13 +1844,15 @@ fn composite_envelopes_serialize_as_pinned() {
     );
     assert_golden(
         "rejected_with_explanation.json",
-        &to_value(&morpholog_cli::envelopes::RejectedWithExplanation::new(
-            "invariant `no_flagged_accounts` violated",
-            Some("no_flagged_accounts"),
-            &[],
-            (None, &[]),
-            explanation,
-        )),
+        &to_value(&PgProposalOutcome::Rejected {
+            reason: "invariant `no_flagged_accounts` violated".to_string(),
+            rule: Some("no_flagged_accounts".to_string()),
+            witness: vec![],
+            compared: None,
+            compared_branches: vec![],
+            explanation: Some(Box::new(explanation)),
+            refused_by: morpholog_postgres::RefusedBy::Invariant,
+        }),
     );
     // A rejection with both an explanation and a witness.
     let explanation = explain(
@@ -1852,13 +1863,15 @@ fn composite_envelopes_serialize_as_pinned() {
     );
     assert_golden(
         "rejected_with_explanation_and_witness.json",
-        &to_value(&morpholog_cli::envelopes::RejectedWithExplanation::new(
-            "invariant `no_flagged_accounts` violated",
-            Some("no_flagged_accounts"),
-            &witness_sample(),
-            (None, &[]),
-            explanation,
-        )),
+        &to_value(&PgProposalOutcome::Rejected {
+            reason: "invariant `no_flagged_accounts` violated".to_string(),
+            rule: Some("no_flagged_accounts".to_string()),
+            witness: witness_sample(),
+            compared: None,
+            compared_branches: vec![],
+            explanation: Some(Box::new(explanation)),
+            refused_by: morpholog_postgres::RefusedBy::Invariant,
+        }),
     );
     // Each traced golden below is one real run, and together they reach
     // every arm of the trace union.
@@ -1931,6 +1944,7 @@ fn composite_envelopes_serialize_as_pinned() {
         witness: witness_sample(),
         compared: Some(compared_sample()),
         compared_branches: Vec::new(),
+        explanation: None,
         refused_by: morpholog_postgres::RefusedBy::Gate,
     });
     batch_compared["row"] = serde_json::json!(3);
