@@ -304,7 +304,7 @@ async fn the_work_is_the_touched_cases_however_large_the_record() {
                 effective: &effective,
                 keys: &keys,
             };
-            let (load, binds) = load_sql(&fallback.reads(inv)).unwrap();
+            let (load, binds) = load_sql(&fallback.reads(&inv.name, &inv.plan)).unwrap();
             let loaded = rows_handled_with(&pool, &load, &binds).await;
             assert!(
                 checked < 50.0 && loaded < 50.0,

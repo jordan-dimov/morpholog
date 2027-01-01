@@ -746,6 +746,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["kind", "name", "rule"],
+          "dependentRequired": { "broken_cases": ["broken_in_all"], "broken_in_all": ["broken_cases"] },
           "not": { "description": "A refusal blames one comparison or reports every branch of an `or`, never both.", "required": ["compared", "compared_branches"] },
           "properties": {
             "kind": { "const": "invariant" },
@@ -753,7 +754,9 @@
             "rule": { "type": "string" },
             "witness": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/witness_binding" } },
             "compared": { "$ref": "#/$defs/compared" },
-            "compared_branches": { "$ref": "#/$defs/compared_branches" }
+            "compared_branches": { "$ref": "#/$defs/compared_branches" },
+            "broken_cases": { "description": "The cases this rule fails for, of those admission checked, in the order it meets them: the first is the one above. Absent for a rule that is not an `implies` or a `forall`.", "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/broken_case" } },
+            "broken_in_all": { "description": "How many cases failed, listed or not.", "type": "integer", "minimum": 1 }
           }
         },
         {
@@ -784,6 +787,18 @@
           "type": "array",
           "items": { "$ref": "#/$defs/missing_claim" }
         }
+      }
+    },
+    "broken_case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["case"],
+      "not": { "description": "A case blames one comparison or reports every branch of an `or`, never both.", "required": ["compared", "compared_branches"] },
+      "properties": {
+        "case": { "description": "Which case: every name the left side of the rule binds, with its value. Two cases may have one witness, and never one `case`.", "type": "array", "items": { "$ref": "#/$defs/witness_binding" } },
+        "witness": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/witness_binding" } },
+        "compared": { "$ref": "#/$defs/compared" },
+        "compared_branches": { "$ref": "#/$defs/compared_branches" }
       }
     },
     "missing_claim": {

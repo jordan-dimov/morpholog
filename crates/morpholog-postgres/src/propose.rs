@@ -7,11 +7,11 @@ use crate::program::{ExecutionPlan, PgProgram};
 use crate::sql_quote::quote_literal;
 use crate::txn::{LoginRole, begin_authorised_proposal_tx};
 use morpholog_core::{
-    Admission, ClaimInstance, Compared, Definition, EffectiveDelta, EvalError, EvalValue,
-    Explanation, ImpactPlan, IntentInstance, Invariant, InvariantName, Key, MAX_ELEMENT_KEYS,
-    PredicateName, PreparedProgram, Program, ReadFilter, ReadPlan, RejectionReason, RuleName,
-    StagedDelta, State, Subject, SubjectSource, TraceEntry, TracedProposal, Transformation,
-    TransformationName, Transition, WitnessBinding, execution,
+    Admission, BrokenCases, ClaimInstance, Compared, Definition, EffectiveDelta, EvalError,
+    EvalValue, Explanation, ImpactPlan, IntentInstance, Invariant, InvariantName, Key,
+    MAX_ELEMENT_KEYS, PredicateName, PreparedProgram, Program, ReadFilter, ReadPlan,
+    RejectionReason, RuleName, StagedDelta, State, Subject, SubjectSource, TraceEntry,
+    TracedProposal, Transformation, TransformationName, Transition, WitnessBinding, execution,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -372,7 +372,8 @@ pub(crate) async fn propose_against_pg_run(
 
 /// [`propose_against_pg`] with a pause after the transaction has read the
 /// claims it decides on and before it decides or writes anything,
-/// so a test can commit another proposal in between.
+/// so a test can commit another proposal in between. A refusal is
+/// explained.
 #[cfg(test)]
 pub(crate) async fn propose_against_pg_pausing(
     pool: &PgPool,
@@ -388,7 +389,7 @@ pub(crate) async fn propose_against_pg_pausing(
         transformation,
         &transition,
         false,
-        false,
+        true,
         after_load,
         async || {},
     )
@@ -455,6 +456,7 @@ async fn propose_against_pg_run_pausing(
     let load = elapsed(clock) - begin;
     after_load().await;
 
+    let mut steps = Vec::new();
     let Drawn { decided, draws } = decide_act(
         &mut tx,
         plan,
@@ -462,14 +464,25 @@ async fn propose_against_pg_run_pausing(
         transition,
         &state,
         runtime_subjects(),
-        &mut Vec::new(),
+        &mut steps,
     )
     .await?;
-    let decided = decided.map_err(|refused| {
-        let explanation =
-            explaining.then(|| refused.explanation(prepared, transition, &state, &draws));
-        (refused.reason, explanation)
-    });
+    let decided = match decided {
+        Ok(written) => Ok(written),
+        Err(refused) => {
+            let explanation = if explaining {
+                let (at, steps) = (&state, &steps);
+                Some(
+                    refused
+                        .explanation(&mut tx, plan, prepared, transition, at, &draws, steps)
+                        .await?,
+                )
+            } else {
+                None
+            };
+            Err((refused.reason, explanation))
+        }
+    };
     let kernel = elapsed(clock) - begin - load;
     after_decide().await;
 
@@ -599,28 +612,82 @@ async fn check_in_order(
 }
 
 /// Why an act was refused. `state` is what the reason was read from, when
-/// that is more than the act was decided on.
+/// that is more than the act was decided on, and `written` the change a
+/// rule on the record refused.
 pub(crate) struct Refused {
     pub(crate) reason: RejectionReason,
     state: Option<State>,
+    written: Option<Written>,
 }
 
 impl Refused {
     /// The refusal explained from what the act was refused on: `decided_on`
-    /// or the wider rows its reason was read from, and its own draws.
-    pub(crate) fn explanation(
+    /// or the wider rows its reason was read from, and its own draws. Read
+    /// in the transaction that refused it, before it rolls back.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a distinct input the caller already holds"
+    )]
+    pub(crate) async fn explanation(
         &self,
+        tx: &mut Transaction<'_, Postgres>,
+        plan: &ExecutionPlan,
         prepared: &PreparedProgram,
         transition: &Transition,
         decided_on: &State,
         draws: &DrawRecord,
-    ) -> Box<Explanation> {
-        Box::new(prepared.explain_refusal(
+        steps: &[DeltaStep],
+    ) -> Result<Box<Explanation>, PgError> {
+        let broken = self
+            .broken_cases(tx, plan, prepared, decided_on, steps)
+            .await?;
+        Ok(Box::new(prepared.explain_refusal(
             transition,
             self.state.as_ref().unwrap_or(decided_on),
             &self.reason,
+            broken,
             &mut draws.and_more(),
-        ))
+        )))
+    }
+
+    /// The failing cases of the rule on the record that refused the act. A
+    /// rule the kernel checked is listed from the state it was checked on,
+    /// and one SQL checked from a read of what its cases touch.
+    async fn broken_cases(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        plan: &ExecutionPlan,
+        prepared: &PreparedProgram,
+        decided_on: &State,
+        steps: &[DeltaStep],
+    ) -> Result<Option<BrokenCases>, PgError> {
+        let (RejectionReason::Invariant { name, .. }, Some(written)) =
+            (&self.reason, &self.written)
+        else {
+            return Ok(None);
+        };
+        let (admission, effective) = (prepared.admission(), &written.effective);
+        let rules = &prepared.program().invariants;
+        let Some(index) = rules.iter().position(|rule| rule.name == *name) else {
+            return Ok(None);
+        };
+        if plan.interpreted.contains(&index) {
+            return Ok(execution::broken_cases_under_effective_delta(
+                name,
+                &written.asserted,
+                &written.retracted,
+                decided_on,
+                &admission,
+                effective,
+            )?);
+        }
+        crate::compiled::KernelFallback {
+            admission: &admission,
+            effective,
+            keys: &plan.keys,
+        }
+        .broken_cases(tx, name, &prepared.impact_plans()[index], steps)
+        .await
     }
 }
 
@@ -646,6 +713,7 @@ async fn body_refusal(
         return Ok(Refused {
             reason,
             state: None,
+            written: None,
         });
     }
     let state = load_state_after(tx, &wider, steps).await?;
@@ -659,6 +727,7 @@ async fn body_refusal(
     Ok(Refused {
         reason,
         state: Some(state),
+        written: None,
     })
 }
 
@@ -693,12 +762,14 @@ pub(crate) async fn decide_act(
             });
             let refused =
                 check_in_order(tx, plan, &prepared.admission(), state, &written, steps).await?;
-            refused.map_or(Ok(written), |reason| {
-                Err(Box::new(Refused {
+            match refused {
+                None => Ok(written),
+                Some(reason) => Err(Box::new(Refused {
                     reason,
                     state: None,
-                }))
-            })
+                    written: Some(written),
+                })),
+            }
         }
     };
     Ok(Drawn { decided, draws })

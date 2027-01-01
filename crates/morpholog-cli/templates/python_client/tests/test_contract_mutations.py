@@ -106,6 +106,7 @@ CASES = {
     "explanation_gate_named.json": ("explanation", E.Explanation.from_json),
     "explanation_gate_also_refused.json": ("explanation", E.Explanation.from_json),
     "explanation_invariant.json": ("explanation", E.Explanation.from_json),
+    "explanation_broken_cases.json": ("explanation", E.Explanation.from_json),
     "explanation_invariant_no_witness.json": ("explanation", E.Explanation.from_json),
     "explanation_error.json": ("explanation", E.Explanation.from_json),
     "outbox_row.json": ("outbox_row", E.OutboxRow.from_json),

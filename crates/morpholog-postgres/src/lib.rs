@@ -12,6 +12,8 @@ mod sql_views;
 pub mod testing;
 
 #[cfg(test)]
+mod broken_cases_race;
+#[cfg(test)]
 mod completeness_race;
 #[cfg(test)]
 mod fit_race;

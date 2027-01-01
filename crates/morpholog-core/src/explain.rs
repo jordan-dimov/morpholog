@@ -17,16 +17,18 @@
 use serde::{Deserialize, Serialize};
 
 use crate::PreparedProgram;
+use crate::admission::effective_delta;
 use crate::also_refused::{self, Recording};
 use crate::analysis::{related_parameters, transformations_asserting};
 use crate::eval::render_eval_value;
 use crate::format::format_prop_inline;
 use crate::ir::{Program, Transformation};
 use crate::propose::{
-    BindOneOutcome, Compared, Outcome, RejectionReason, RequireOutcome, SubjectSource, TraceEntry,
-    TraceSink, Transition, Vocabulary, WitnessBinding, propose_inner,
+    BindOneOutcome, Compared, RejectionReason, RequireOutcome, StagedDelta, SubjectSource,
+    TraceEntry, TraceSink, Transition, Vocabulary, WitnessBinding, broken_cases, judge_invariants,
+    stage_delta_inner,
 };
-use crate::state::State;
+use crate::state::{Candidate, State, StateRef};
 
 /// A structured, deterministic explanation of one proposed transition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +152,43 @@ pub struct InvariantRejection {
     /// For a failed `or` of comparisons, each branch's two values.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compared_branches: Vec<Compared>,
+    /// The failing cases of this rule, of those admission checked, in the
+    /// order it meets them: the first is the one above. At most
+    /// [`BrokenCases::AT_MOST`]. Empty for a rule that is not an `implies`
+    /// or a `forall`, which has no cases to tell apart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub broken_cases: Vec<BrokenCase>,
+    /// How many cases failed, listed or not. Absent with no list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_in_all: Option<usize>,
+}
+
+/// One case a rule on the record fails for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokenCase {
+    /// Which case: every name the rule's left side binds, with its value.
+    pub case: Vec<WitnessBinding>,
+    /// What failed in it. Two cases can have one witness, since a named
+    /// condition gives its own parameters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub witness: Vec<WitnessBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compared: Option<Compared>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compared_branches: Vec<Compared>,
+}
+
+/// The failing cases of one refused rule: those listed, and how many there
+/// are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrokenCases {
+    pub listed: Vec<BrokenCase>,
+    pub in_all: usize,
+}
+
+impl BrokenCases {
+    /// The most that are listed. The rest are counted.
+    pub const AT_MOST: usize = 100;
 }
 
 /// The kernel raised an error before reaching a verdict.
@@ -216,37 +255,64 @@ fn explain_step(
         return (unknown(prepared, transition), None);
     };
     let mut subjects = Recording::of(subjects);
-    let outcome = propose_inner(
+    let admission = prepared.admission();
+    let judged = stage_delta_inner(
         Vocabulary::of(prepared),
         transformation,
         transition,
         pre_state,
-        &prepared.admission(),
+        admission.definitions(),
         &mut TraceSink::Off,
         &mut subjects,
-    );
-    match outcome {
+    )
+    .and_then(|staged| match staged {
+        StagedDelta::Rejected { reason } => Ok(Err((reason, None))),
+        StagedDelta::Staged {
+            asserted,
+            retracted,
+            ..
+        } => {
+            let effective = effective_delta(pre_state, &asserted, &retracted);
+            let candidate = Candidate::new(pre_state, &asserted, &retracted);
+            let view = StateRef::Candidate(&candidate);
+            let off = &mut TraceSink::Off;
+            match judge_invariants(view, pre_state, &admission, &effective, off)? {
+                None => Ok(Ok(pre_state.with_delta(&asserted, &retracted))),
+                Some(reason) => {
+                    let broken = match &reason {
+                        RejectionReason::Invariant { name, .. } => {
+                            broken_cases(name, view, pre_state, &admission, &effective)?
+                        }
+                        RejectionReason::Require { .. }
+                        | RejectionReason::BindNone { .. }
+                        | RejectionReason::RepeatedIntent { .. } => None,
+                    };
+                    Ok(Err((reason, broken)))
+                }
+            }
+        }
+    });
+    match judged {
         Err(error) => (errored(transition, error.to_string()), None),
-        Ok(Outcome::Accepted {
-            candidate_state, ..
-        }) => {
+        Ok(Ok(candidate_state)) => {
             let explanation = Explanation {
                 transition: TransitionRef::of(transition),
                 verdict: Verdict::Admissible,
             };
             (explanation, Some(candidate_state))
         }
-        Ok(Outcome::Rejected { reason }) => {
+        Ok(Err((reason, broken))) => {
             let replayed = &mut subjects.replayed();
-            let explanation = explain_refusal(prepared, transition, pre_state, &reason, replayed);
+            let explanation =
+                explain_refusal(prepared, transition, pre_state, &reason, broken, replayed);
             (explanation, None)
         }
     }
 }
 
 /// The explanation of a refusal already made, whoever judged it. Nothing
-/// is decided again: an invariant is described from `reason` alone, and a
-/// gate by one walk of the body over `pre_state`, which meets the deciding
+/// is decided again: an invariant is described from `reason` and the
+/// failing cases its checker found, `broken`, and a gate by one walk of the body over `pre_state`, which meets the deciding
 /// gate first and then the others that fail.
 ///
 /// `subjects` gives the subjects the refused run drew, then new ones.
@@ -255,6 +321,7 @@ pub(crate) fn explain_refusal(
     transition: &Transition,
     pre_state: &State,
     reason: &RejectionReason,
+    broken: Option<BrokenCases>,
     subjects: &mut dyn SubjectSource,
 ) -> Explanation {
     let Some(transformation) = prepared.transformation(&transition.transformation_name) else {
@@ -271,6 +338,8 @@ pub(crate) fn explain_refusal(
                 witness,
                 compared,
                 compared_branches,
+                broken_in_all: broken.as_ref().map(|broken| broken.in_all),
+                broken_cases: broken.map_or_else(Vec::new, |broken| broken.listed),
             })
         }),
         RejectionReason::RepeatedIntent { rendered, .. } => Some(Rejection::Gate(GateRejection {
@@ -385,6 +454,7 @@ impl Explanation {
                         ));
                         push_witness(&mut s, &inv.witness);
                         push_compared(&mut s, inv.compared.as_ref(), &inv.compared_branches);
+                        push_other_cases(&mut s, inv);
                     }
                     Rejection::Error(err) => {
                         s.push_str(&format!("\nError: {}\n", err.message));
@@ -489,6 +559,33 @@ fn push_witness(s: &mut String, witness: &[WitnessBinding]) {
             "    {}{item} = {}\n",
             w.var,
             render_eval_value(&w.value)
+        ));
+    }
+}
+
+/// The failing cases after the one the refusal names, and how many are not
+/// listed.
+fn push_other_cases(s: &mut String, inv: &InvariantRejection) {
+    for other in inv.broken_cases.iter().skip(1) {
+        s.push_str("\nThis case fails too:\n");
+        for w in &other.case {
+            s.push_str(&format!(
+                "    {} = {}\n",
+                w.var,
+                render_eval_value(&w.value)
+            ));
+        }
+        if other.witness != other.case {
+            push_witness(s, &other.witness);
+        }
+        push_compared(s, other.compared.as_ref(), &other.compared_branches);
+    }
+    let unlisted = inv
+        .broken_in_all
+        .map_or(0, |all| all.saturating_sub(inv.broken_cases.len()));
+    if unlisted > 0 {
+        s.push_str(&format!(
+            "\n{unlisted} more failing cases are not listed.\n"
         ));
     }
 }

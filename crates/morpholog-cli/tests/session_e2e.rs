@@ -1122,7 +1122,12 @@ async fn an_explain_records_nothing_and_answers_as_the_one_shot_command() {
                 "kind": "invariant",
                 "name": "balances_name_an_account",
                 "rule": "Balance(a, _) implies Account(a, _)",
-                "witness": [{"var": "a", "value": {"type": "subject", "value": "ghost"}}]
+                "witness": [{"var": "a", "value": {"type": "subject", "value": "ghost"}}],
+                "broken_cases": [{
+                    "case": [{"var": "a", "value": {"type": "subject", "value": "ghost"}}],
+                    "witness": [{"var": "a", "value": {"type": "subject", "value": "ghost"}}]
+                }],
+                "broken_in_all": 1
             }}),
         ),
         (

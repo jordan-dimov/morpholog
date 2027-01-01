@@ -1135,6 +1135,33 @@ class GateRejection(FailedGate):
 
 
 @dataclass(frozen=True)
+class BrokenCase:
+    """One case a rule on the record fails for."""
+
+    # Which case: every name the left side of the rule binds.
+    case: list[WitnessBinding]
+    # What failed in it. Two cases can have one witness, never one `case`.
+    witness: list[WitnessBinding] = field(default_factory=list)
+    compared: Compared | None = None
+    compared_branches: list[Compared] = field(default_factory=list)
+
+    @classmethod
+    def from_json(cls, payload: object) -> BrokenCase:
+        data = _strict(
+            "broken case", payload, {"case"}, {"witness", "compared", "compared_branches"}
+        )
+        _one_blame(data)
+        return cls(
+            case=data.array("case", WitnessBinding.from_json),
+            witness=data.optional_array("witness", WitnessBinding.from_json, non_empty=True),
+            compared=data.optional_nested("compared", Compared.from_json),
+            compared_branches=data.optional_array(
+                "compared_branches", Compared.from_json, non_empty=True
+            ),
+        )
+
+
+@dataclass(frozen=True)
 class InvariantRejection:
     name: str
     rule: str
@@ -1143,6 +1170,12 @@ class InvariantRejection:
     witness: list[WitnessBinding] = field(default_factory=list)
     compared: Compared | None = None
     compared_branches: list[Compared] = field(default_factory=list)
+    # The cases the rule fails for, of those admission checked, the one
+    # above first. At most 100. Empty for a rule that has no cases to tell
+    # apart, which is any but an `implies` or a `forall`.
+    broken_cases: list[BrokenCase] = field(default_factory=list)
+    # How many cases failed, listed or not. None with no list.
+    broken_in_all: int | None = None
 
     @classmethod
     def from_json(cls, payload: object) -> InvariantRejection:
@@ -1150,10 +1183,15 @@ class InvariantRejection:
             "invariant rejection",
             payload,
             {"kind", "name", "rule"},
-            {"witness", "compared", "compared_branches"},
+            {"witness", "compared", "compared_branches", "broken_cases", "broken_in_all"},
         )
         data.constant("kind", "invariant")
         _one_blame(data)
+        if ("broken_cases" in data) != ("broken_in_all" in data):
+            raise data.fail("broken_in_all", "present exactly when broken_cases is")
+        broken_cases = data.optional_array("broken_cases", BrokenCase.from_json, non_empty=True)
+        if len(broken_cases) > 100:
+            raise data.fail("broken_cases", "at most 100 cases")
         return cls(
             name=data.text("name"),
             rule=data.text("rule"),
@@ -1162,6 +1200,8 @@ class InvariantRejection:
             compared_branches=data.optional_array(
                 "compared_branches", Compared.from_json, non_empty=True
             ),
+            broken_cases=broken_cases,
+            broken_in_all=data.optional_integer("broken_in_all", 1),
         )
 
 

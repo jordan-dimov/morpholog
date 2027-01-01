@@ -67,7 +67,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 
-use morpholog_core::{Admission, EffectiveDelta, State, execution};
+use morpholog_core::{Admission, BrokenCases, EffectiveDelta, State, execution};
 use morpholog_core::{
     Bounding, ClaimInstance, CompareOp, Compared, Definition, DefinitionName, EvalError, EvalValue,
     Impact, ImpactPlan, Invariant, InvariantName, Key, MAX_ELEMENT_KEYS, OrderedDomain,
@@ -258,7 +258,8 @@ impl KernelFallback<'_> {
             .iter()
             .position(|i| i.name == inv.name)
             .ok_or_else(|| PgError::InvalidState(format!("no invariant {} to decide", inv.name)))?;
-        let pre = self.pre_state(tx, &self.reads(inv), steps).await?;
+        let scope = self.reads(&inv.name, &inv.plan);
+        let pre = self.pre_state(tx, &scope, steps).await?;
         let refusal = execution::refusal_under_effective_delta(
             &self.effective.asserted,
             &self.effective.retracted,
@@ -288,19 +289,38 @@ impl KernelFallback<'_> {
         }
     }
 
-    /// What the kernel reads to decide `inv` for this act: the rows its
+    /// Every failing case of the invariant that refused this act, as the
+    /// kernel lists them from what [`Self::verdict`] would read.
+    pub(crate) async fn broken_cases(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        name: &InvariantName,
+        plan: &ImpactPlan,
+        steps: &[DeltaStep],
+    ) -> Result<Option<BrokenCases>, PgError> {
+        let pre = self.pre_state(tx, &self.reads(name, plan), steps).await?;
+        execution::broken_cases_under_effective_delta(
+            name,
+            &self.effective.asserted,
+            &self.effective.retracted,
+            &pre,
+            self.admission,
+            self.effective,
+        )
+        .map_err(PgError::Kernel)
+    }
+
+    /// What the kernel reads to decide the invariant for this act: the rows its
     /// touched cases can match, or its predicates whole where every case is
     /// checked.
-    pub(crate) fn reads(&self, inv: &CompiledInvariant) -> LoadScope {
+    pub(crate) fn reads(&self, name: &InvariantName, plan: &ImpactPlan) -> LoadScope {
         let mut scope = LoadScope {
             keys: self.keys.clone(),
             ..LoadScope::default()
         };
-        let impact = inv
-            .plan
-            .classify(&self.effective.asserted, &self.effective.retracted);
+        let impact = plan.classify(&self.effective.asserted, &self.effective.retracted);
         if let Impact::Bounded(cases) = &impact {
-            for (predicate, held) in inv.plan.reads_of(cases) {
+            for (predicate, held) in plan.reads_of(cases) {
                 let narrow = held
                     .iter()
                     .all(|(_, values)| values.len() <= MAX_ELEMENT_KEYS);
@@ -317,7 +337,7 @@ impl KernelFallback<'_> {
         } else {
             let mut predicates = BTreeSet::new();
             for rule in self.admission.invariants() {
-                if rule.name == inv.name {
+                if rule.name == *name {
                     morpholog_core::predicates_referenced_by_prop(
                         &rule.body,
                         self.admission.definitions(),
@@ -1290,7 +1310,7 @@ pub(crate) struct CompiledInvariant {
     pub(crate) version: u32,
     /// Which cases a delta touches, decided by core; `case_cols` renders
     /// its bindings onto the antecedent's columns.
-    plan: ImpactPlan,
+    pub(crate) plan: ImpactPlan,
     case_cols: BTreeMap<Var, ColRef>,
     /// How each shape of case is held, by the variables it binds.
     case_holds: BTreeMap<BTreeSet<Var>, Vec<Held>>,

@@ -18,6 +18,7 @@ use crate::eval::{
     EvalContext, EvalError, Memo, RenderedClaim, eval_value, find_failure, find_matches,
     matching_claims, resolve_term,
 };
+use crate::explain::BrokenCases;
 use crate::format;
 use crate::impact::Impact;
 use crate::ir::{
@@ -1022,6 +1023,39 @@ pub(crate) fn judge_invariants(
     }
 
     Ok(None)
+}
+
+/// Every failing case of the invariant that refused a change, among those
+/// [`judge_invariants`] looked at on the same arguments. None when the rule
+/// has no cases to tell apart.
+pub(crate) fn broken_cases(
+    name: &InvariantName,
+    view: StateRef<'_>,
+    pre_state: &State,
+    admission: &Admission<'_>,
+    effective: &EffectiveDelta,
+) -> Result<Option<BrokenCases>, EvalError> {
+    let Some((inv, plan)) = admission
+        .invariants()
+        .iter()
+        .zip(admission.plans())
+        .find(|(inv, _)| inv.name == *name)
+    else {
+        return Ok(None);
+    };
+    let cases = match plan.classify(&effective.asserted, &effective.retracted) {
+        Impact::Untouched => return Ok(None),
+        Impact::Unbounded => None,
+        Impact::Bounded(cases) => Some(cases),
+    };
+    crate::derive::broken_cases_over(
+        inv,
+        view,
+        Some(pre_state),
+        admission.definitions(),
+        admission.numbering(),
+        cases.as_deref(),
+    )
 }
 
 /// [`finish_staged_delta_with`] without the candidate state: the verdict
