@@ -100,7 +100,9 @@ async fn views_are_kept_and_follow_a_predicate_that_moves() {
          CREATE VIEW app.itself AS SELECT a.arguments FROM morpholog.claims a JOIN morpholog.claims b
              USING (predicate_name, arguments_hash) WHERE a.predicate_name = 'JournalEntry';
          GRANT SELECT ON morpholog.claims TO pg_monitor WITH GRANT OPTION;
-         GRANT SELECT, INSERT ON morpholog.claims TO PUBLIC;",
+         GRANT SELECT, INSERT ON morpholog.claims TO PUBLIC;
+         GRANT UPDATE (arguments), REFERENCES (predicate_name) ON morpholog.claims TO pg_monitor WITH GRANT OPTION;
+         ALTER DEFAULT PRIVILEGES IN SCHEMA morpholog GRANT DELETE ON TABLES TO pg_monitor;",
     )
     .await;
     let views = "SELECT concat_ws(' ', oid, oid::regclass, relowner, reloptions, relacl, \
@@ -109,7 +111,11 @@ async fn views_are_kept_and_follow_a_predicate_that_moves() {
                     AND relnamespace IN ('app'::regnamespace, 'morpholog_views'::regnamespace) ORDER BY 1";
     let grants = "SELECT concat_ws(' ', a.grantee, a.privilege_type, a.is_grantable)
                     FROM pg_class c, aclexplode(c.relacl) a
-                   WHERE c.oid = 'morpholog.claims'::regclass AND a.grantee <> c.relowner ORDER BY 1";
+                   WHERE c.oid = 'morpholog.claims'::regclass AND a.grantee <> c.relowner
+                  UNION ALL
+                  SELECT concat_ws(' ', t.attname, a.grantee, a.privilege_type, a.is_grantable)
+                    FROM pg_attribute t, aclexplode(t.attacl) a WHERE t.attrelid = 'morpholog.claims'::regclass
+                   ORDER BY 1";
     let file = "SELECT c.relname::text || ' ' || c.relfilenode FROM pg_class c
                  WHERE c.relkind IN ('r', 'i') AND c.relname LIKE 'claims%' ORDER BY 1";
     let (views_before, grants_before, files_before) = (
@@ -140,7 +146,10 @@ async fn views_are_kept_and_follow_a_predicate_that_moves() {
     let held_over: Vec<String> = db
         .texts(
             "SELECT a.privilege_type::text FROM pg_class c, aclexplode(c.relacl) a
-              WHERE c.oid = 'morpholog.claims_shared'::regclass AND a.grantee <> c.relowner",
+              WHERE c.oid = 'morpholog.claims_shared'::regclass AND a.grantee <> c.relowner
+             UNION ALL
+             SELECT a.privilege_type FROM pg_attribute t, aclexplode(t.attacl) a
+              WHERE t.attrelid = 'morpholog.claims_shared'::regclass",
         )
         .await;
     assert!(
@@ -285,6 +294,21 @@ async fn what_cannot_follow_is_named_and_nothing_changes() {
             "CREATE PUBLICATION feed FOR TABLE morpholog.claims",
             "publication",
             "DROP PUBLICATION feed",
+        ),
+        (
+            "CREATE PUBLICATION everything FOR ALL TABLES",
+            "publication everything",
+            "DROP PUBLICATION everything",
+        ),
+        (
+            "CREATE PUBLICATION ours FOR TABLES IN SCHEMA morpholog",
+            "publication ours",
+            "DROP PUBLICATION ours",
+        ),
+        (
+            "CREATE VIEW public.alone AS SELECT count(*) FROM ONLY morpholog.claims",
+            "view public.alone, which reads ONLY",
+            "DROP VIEW public.alone",
         ),
     ] {
         run_sql(&db.pool, make).await;

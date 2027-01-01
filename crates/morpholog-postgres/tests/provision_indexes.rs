@@ -219,7 +219,7 @@ async fn a_conflicting_definition_under_our_name_applies_nothing() {
     drop_our_indexes(&pool).await;
     let (name, _, partial) = first_spec(&pool).await;
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "CREATE INDEX \"{name}\" ON morpholog.claims USING btree ((arguments -> 7 ->> 'value')) WHERE {partial}"
+        "CREATE INDEX \"{name}\" ON morpholog.claims_shared USING btree ((arguments -> 7 ->> 'value')) WHERE {partial}"
     )))
     .execute(&pool)
     .await
@@ -1574,4 +1574,36 @@ async fn the_history_index_reports_a_conflict_and_accepts_an_equivalent() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+/// An index under Morpholog's name that somebody made over the whole table
+/// is not adopted: it could not be dropped the way Morpholog drops its own.
+#[tokio::test]
+async fn an_index_over_the_whole_table_is_never_taken_for_ours() {
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    drop_our_indexes(&pool).await;
+    let wanted = plan_indexes(&pool, &[&ledger()], false).await.unwrap();
+    let entry = &wanted.entries[0];
+    let name = entry.index_name.clone();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE INDEX {name} ON morpholog.claims (({})) WHERE {}",
+        entry.expression_sql, entry.partial_predicate_sql
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let report = provision_indexes(&pool, &[&ledger()], false).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP INDEX morpholog.{name}")))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let found = report
+        .entries
+        .iter()
+        .find(|e| e.index_name == name)
+        .unwrap();
+    assert_eq!(found.action, IndexAction::Conflict, "{found:?}");
+    assert!(found.detail.contains("over the whole"), "{}", found.detail);
+    assert!(!report.applied);
 }

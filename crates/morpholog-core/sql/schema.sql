@@ -1160,6 +1160,9 @@ CREATE TABLE index_requirement (
     -- they were recorded; resolved from the managed index of the same
     -- specification where one exists, otherwise unknown.
     positions          integer[]   CHECK (index_positions_valid(positions)),
+    -- The predicate it is about, and so the part its statistics belong on.
+    -- Null where a binary from before it was recorded left it unknown.
+    predicate_name     text,
     PRIMARY KEY (program_identity, spec_digest)
 );
 

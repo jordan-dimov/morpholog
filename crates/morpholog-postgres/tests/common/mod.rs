@@ -51,6 +51,7 @@ pub(crate) const UNDO_46: &str =
     "ALTER TABLE morpholog.claims DETACH PARTITION morpholog.claims_shared;
     DROP TABLE morpholog.claims;
     ALTER TABLE morpholog.claims_shared RENAME TO claims;
+    ALTER TABLE morpholog.index_requirement DROP COLUMN predicate_name;
     DELETE FROM morpholog.schema_migrations WHERE version = 46;";
 
 /// Takes away what migrations 42 and 45 add, for a test that winds a

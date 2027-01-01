@@ -46,6 +46,15 @@ BEGIN
         SELECT 'row security on table morpholog.claims' FROM pg_class
          WHERE oid = 'morpholog.claims'::regclass AND relrowsecurity
         UNION ALL
+        SELECT format('publication %I, which takes the table in by its schema or with all others', p.pubname)
+          FROM pg_publication p
+         WHERE p.puballtables OR EXISTS (SELECT FROM pg_publication_namespace n
+                                          WHERE n.pnpubid = p.oid AND n.pnnspid = 'morpholog'::regnamespace)
+        UNION ALL
+        SELECT format('view %s, which reads ONLY the table itself', v.oid::regclass)
+          FROM pg_class v
+         WHERE v.relkind = 'v' AND pg_get_viewdef(v.oid) ~ '\mONLY morpholog\.claims\M'
+        UNION ALL
         SELECT format('view %s, which belongs to %s', v.oid::regclass, v.relowner::regrole)
           FROM pg_class v
          WHERE v.relkind = 'v' AND NOT pg_has_role(v.relowner, 'USAGE')
@@ -75,6 +84,26 @@ BEGIN
     ) PARTITION BY LIST (predicate_name);
     ALTER TABLE morpholog.claims ATTACH PARTITION morpholog.claims_shared DEFAULT;
 
+    -- Who may use the whole is who might use the table, on all of it or on
+    -- a column, and nobody that the runner's default privileges add.
+    FOR given IN
+        SELECT DISTINCT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS grantee
+          FROM pg_class c, aclexplode(c.relacl) a
+         WHERE c.oid = 'morpholog.claims'::regclass AND a.grantee <> c.relowner
+    LOOP
+        EXECUTE format('REVOKE ALL ON morpholog.claims FROM %s CASCADE', given.grantee);
+    END LOOP;
+    FOR given IN
+        SELECT a.privilege_type AS privilege, a.is_grantable, t.attname AS field,
+               CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS grantee
+          FROM pg_attribute t, aclexplode(t.attacl) a
+         WHERE t.attrelid = 'morpholog.claims_shared'::regclass AND NOT t.attisdropped
+    LOOP
+        EXECUTE format('GRANT %s (%I) ON morpholog.claims TO %s%s', given.privilege, given.field, given.grantee,
+                       CASE WHEN given.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END);
+        EXECUTE format('REVOKE %s (%I) ON morpholog.claims_shared FROM %s CASCADE',
+                       given.privilege, given.field, given.grantee);
+    END LOOP;
     FOR given IN
         SELECT a.privilege_type AS privilege, a.is_grantable,
                CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS grantee
@@ -94,3 +123,10 @@ BEGIN
 
     PERFORM set_config('search_path', path, true);
 END $$;
+
+-- Which predicate a requirement is about, so that its statistics can be
+-- made on the part that holds it. One that an operator's own index serves,
+-- recorded before this, does not say, until it is provisioned again.
+ALTER TABLE morpholog.index_requirement ADD COLUMN predicate_name text;
+UPDATE morpholog.index_requirement r SET predicate_name = m.predicate_name
+  FROM morpholog.managed_index m WHERE m.spec_digest = r.spec_digest;

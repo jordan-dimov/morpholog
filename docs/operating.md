@@ -149,8 +149,9 @@ on the live database.
    it from its own definition: the view keeps its owner, its grants and
    its seal. It refuses, changes nothing and names what it cannot carry
    over: a materialised view, a function with a parsed body, a foreign
-   key, a trigger, a policy or a publication on `morpholog.claims`, and a
-   view of another role when the owner migrates. Save and drop what it
+   key, a trigger, a policy or a publication on `morpholog.claims` (one of
+   all tables, or of its schema, included), a view that reads `ONLY` the
+   table, and a view of another role when the owner migrates. Save and drop what it
    names, migrate, and make it again; for another role's view, run
    `migrate` as a superuser instead.
    A process of v0.0.26 that was left running can save no claim after it,
