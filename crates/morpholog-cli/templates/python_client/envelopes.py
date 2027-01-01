@@ -2772,7 +2772,7 @@ class RehearsalReport:
 def _release(version: str) -> tuple[int, int, int] | None:
     """The three numbers of a plain release, or ``None`` for anything
     else, such as a pre-release."""
-    found = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)", version)
+    found = re.fullmatch(r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})", version)
     return (int(found[1]), int(found[2]), int(found[3])) if found else None
 
 
@@ -2808,10 +2808,13 @@ def version_skew(payload: object, expected: str, minimum: str | None = None) -> 
         later = "" if need is None or need[:2] == (0, 0) else " and its later patches"
         return f"the binary is Morpholog {actual}; this client works with {expected}{later}"
     if minimum is not None:
-        have, floor = _release(actual), _release(minimum)
+        floor = _release(minimum)
         if floor is None:
             return f"MORPHOLOG_MIN_VERSION is {minimum!r}, not a version such as 0.1.2"
-        if have is None or have < floor:
+        # A pre-release comes before the release it is named for.
+        numbers, dash, _ = actual.partition("-")
+        have = _release(numbers)
+        if have is None or have < floor or (dash and have == floor):
             return (
                 f"the binary is Morpholog {actual}; MORPHOLOG_MIN_VERSION asks for "
                 f"{minimum} or later"

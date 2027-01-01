@@ -589,6 +589,8 @@ class VersionSkew(unittest.TestCase):
             ("0.1.0", "0.1.1-rc.1", False),
             ("0.1.0-rc.1", "0.1.0-rc.1", True),
             ("0.1.0-rc.1", "0.1.0", False),
+            # Longer than Python will read as a number.
+            ("0.1.0", "0.1." + "9" * 5000, False),
         ):
             with self.subTest(expected=expected, binary=binary):
                 skew = envelopes.version_skew({"morpholog_version": binary}, expected)
@@ -603,6 +605,14 @@ class VersionSkew(unittest.TestCase):
         self.assertIn("works with 0.1.2 and its later patches", skew("0.1.1", "0.1.0"))
         self.assertIn("works with 0.1.2 and its later patches", skew("0.2.0", "0.2.0"))
         self.assertIn("not a version", skew("0.1.3", "0.1"))
+
+    def test_a_pre_release_comes_before_the_release_it_is_named_for(self):
+        def skew(minimum: str) -> str | None:
+            binary = "0.1.3-rc.1"
+            return envelopes.version_skew({"morpholog_version": binary}, binary, minimum)
+
+        self.assertIsNone(skew("0.1.2"))
+        self.assertIn("asks for 0.1.3 or later", skew("0.1.3"))
 
     def test_only_the_exact_pre_versioned_report_shape_is_recognised_as_old(self):
         # The two-field report every binary before the versioned handshake
