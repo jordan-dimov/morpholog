@@ -31,6 +31,9 @@ const RELEASE: &str = "v0.0.26";
 /// its programmes are the ones that were shipped.
 const COMMIT: &str = "63dbb2b7eb26afdbd554e0d82fdd92278c348919";
 
+/// The ledger, in the release's `examples/`.
+const LEDGER: &str = "03_double_entry_ledger/ledger.morph";
+
 /// The release's assets, as published: architecture, OS, target triple
 /// and the archive's sha256.
 const ASSETS: &[(&str, &str, &str, &str)] = &[
@@ -122,7 +125,8 @@ fn release() -> Option<(PathBuf, PathBuf)> {
 fn fetch_examples() -> Option<PathBuf> {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let kept = tmp.join(format!("examples-{COMMIT}"));
-    if !kept.exists() {
+    // A file, not the folder: the cache CI restores has folders emptied.
+    if !kept.join(LEDGER).exists() {
         let own = tempfile::TempDir::new_in(tmp).unwrap();
         let git = |args: &[&str]| {
             Command::new("git")
@@ -141,6 +145,9 @@ fn fetch_examples() -> Option<PathBuf> {
             return None;
         }
         assert!(git(&["checkout", "-q", COMMIT, "--", "examples"]));
+        if kept.exists() {
+            std::fs::remove_dir_all(&kept).unwrap();
+        }
         std::fs::rename(own.path().join("examples"), &kept).unwrap();
     }
     Some(kept)
@@ -188,7 +195,7 @@ impl Deployment {
         let url = common::with_database(&base, &name);
         let deployment = Self {
             old: old.clone(),
-            ledger: examples.join("03_double_entry_ledger/ledger.morph"),
+            ledger: examples.join(LEDGER),
             admin,
             name,
             url,
