@@ -203,7 +203,8 @@ pub use signing::{
 };
 pub use snapshots::{SnapshotRefresh, refresh_state_snapshots};
 pub use transact::{
-    AtomicAct, PgAtomicOutcome, explain_acts_against_pg, explain_against_pg, propose_all_against_pg,
+    AtomicAct, PgAtomicOutcome, explain_acts_against_pg, explain_against_pg,
+    propose_all_against_pg, propose_all_against_pg_explaining,
 };
 pub use verify::{
     VerifyOutcome, VerifyPass, VerifyProgress, VerifyReport, ViewsVerification, coverage_replay,

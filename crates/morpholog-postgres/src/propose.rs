@@ -362,6 +362,13 @@ impl DrawRecord {
     pub(crate) fn subjects(&self) -> Vec<Subject> {
         self.0.clone()
     }
+
+    /// The draws again and then new ones, for an explanation: past the
+    /// refusal the body is only explained, and what it draws there is in
+    /// no record.
+    pub(crate) fn and_more(self) -> impl SubjectSource {
+        self.0.into_iter().chain(minted())
+    }
 }
 
 /// A proposal's outcome with where its wall time went, from

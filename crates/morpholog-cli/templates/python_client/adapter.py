@@ -769,7 +769,11 @@ class Morpholog:
             )
 
     def transact(
-        self, acts: list[dict[str, object]], timeout: float | None = None
+        self,
+        acts: list[dict[str, object]],
+        timeout: float | None = None,
+        *,
+        explain_on_reject: bool = False,
     ) -> envelopes.AtomicCommitted | envelopes.AtomicRejected:
         """Propose several acts as one decision (`transact --acts -`):
         every act commits or none does. Each act is a dict in the batch
@@ -783,17 +787,26 @@ class Morpholog:
         the runtime could not prove, or a timeout after submission,
         raises ``MorphologOutcomeUnknown`` - read the record first,
         never re-submit blind. ``timeout`` bounds this one call and
-        defaults to unbounded, as for a batch."""
+        defaults to unbounded, as for a batch. ``explain_on_reject``
+        attaches the explanation of the refusing act to its refusal."""
         ndjson = "".join(json.dumps(act) + "\n" for act in acts)
         args = ["transact", self.file, "--acts", "-", "--database-url", self.database_url]
+        if explain_on_reject:
+            args.append("--explain-on-reject")
         return self._commit(args, ndjson, timeout, envelopes.parse_atomic_outcome)
 
     def submit_all(
-        self, acts: Sequence[tuple[Request, str]], timeout: float | None = None
+        self,
+        acts: Sequence[tuple[Request, str]],
+        timeout: float | None = None,
+        *,
+        explain_on_reject: bool = False,
     ) -> envelopes.AtomicCommitted | envelopes.AtomicRejected:
         """``transact`` over generated request models, each with the
         actor who proposes it: every act commits or none does."""
-        return self.transact(_act_rows(acts), timeout)
+        return self.transact(
+            _act_rows(acts), timeout, explain_on_reject=explain_on_reject
+        )
 
     def _commit(
         self,

@@ -582,6 +582,7 @@ pub morpholog_postgres::PgAtomicOutcome::Rejected
 pub morpholog_postgres::PgAtomicOutcome::Rejected::act: u64
 pub morpholog_postgres::PgAtomicOutcome::Rejected::compared: core::option::Option<morpholog_core::propose::Compared>
 pub morpholog_postgres::PgAtomicOutcome::Rejected::compared_branches: alloc::vec::Vec<morpholog_core::propose::Compared>
+pub morpholog_postgres::PgAtomicOutcome::Rejected::explanation: core::option::Option<alloc::boxed::Box<morpholog_core::explain::Explanation>>
 pub morpholog_postgres::PgAtomicOutcome::Rejected::reason: alloc::string::String
 pub morpholog_postgres::PgAtomicOutcome::Rejected::refused_by: morpholog_postgres::RefusedBy
 pub morpholog_postgres::PgAtomicOutcome::Rejected::rule: core::option::Option<alloc::string::String>
@@ -3240,6 +3241,7 @@ pub async fn morpholog_postgres::propose_against_pg_timed(&sqlx_postgres::PgPool
 pub async fn morpholog_postgres::propose_against_pg_with_rejection_state(&sqlx_postgres::PgPool, &morpholog_postgres::PgProgram, &morpholog_postgres::Proposal) -> core::result::Result<morpholog_postgres::RejectionStateOutcome, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::propose_against_pg_with_trace(&sqlx_postgres::PgPool, &morpholog_postgres::PgProgram, &morpholog_postgres::Proposal) -> core::result::Result<morpholog_postgres::PgTracedOutcome, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::propose_all_against_pg(&sqlx_postgres::PgPool, &morpholog_postgres::PgProgram, &[morpholog_postgres::Proposal]) -> core::result::Result<morpholog_postgres::PgAtomicOutcome, morpholog_postgres::PgError>
+pub async fn morpholog_postgres::propose_all_against_pg_explaining(&sqlx_postgres::PgPool, &morpholog_postgres::PgProgram, &[morpholog_postgres::Proposal]) -> core::result::Result<morpholog_postgres::PgAtomicOutcome, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::provision_history_index(&sqlx_postgres::PgPool) -> core::result::Result<morpholog_postgres::HistoryIndexEntry, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::provision_indexes(&sqlx_postgres::PgPool, &[&morpholog_postgres::PgProgram], bool) -> core::result::Result<morpholog_postgres::ProvisionReport, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::provision_least_privilege(&sqlx_postgres::PgPool, &morpholog_postgres::DeploymentRoles) -> core::result::Result<(), morpholog_postgres::PgError>

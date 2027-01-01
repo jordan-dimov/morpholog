@@ -2,7 +2,10 @@
 //! decoding here is shared with the session's `transact` op.
 
 use anyhow::Context;
-use morpholog_postgres::{PgAtomicOutcome, Proposal, propose_all_against_pg};
+use morpholog_postgres::{
+    PgAtomicOutcome, PgError, PgPool, PgProgram, Proposal, propose_all_against_pg,
+    propose_all_against_pg_explaining,
+};
 
 use crate::TransactArgs;
 use crate::commands::propose::{
@@ -98,6 +101,20 @@ pub(crate) fn parse_acts(
     decode_acts(prepared, rows).map_err(|e| e.hinted(file))
 }
 
+/// The batch proposed as one decision. Shared with the session.
+pub(crate) async fn decide(
+    explain_on_reject: bool,
+    pool: &PgPool,
+    program: &PgProgram,
+    proposals: &[Proposal],
+) -> Result<PgAtomicOutcome, PgError> {
+    if explain_on_reject {
+        propose_all_against_pg_explaining(pool, program, proposals).await
+    } else {
+        propose_all_against_pg(pool, program, proposals).await
+    }
+}
+
 /// Run `transact`: decode every act, propose them as one decision, and
 /// print one outcome object. Exit codes follow `propose`: 0 committed,
 /// 1 refused or a known error, 3 when the commit outcome is unknown.
@@ -119,7 +136,7 @@ pub(crate) async fn run(args: TransactArgs) -> anyhow::Result<()> {
         Ok(pool) => pool,
         Err(e) => return report_request_failure(not_committed(&args.file, e)),
     };
-    match propose_all_against_pg(&pool, &program, &proposals).await {
+    match decide(args.explain_on_reject, &pool, &program, &proposals).await {
         Ok(outcome) => {
             let acts: Vec<_> = proposals.iter().map(|p| &p.transformation_name).collect();
             print_json(&morpholog_cli::envelopes::with_related_parameters(

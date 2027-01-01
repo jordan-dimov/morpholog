@@ -746,7 +746,7 @@ class Session:
         return self._exchange(body, commitful=True, decode=_decode_receipt)
 
     def transact(
-        self, acts: list[dict[str, object]]
+        self, acts: list[dict[str, object]], *, explain_on_reject: bool = False
     ) -> envelopes.AtomicCommitted | envelopes.AtomicRejected:
         """Propose several acts as one decision through the session, as
         on the one-shot client: every act or none, each act seeing what
@@ -756,6 +756,8 @@ class Session:
         ``deadlock_detected``), exactly as on the one-shot client; the
         session stays in step."""
         body: dict[str, object] = {"op": "transact", "acts": [dict(a) for a in acts]}
+        if explain_on_reject:
+            body["explain_on_reject"] = True
         return self._exchange(body, commitful=True, decode=_decode_atomic)
 
     def explain(
@@ -806,11 +808,11 @@ class Session:
         )
 
     def submit_all(
-        self, acts: Sequence[tuple[Request, str]]
+        self, acts: Sequence[tuple[Request, str]], *, explain_on_reject: bool = False
     ) -> envelopes.AtomicCommitted | envelopes.AtomicRejected:
         """``transact`` over generated request models, each with the
         actor who proposes it, as on the one-shot client."""
-        return self.transact(_act_rows(acts))
+        return self.transact(_act_rows(acts), explain_on_reject=explain_on_reject)
 
     def claims(
         self, *predicates: str, as_of: str | None = None

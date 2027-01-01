@@ -575,7 +575,8 @@ class AtomicRejected:
     the acts before it were staged and rolled back, and get no receipt.
     ``rule``, ``witness``, ``compared`` and ``related_parameters`` are as
     on ``Rejected``, for the act that refused; the values may be ones the
-    rolled-back prefix staged."""
+    rolled-back prefix staged. ``explanation``, when asked for, is that
+    act's too: the acts after it were never judged."""
 
     act: int
     reason: str
@@ -584,6 +585,7 @@ class AtomicRejected:
     compared: Compared | None = None
     compared_branches: list[Compared] = field(default_factory=list)
     related_parameters: list[str] | None = None
+    explanation: Explanation | None = None
 
     @classmethod
     def from_json(cls, payload: object) -> AtomicRejected:
@@ -597,6 +599,7 @@ class AtomicRejected:
                 "compared",
                 "compared_branches",
                 "related_parameters",
+                "explanation",
                 "row",
             },
         )
@@ -617,6 +620,7 @@ class AtomicRejected:
                 if "related_parameters" in data
                 else None
             ),
+            explanation=data.optional_nested("explanation", Explanation.from_json),
         )
 
 

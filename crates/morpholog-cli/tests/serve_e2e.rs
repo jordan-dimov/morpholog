@@ -337,6 +337,10 @@ async fn reads_and_explanations_need_a_grant() {
     let with_explanation = OPEN.replace(r#""op""#, r#""explain_on_reject":true,"op""#);
     let answer = ask(&mut conn, &with_explanation);
     assert_eq!(answer["code"], "invalid_request", "{answer}");
+    let act = CLOSE.replace(r#""op":"propose","#, "");
+    let batch = format!(r#"{{"op":"transact","explain_on_reject":true,"acts":[{act}]}}"#);
+    let answer = ask(&mut conn, &batch);
+    assert_eq!(answer["code"], "invalid_request", "{answer}");
     // Refused without the grant, a caller hears of the first gate alone.
     let refused = ask(&mut conn, CLOSE);
     assert_eq!(refused["rule"], "is_manager", "{refused}");
@@ -367,6 +371,10 @@ async fn reads_and_explanations_need_a_grant() {
         &format!(r#"{{"op":"explain_acts","acts":[{act}]}}"#),
     );
     assert!(explained["acts"].is_array(), "{explained}");
+    let refused = ask(&mut conn, &batch);
+    assert_eq!(refused["rule"], "is_manager", "{refused}");
+    let gate = &refused["explanation"]["verdict"]["rejected"];
+    assert_eq!(gate["also_refused"][0]["rule"], "is_open", "{refused}");
     let answer = ask(&mut conn, r#"{"op":"audit"}"#);
     assert_eq!(answer["code"], "unknown_operation", "audit was not granted");
 }

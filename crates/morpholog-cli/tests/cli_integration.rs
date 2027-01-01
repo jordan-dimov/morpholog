@@ -5135,9 +5135,14 @@ transformation post(account, figure):
 ";
 
 fn transact(file: &std::path::Path, acts: &str) -> std::process::Output {
+    transact_with(file, acts, &[])
+}
+
+fn transact_with(file: &std::path::Path, acts: &str, more: &[&str]) -> std::process::Output {
     let mut child = Command::new(common::bin())
         .args(["transact"])
         .arg(file)
+        .args(more)
         .args(["--acts", "-", "--database-url", &database_url()])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -5163,19 +5168,28 @@ async fn transact_prints_the_one_decision_and_writes_all_or_nothing() {
     let pool = PgPool::connect(&database_url()).await.unwrap();
 
     // Refused at act 2: act 1's account was staged and rolled back.
-    let refused = transact(
-        &fixture.path,
-        &format!(
-            "{}\n{}\n",
-            act_row("open", serde_json::json!({"id": "a1"})),
-            act_row(
-                "post",
-                serde_json::json!({"account": "ghost", "figure": "5"})
-            )
-        ),
+    let acts = format!(
+        "{}\n{}\n",
+        act_row("open", serde_json::json!({"id": "a1"})),
+        act_row(
+            "post",
+            serde_json::json!({"account": "ghost", "figure": "5"})
+        )
     );
+    let refused = transact(&fixture.path, &acts);
     assert_eq!(refused.status.code(), Some(1));
+    let explained = transact_with(&fixture.path, &acts, &["--explain-on-reject"]);
+    assert_eq!(explained.status.code(), Some(1));
     let out: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let mut asked: Value = serde_json::from_slice(&explained.stdout).unwrap();
+    let explanation = asked.as_object_mut().unwrap().remove("explanation");
+    assert_eq!(asked, out, "the same refusal");
+    let explanation = explanation.expect("explained");
+    assert_eq!(explanation["transition"]["transformation"], "post");
+    assert_eq!(
+        explanation["verdict"]["rejected"]["directly_missing_claims"][0]["rendered"],
+        "Account(ghost)"
+    );
     assert_eq!(out["status"], "rejected", "{out}");
     assert_eq!(out["act"], 2);
     assert!(out.get("row").is_none(), "no row on the one-shot: {out}");
