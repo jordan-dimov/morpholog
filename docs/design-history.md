@@ -108,6 +108,7 @@ Some ideas were left out early and have not been forced since: lifting a revocat
 - **PostgreSQL only, 18 or later.** A survey of what 18 adds found nothing the adapter needed. Its own `uuidv7()` is refused because the kernel's inputs must be supplied, and temporal constraints because a rule belongs in the programme.
 - **Claims are keyed by a digest of their values.** The arguments were the key at first, so PostgreSQL's row limit capped their size (#320). Then the digest was of their text, so `1` and `1.0` were two rows of one claim, and SQL counted both (#995). One function now defines equality for the key, the indexes and the checks.
 - **A claims read narrows by stored value and by key** (#257). It still counts each row's fields, because a row of an older shape must be an error and not a gap.
+- **Claims are one table to read and several to store.** PostgreSQL plans by what a table holds, so one predicate's reads were planned by the averages of every other's. The whole has no key of its own, which is why putting the old table in it copies nothing. Each transaction locks the claims before it takes its snapshot: with an older snapshot, an act would look in a predicate's new part, find nothing, and decide on that.
 
 ### Compiled checks
 

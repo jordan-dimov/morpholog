@@ -46,6 +46,13 @@ pub(crate) async fn seed_claims(pool: &PgPool, claims: &[ClaimInstance]) {
         .unwrap();
 }
 
+/// What puts the claims back in one table, as migration 045 left them.
+pub(crate) const UNDO_46: &str =
+    "ALTER TABLE morpholog.claims DETACH PARTITION morpholog.claims_shared;
+    DROP TABLE morpholog.claims;
+    ALTER TABLE morpholog.claims_shared RENAME TO claims;
+    DELETE FROM morpholog.schema_migrations WHERE version = 46;";
+
 /// Takes away what migrations 42 and 45 add, for a test that winds a
 /// database back past them and migrates again.
 pub(crate) const UNDO_42_ON: &str = "DROP MATERIALIZED VIEW morpholog.audit_order_generation;

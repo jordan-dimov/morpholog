@@ -1,8 +1,7 @@
 //! A deployment the v0.0.25 release provisioned, upgraded in stages. That
 //! release sought a unique key of several fields a field at a time, and
 //! this one seeks it whole, through an index the release does not know.
-//! The new indexes are built while the release still serves, both serve on
-//! what each needs, and the old ones go once the release has. Two
+//! The new indexes are built beside the old, and the old ones go last. Two
 //! programmes share the database; the one a run leaves out keeps the
 //! indexes and statistics the release recorded for it.
 //!
@@ -17,7 +16,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
@@ -70,7 +69,6 @@ transformation set_price(product, day: Date, price: Decimal):
 /// A database of its own, made and provisioned by the release for both
 /// programmes, with a delivery on record.
 struct Deployment {
-    old: PathBuf,
     admin: PgPool,
     name: String,
     url: String,
@@ -99,7 +97,6 @@ impl Deployment {
                 .unwrap();
         }
         let mut deployment = Self {
-            old: old.clone(),
             admin,
             url: common::with_database(&base, &name),
             name,
@@ -113,6 +110,9 @@ impl Deployment {
         assert_eq!(provisioned["applied"], true, "{provisioned}");
         assert_eq!(deployment.deliver(&old, "c1", "2026-04-01"), "committed");
         deployment.built = deployment.objects().await;
+        let migrated = deployment.run(new(), &["migrate"]);
+        assert!(migrated.status.success(), "{migrated:?}");
+        assert_eq!(deployment.objects().await, deployment.built, "migrated");
         Some(deployment)
     }
 
@@ -167,7 +167,7 @@ impl Deployment {
         let pool = PgPool::connect(&self.url).await.unwrap();
         let rows: Vec<(String, sqlx::postgres::types::Oid)> = sqlx::query_as(
             "SELECT c.relname::text, c.oid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-             WHERE i.indrelid = 'morpholog.claims'::regclass AND c.relname LIKE 'morpholog\\_ci\\_%'
+             WHERE i.indrelid IN (to_regclass('morpholog.claims'), to_regclass('morpholog.claims_shared')) AND c.relname LIKE 'morpholog\\_ci\\_%'
              UNION ALL
              SELECT stxname::text, oid FROM pg_statistic_ext WHERE stxname LIKE 'morpholog\\_cs\\_%'",
         )
@@ -254,15 +254,13 @@ async fn the_new_indexes_are_built_beside_the_old_and_the_old_go_last() {
     let Some(d) = Deployment::new("staged").await else {
         return;
     };
-    let old = d.old.clone();
     assert!(
         !d.provision(&["--check"], &d.both()).status.success(),
         "the new binary needs indexes the release did not build"
     );
-    assert!(d.starts(&old) && !d.starts(new()), "before the new indexes");
+    assert!(!d.starts(new()), "before the new indexes");
 
-    // 1. The new binary provisions every programme, without `--prune`,
-    // while the release serves.
+    // 1. Every programme is provisioned, without `--prune`.
     let first = d.provision(&[], &d.both());
     assert!(first.status.success(), "{first:?}");
     let first = json_of(&first);
@@ -287,20 +285,8 @@ async fn the_new_indexes_are_built_beside_the_old_and_the_old_go_last() {
     for action in ["create", "repair_invalid", "conflict"] {
         assert!(named(&check, action).is_empty(), "{action}: {check}");
     }
-    let by_release = d.provision_with(&old, &["--check"], &d.both());
-    assert!(
-        !by_release.status.success(),
-        "the new indexes are stale to it"
-    );
-    let by_release = json_of(&by_release);
-    for action in ["create", "repair_invalid", "conflict"] {
-        assert!(
-            named(&by_release, action).is_empty(),
-            "{action}: {by_release}"
-        );
-    }
 
-    assert!(d.starts(&old) && d.starts(new()), "either binary may start");
+    assert!(d.starts(new()), "stale indexes do not stop a service");
     // The old index over a key and the new one differ by name alone.
     let over_the_key: Vec<&Value> = check["indexes"]
         .as_array()
@@ -311,30 +297,25 @@ async fn the_new_indexes_are_built_beside_the_old_and_the_old_go_last() {
     assert_eq!(over_the_key.len(), 2, "{check}");
     assert_ne!(over_the_key[0]["name"], over_the_key[1]["name"]);
 
-    // 3. Both binaries decide alike on the one record, and the release's
-    // own acts are what the new one reads.
-    assert_eq!(d.deliver(&old, "c1", "2026-04-02"), "committed");
-    assert_eq!(d.deliver(new(), "c1", "2026-04-03"), "committed");
-    for day in ["2026-04-01", "2026-04-02", "2026-04-03"] {
-        for binary in [old.as_path(), new()] {
-            assert_eq!(d.deliver(binary, "c1", day), "new_day", "{day}");
-        }
+    // 3. The release's own acts are what this binary reads.
+    assert_eq!(d.deliver(new(), "c1", "2026-04-02"), "committed");
+    for day in ["2026-04-01", "2026-04-02"] {
+        assert_eq!(d.deliver(new(), "c1", day), "new_day", "{day}");
     }
 
-    // 4. The release is gone: prune.
+    // 4. Nobody will go back: prune.
     let pruned = d.provision(&["--prune"], &d.both());
     assert!(pruned.status.success(), "{pruned:?}");
     assert_eq!(named(&json_of(&pruned), "stale"), stale);
     let after = d.objects().await;
     assert_eq!(after.keys().cloned().collect::<BTreeSet<_>>(), created);
 
-    // 5. The check is clean, and the record is decided as before, by the
-    // release too: indexes decide nothing.
+    // 5. The check is clean, and the record is decided as before: indexes
+    // decide nothing.
     let check = d.provision(&["--check"], &d.both());
     assert!(check.status.success(), "{check:?}");
-    assert!(d.starts(new()) && !d.starts(&old), "its indexes are gone");
+    assert!(d.starts(new()));
     assert_eq!(d.deliver(new(), "c1", "2026-04-02"), "new_day");
-    assert_eq!(d.deliver(&old, "c1", "2026-04-02"), "new_day");
     assert_eq!(d.deliver(new(), "c2", "2026-04-02"), "committed");
     let twice = json_of(&d.run(
         new(),
@@ -380,16 +361,6 @@ async fn a_programme_left_out_keeps_the_index_the_release_recorded_for_it() {
             .any(|name| name.starts_with("morpholog_ci_delivery_")),
         "{stale:?}"
     );
-
-    // The release prunes for its own programme: the new binary's indexes
-    // are recorded as needed, and it does not know the statistics as its.
-    let prices: &Path = &d.prices;
-    let by_release = d.provision_with(&d.old, &["--prune"], &[prices]);
-    assert!(by_release.status.success(), "{by_release:?}");
-    let kept = d.objects().await;
-    for name in named(&pruned, "create") {
-        assert_eq!(kept.get(&name), after.get(&name), "{name}");
-    }
 
     let both = json_of(&d.provision(&["--prune"], &d.both()));
     let last = d.objects().await;

@@ -796,6 +796,16 @@ CREATE TABLE claims (
 -- Find all claims admitted by a given transition.
 CREATE INDEX claims_asserted_in ON claims (asserted_in);
 
+-- Claims are kept in parts. The table above is the shared one, where every
+-- predicate is stored until an operator moves it to a part of its own;
+-- `claims` is the whole, and PostgreSQL sends each claim to its part. Each
+-- part has its own key, and a predicate is in one part only.
+ALTER TABLE claims RENAME TO claims_shared;
+CREATE TABLE claims (
+    LIKE claims_shared INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING CONSTRAINTS
+) PARTITION BY LIST (predicate_name);
+ALTER TABLE claims ATTACH PARTITION claims_shared DEFAULT;
+
 
 -- One row per committed transformation. Rejected proposals produce
 -- no audit row - they are recorded in `rejections` below, which is
@@ -1613,4 +1623,5 @@ INSERT INTO schema_migrations (version, name) VALUES
     (42, 'program_fit'),
     (43, 'no_derived_cache'),
     (44, 'no_migration_progress'),
-    (45, 'audit_order_generation');
+    (45, 'audit_order_generation'),
+    (46, 'claims_in_parts');

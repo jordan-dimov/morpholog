@@ -794,7 +794,7 @@ impl Implementation {
 async fn establish(pool: &PgPool, implementation: Implementation, cores: &[Program]) -> Result<()> {
     let owned: Vec<String> = sqlx::query_scalar(
         "SELECT indexname::text FROM pg_indexes
-         WHERE schemaname = 'morpholog' AND tablename = 'claims'
+         WHERE schemaname = 'morpholog' AND tablename = 'claims_shared'
            AND indexname LIKE 'morpholog_ci_%'",
     )
     .fetch_all(pool)
@@ -876,7 +876,7 @@ fn schema_claims_indexes() -> Vec<&'static str> {
 async fn refuse_foreign_indexes(pool: &PgPool) -> Result<()> {
     let names: Vec<String> = sqlx::query_scalar(
         "SELECT indexname::text FROM pg_indexes
-         WHERE schemaname = 'morpholog' AND tablename = 'claims'
+         WHERE schemaname = 'morpholog' AND tablename = 'claims_shared'
            AND indexname NOT LIKE 'morpholog_ci_%'
          ORDER BY 1",
     )
@@ -4963,7 +4963,7 @@ mod smoke {
         // condition; the bench refuses rather than measure it.
         let pool = connect(&url).await.expect("connect");
         sqlx::raw_sql(
-            "CREATE INDEX bench_smoke_external ON morpholog.claims \
+            "CREATE INDEX bench_smoke_external ON morpholog.claims_shared \
              USING btree ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 0)))) \
              WHERE predicate_name = 'JournalEntry'",
         )
@@ -4996,7 +4996,7 @@ mod smoke {
         // An index no requirement matches still changes plans: the bench
         // refuses it in the indexed configuration too, naming it.
         sqlx::raw_sql(
-            "CREATE INDEX bench_smoke_foreign ON morpholog.claims ((arguments -> 1)) \
+            "CREATE INDEX bench_smoke_foreign ON morpholog.claims_shared ((arguments -> 1)) \
              WHERE predicate_name = 'JournalLine'",
         )
         .execute(&pool)
@@ -5025,7 +5025,7 @@ mod smoke {
 
         // A constraint's index changes plans as much as any other.
         sqlx::raw_sql(
-            "ALTER TABLE morpholog.claims \
+            "ALTER TABLE morpholog.claims_shared \
              ADD CONSTRAINT bench_smoke_unique UNIQUE (arguments_hash, predicate_name)",
         )
         .execute(&pool)
@@ -5041,7 +5041,7 @@ mod smoke {
             repeat: 1,
         })
         .await;
-        sqlx::raw_sql("ALTER TABLE morpholog.claims DROP CONSTRAINT bench_smoke_unique")
+        sqlx::raw_sql("ALTER TABLE morpholog.claims_shared DROP CONSTRAINT bench_smoke_unique")
             .execute(&pool)
             .await
             .expect("drop foreign constraint");

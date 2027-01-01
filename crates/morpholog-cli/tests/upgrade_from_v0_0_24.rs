@@ -219,7 +219,10 @@ fn refused_for(answer: &Value, why: &str) {
     assert!(answer["error"].as_str().unwrap().contains(why), "{answer}");
 }
 
-const NOT_CHECKED: &str = "has not been checked against the claims";
+/// Where a process of the release stops once the claims are in parts: it
+/// writes by a key they no longer have as a whole. It gets no further, so
+/// nothing it says about the programme is reached.
+const OLD_PROCESS: &str = "ON CONFLICT";
 const UNKNOWN: &str = "nothing says what the fields of the stored `Approval` claims are";
 
 /// The exchanged file pays `r1`, and either file commits last.
@@ -245,9 +248,9 @@ async fn the_exchanged_file_pays_nothing_more(old: &Path, it_committed_last: boo
     }
     db.migrate();
 
-    // The release's processes still run. Nobody has been checked yet.
-    refused_for(&wrong_session.act("pay", pay("r2")), NOT_CHECKED);
-    refused_for(&right_session.act("approve", asked("r4")), NOT_CHECKED);
+    // The release's processes still run, and can save nothing.
+    refused_for(&wrong_session.act("pay", pay("r2")), OLD_PROCESS);
+    refused_for(&right_session.act("approve", asked("r4")), OLD_PROCESS);
     // This release does not let either file speak for the other's claims,
     // and the two files do not agree.
     refused_for(&db.new_act(&exchanged, "pay", &pay("r2")), UNKNOWN);
@@ -267,8 +270,8 @@ async fn the_exchanged_file_pays_nothing_more(old: &Path, it_committed_last: boo
     let checked = db.new_run(&["check", wrong_file, "--database-url", &db.url]);
     assert!(!checked.status.success() && stderr(&checked).contains(UNKNOWN));
 
-    // The owner says which one is right, and it alone goes on, the process
-    // of the old release included.
+    // The owner says which one is right, and it alone goes on, in this
+    // release.
     let reason = ["--declare", "the exchanged file was a mistake"];
     let declared = db.new_run(&[&["provision", "baseline", right_file], &reason[..]].concat());
     assert!(declared.status.success(), "{}", stderr(&declared));
@@ -277,12 +280,11 @@ async fn the_exchanged_file_pays_nothing_more(old: &Path, it_committed_last: boo
         "the other file admitted claims too, and it was not shown: {}",
         stderr(&declared)
     );
-    refused_for(&right_session.act("approve", asked("r4")), NOT_CHECKED);
+    refused_for(&right_session.act("approve", asked("r4")), OLD_PROCESS);
     let approved = db.new_act(&right, "approve", &asked("r4"));
     assert_eq!(approved["status"], "committed", "{approved}");
-    let approved = right_session.act("approve", asked("r5"));
-    assert_eq!(approved["status"], "committed", "{approved}");
-    refused_for(&wrong_session.act("pay", pay("r2")), NOT_CHECKED);
+    refused_for(&right_session.act("approve", asked("r5")), OLD_PROCESS);
+    refused_for(&wrong_session.act("pay", pay("r2")), OLD_PROCESS);
     refused_for(
         &db.new_act(&exchanged, "pay", &pay("r2")),
         "its fields here are (request: Subject, approved_by: Subject, requested_by: Subject)",
@@ -326,8 +328,8 @@ async fn a_database_with_one_programme_upgrades_without_a_word() {
         let approved = db.new_act(rules, "approve", &asked(request));
         assert_eq!(approved["status"], "committed", "{approved}");
     }
-    let approved = session.act("approve", asked("r4"));
-    assert_eq!(approved["status"], "committed", "{approved}");
+    // A session of the release, still connected, is told nothing was saved.
+    refused_for(&session.act("approve", asked("r4")), OLD_PROCESS);
     drop(session);
     db.drop_it().await;
 }

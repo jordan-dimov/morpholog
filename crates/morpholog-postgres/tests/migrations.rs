@@ -913,13 +913,13 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
     }
     admit_basket(&pool, "note", "n1", morpholog_test_support::dec_str("1.0")).await;
     sqlx::raw_sql(
-        "CREATE INDEX journal_entry_by_entry ON morpholog.claims \
+        "CREATE INDEX journal_entry_by_entry ON morpholog.claims_shared \
          ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 0)))) \
          WHERE predicate_name = 'JournalEntry';
-         CREATE INDEX tagged_by_tags ON morpholog.claims \
+         CREATE INDEX tagged_by_tags ON morpholog.claims_shared \
          ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 1)))) \
          WHERE predicate_name = 'Tagged';
-         CREATE INDEX noted_by_note ON morpholog.claims \
+         CREATE INDEX noted_by_note ON morpholog.claims_shared \
          ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 1)))) \
          WHERE predicate_name = 'Noted';",
     )
@@ -933,8 +933,8 @@ async fn migration_036_leaves_every_digest_index_and_audit_row_as_it_was() {
                 || encode(morpholog.claim_digest(morpholog.value_key_v1(arguments -> k)), 'hex') \
                 FROM morpholog.claims, generate_series(0, jsonb_array_length(arguments) - 1) k ORDER BY 1";
     let storage = "SELECT c.relname::text || ' ' || c.relfilenode::text FROM pg_class c \
-                   WHERE c.oid = 'morpholog.claims'::regclass \
-                      OR c.oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = 'morpholog.claims'::regclass) \
+                   WHERE c.oid = 'morpholog.claims_shared'::regclass \
+                      OR c.oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = 'morpholog.claims_shared'::regclass) \
                    ORDER BY 1";
     let functions = "SELECT proname::text || '(' || pg_get_function_identity_arguments(oid) || ') ' || oid::text || ' ' || proowner::text || ' ' \
                      || coalesce(proacl::text, '') FROM pg_proc \
@@ -1511,6 +1511,7 @@ async fn migration_040_counts_leases_from_zero_on_a_row_with_attempts() {
     .execute(&pool)
     .await
     .unwrap();
+    common::run_sql(&pool, common::UNDO_46).await;
     common::run_sql(&pool, common::UNDO_42_ON).await;
 
     morpholog_postgres::apply_migrations(&pool).await.unwrap();

@@ -89,8 +89,8 @@ async fn rows_read(pool: &PgPool) -> i64 {
         .await
         .unwrap();
     sqlx::query_scalar(
-        "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_user_tables
-          WHERE relid = 'morpholog.claims'::regclass",
+        "SELECT sum(seq_tup_read + idx_tup_fetch)::bigint FROM pg_stat_user_tables
+          WHERE relid IN (SELECT relid FROM pg_partition_tree('morpholog.claims'))",
     )
     .fetch_one(pool)
     .await

@@ -34,7 +34,7 @@ fn ledger() -> PgProgram {
 async fn catalogue_names(pool: &PgPool) -> Vec<(String, bool)> {
     sqlx::query(
         "SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-         WHERE i.indrelid = 'morpholog.claims'::regclass AND c.relname LIKE 'morpholog_ci_%'
+         WHERE i.indrelid IN ('morpholog.claims'::regclass, 'morpholog.claims_shared'::regclass) AND c.relname LIKE 'morpholog_ci_%'
          ORDER BY c.relname",
     )
     .fetch_all(pool)
@@ -893,7 +893,7 @@ fn requiring_nothing(identity: &str) -> PgProgram {
 async fn catalogue_oids(pool: &PgPool) -> Vec<(String, u32)> {
     sqlx::query(
         "SELECT c.relname, c.oid::int8 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-         WHERE i.indrelid = 'morpholog.claims'::regclass AND c.relname LIKE 'morpholog_ci_%'
+         WHERE i.indrelid IN ('morpholog.claims'::regclass, 'morpholog.claims_shared'::regclass) AND c.relname LIKE 'morpholog_ci_%'
          ORDER BY c.relname",
     )
     .fetch_all(pool)

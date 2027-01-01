@@ -12,16 +12,27 @@ pub(crate) enum TxIsolation {
 }
 
 impl TxIsolation {
-    /// The full `SET TRANSACTION` statement, as a `'static` literal so
+    /// What begins the transaction's work, as a `'static` literal so
     /// per-transaction setup allocates nothing.
-    fn set_statement(self) -> &'static str {
+    ///
+    /// The lock comes before the snapshot, which the first query takes.
+    /// Moving a predicate to another part waits for it. Without it a move
+    /// could finish between the two, and this transaction would look for
+    /// the claims where they are now with a snapshot from before they were
+    /// there, and find none.
+    fn opening(self) -> &'static str {
         match self {
-            TxIsolation::Serializable => "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            TxIsolation::Serializable => {
+                "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+                 LOCK TABLE ONLY morpholog.claims IN ACCESS SHARE MODE"
+            }
             TxIsolation::SerializableReadOnlyDeferrable => {
-                "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE"
+                "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE;
+                 LOCK TABLE ONLY morpholog.claims IN ACCESS SHARE MODE"
             }
             TxIsolation::RepeatableReadReadOnly => {
-                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+                 LOCK TABLE ONLY morpholog.claims IN ACCESS SHARE MODE"
             }
         }
     }
@@ -33,7 +44,7 @@ pub(crate) async fn begin_isolated_tx(
     isolation: TxIsolation,
 ) -> Result<Transaction<'_, Postgres>, PgError> {
     let mut tx = pool.begin().await.map_err(classify)?;
-    sqlx::query(isolation.set_statement())
+    sqlx::raw_sql(isolation.opening())
         .execute(&mut *tx)
         .await
         .map_err(classify)?;
@@ -74,10 +85,14 @@ pub(crate) async fn begin_authorised_proposal_tx<'a>(
     // One round trip. JIT is off for the whole proposal: a check's
     // correlated subqueries push its estimated cost past the threshold,
     // and compiling then costs over 100ms for a sub-millisecond plan.
-    sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL jit = off")
-        .execute(&mut *tx)
-        .await
-        .map_err(classify)?;
+    // The lock is before the snapshot: see `TxIsolation::opening`.
+    sqlx::raw_sql(
+        "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL jit = off;
+         LOCK TABLE ONLY morpholog.claims IN ACCESS SHARE MODE",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(classify)?;
     // Name and OID in one statement. If the session's role was dropped,
     // or dropped and created again, `session_user` itself errors, so a
     // session never records its successor's OID.

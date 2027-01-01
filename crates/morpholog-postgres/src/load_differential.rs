@@ -41,7 +41,7 @@ pub(crate) async fn seed(pool: &PgPool, claims: &[ClaimInstance]) {
     for claim in claims {
         sqlx::query(
             "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in) VALUES ($1, $2, $3)
-             ON CONFLICT (predicate_name, arguments_hash) DO NOTHING",
+             ON CONFLICT DO NOTHING",
         )
         .bind(claim.predicate.as_str())
         .bind(serde_json::to_value(&claim.args).unwrap())
@@ -214,7 +214,7 @@ async fn relation_sireads(pool: &PgPool, pids: &[i32]) -> i64 {
         "SELECT count(*) FROM pg_locks
           WHERE pid = ANY($1)
             AND mode = 'SIReadLock' AND locktype = 'relation'
-            AND relation = 'morpholog.claims'::regclass",
+            AND relation = 'morpholog.claims_shared'::regclass",
     )
     .bind(pids)
     .fetch_one(pool)

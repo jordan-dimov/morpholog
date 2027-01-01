@@ -145,6 +145,14 @@ on the live database.
    with a hint to run `provision indexes --check`: it cannot see the
    programmes, and a new binary can change what indexes they need with no
    migration at all. Step 10 is where you answer it.
+   Migration 46 puts the claims table in parts, and remakes each view over
+   it from its own definition: the view keeps its owner, its grants and
+   its seal. It refuses, changes nothing and names what it cannot carry
+   over: a materialised view, a function with a parsed body, a foreign
+   key, a trigger, a policy or a publication on `morpholog.claims`, and a
+   view of another role when the owner migrates. Save and drop what it
+   names, migrate, and make it again; for another role's view, run
+   `migrate` as a superuser instead.
 6. When the release notes name a new least-privilege role:
    `morpholog init --skip-if-exists --least-privilege --role-prefix <prefix> --database-url "$DATABASE_URL"`
    with the deployment's own prefix. It creates and records only the

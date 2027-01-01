@@ -1629,9 +1629,9 @@ async fn a_column_s_own_expression_can_be_indexed() {
                        'value', jsonb_build_object('amount', n::text, 'unit', 'kg'))) ELSE '[]' END,
                 uuidv7()
            FROM generate_series(1, 5000) n, unnest(ARRAY['Lot', 'Shelf']) p;
-         CREATE INDEX my_lot ON morpholog.claims (({})) WHERE predicate_name = 'Lot';
-         CREATE INDEX my_size ON morpholog.claims (({})) WHERE predicate_name = 'Lot';
-         CREATE INDEX my_shelf ON morpholog.claims (({})) WHERE predicate_name = 'Shelf';
+         CREATE INDEX my_lot ON morpholog.claims_shared (({})) WHERE predicate_name = 'Lot';
+         CREATE INDEX my_size ON morpholog.claims_shared (({})) WHERE predicate_name = 'Lot';
+         CREATE INDEX my_shelf ON morpholog.claims_shared (({})) WHERE predicate_name = 'Shelf';
          ANALYZE morpholog.claims;",
         expression("lot", "lot"),
         expression("lot", "size"),

@@ -1947,7 +1947,7 @@ pub(crate) async fn write_claim_delta(
         let result = sqlx::query!(
             "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
              VALUES ($1, $2, $3)
-             ON CONFLICT (predicate_name, arguments_hash) DO NOTHING",
+             ON CONFLICT DO NOTHING",
             claim.predicate.as_str(),
             args_json,
             transition_id,

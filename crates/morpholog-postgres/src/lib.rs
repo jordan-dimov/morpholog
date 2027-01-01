@@ -18,6 +18,8 @@ mod fit_race;
 #[cfg(test)]
 mod independent_cases;
 #[cfg(test)]
+mod move_race;
+#[cfg(test)]
 mod unique_key_race;
 
 pub use sql_views::{
