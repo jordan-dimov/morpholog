@@ -93,9 +93,12 @@ pub(crate) async fn begin_authorised_proposal_tx<'a>(
     // One round trip. JIT is off for the whole proposal: a check's
     // correlated subqueries push its estimated cost past the threshold,
     // and compiling then costs over 100ms for a sub-millisecond plan.
+    // Parallel workers are off too: PostgreSQL offers one for every part of
+    // a partitioned table however small, and starting it costs about 4ms.
     // The lock is before the snapshot: see `KEEP_THE_PARTS`.
     sqlx::raw_sql(
         "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL jit = off;
+         SET LOCAL max_parallel_workers_per_gather = 0;
          LOCK TABLE ONLY morpholog.claims IN ACCESS SHARE MODE",
     )
     .execute(&mut *tx)

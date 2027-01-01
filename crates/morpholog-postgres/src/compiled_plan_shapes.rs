@@ -1808,3 +1808,33 @@ transformation open(order):
         assert_eq!(failing, expected, "{keys} orders");
     }
 }
+
+/// An act's reads start no parallel worker. PostgreSQL offers one for each
+/// part of the claims table however small, and starting it costs more than
+/// the whole of a small act's checks.
+#[tokio::test]
+async fn an_act_starts_no_parallel_worker() {
+    let pool = test_pool().await;
+    let program = PreparedProgram::new(morpholog_examples::double_entry_ledger::program()).unwrap();
+    let plan = async |tx: &mut sqlx::PgConnection| {
+        sqlx::raw_sql("SET LOCAL parallel_setup_cost = 0; SET LOCAL parallel_tuple_cost = 0")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query_scalar::<_, String>("EXPLAIN SELECT count(*) FROM morpholog.claims")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap()
+            .join("\n")
+    };
+    let mut tx = pool.begin().await.unwrap();
+    let otherwise = plan(&mut tx).await;
+    tx.rollback().await.unwrap();
+    assert!(otherwise.contains("Gather"), "{otherwise}");
+    let (mut tx, _, _) = crate::txn::begin_authorised_proposal_tx(&pool, &program, &"clerk".into())
+        .await
+        .unwrap();
+    let in_an_act = plan(&mut tx).await;
+    tx.rollback().await.unwrap();
+    assert!(!in_an_act.contains("Gather"), "{in_an_act}");
+}
