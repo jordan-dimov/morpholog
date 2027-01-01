@@ -1188,7 +1188,8 @@ One JSON object on stdout, the `atomic_outcome` union:
   "witness"?: [...], "compared"?: {...}}` - the first refused act by 1-based position, and
   nothing written. The acts before it were staged and rolled back;
   they get no receipt, because a receipt would read as committed. The
-  witness may name values the rolled-back prefix staged. Exit 1.
+  witness may name values the rolled-back prefix staged. Exit 1. With
+  `--explain-on-reject` it also carries `explanation`, below.
 - `{"status": "error", "code": ..., "error": ...}` - a known error of
   the whole batch, with the proposal-row code set: a malformed or
   undecodable act (`invalid_request`, `invalid_arguments`,
@@ -1203,6 +1204,16 @@ One JSON object on stdout, the `atomic_outcome` union:
   `propose`. As on `propose`, every known error prints the coded
   object, so a caller never parses prose to learn whether re-submitting
   is safe, and no object means the outcome is unknown.
+
+**Why the batch was refused.** With `--explain-on-reject` a refusal
+carries the `explanation` of the act that refused, in the shape
+`explain --json` gives: every gate of that act that fails, or the rule it
+broke. It is judged on the state the act was refused in, which holds what
+the acts before it staged, with the same decision time and the same new
+subjects. It tells you every reported problem with that act, never every
+problem in the batch: the acts after it were not judged. Asking for it
+does not change what is decided or recorded, and adds no work to a batch
+that commits.
 
 **An unknown outcome is not retriable.** Atomicity means zero or all
 acts committed; if all committed and only the acknowledgement was
@@ -1222,7 +1233,7 @@ weaker than the caller's envelope, which names the act.
 The session answers `{"op": "transact", "acts": [...]}` with the same
 object plus the request `row`; a known error is the session's ordinary
 coded receipt, and the session stays in step. The generated client has
-`transact(acts)` on both the one-shot client and the session,
+`transact(acts, explain_on_reject=False)` on both the one-shot client and the session,
 returning `AtomicCommitted` or `AtomicRejected` - both lawful
 outcomes - and raising `MorphologRequestError` with the code for a
 known error, `MorphologOutcomeUnknown` for `commit_outcome_unknown`, a
@@ -1743,8 +1754,8 @@ parameters. Unknown fields are refused, not ignored - a misspelt
   array (tagged or named), compact on one line.
 - `{"op": "derived", "name": ..., "named"?: true, "as_of"?: ...,
   "where"?: {...}}` - the derived read, same array shapes.
-- `{"op": "transact", "acts": [...]}` - several proposals as one
-  decision (the section above), answered with the atomic outcome plus
+- `{"op": "transact", "acts": [...], "explain_on_reject"?: true}` -
+  several proposals as one decision (the section above), answered with the atomic outcome plus
   `row`.
 - `{"op": "explain_acts", "acts": [...]}` - the one-shot `explain
   --acts`, answered with its `explained_acts` plus `row`. It needs the
@@ -1915,7 +1926,7 @@ part of what the row's evidence trusts.
 **The wire is the session's.** Each connection gets the ready line, then
 the lockstep requests and receipts above. A presenter may `propose`,
 `transact` and `ping`. Reads (`claims`, `derived`, `audit`, `rejections`)
-and explanations (`explain`, `explain_acts`, and `explain_on_reject` on a proposal) need
+and explanations (`explain`, `explain_acts`, and `explain_on_reject` on a proposal or a batch) need
 `--grant UID=OP,...`. A read can show state a caller has no business
 seeing. An explanation shows every gate that fails, those after an
 authority check included, and repeated ones can map out a path the rules

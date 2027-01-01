@@ -1107,6 +1107,11 @@ class AdapterDiscrimination(unittest.TestCase):
         os.environ["STUB_STDOUT"] = (GOLDEN_DIR / "transact_rejected.json").read_text()
         os.environ["STUB_EXIT"] = "1"
         rejected = self.client.transact(acts)
+        with mock.patch.object(self.client, "_run", wraps=self.client._run) as run:
+            self.client.transact(acts)
+            self.assertNotIn("--explain-on-reject", run.call_args.args[0])
+            self.client.transact(acts, explain_on_reject=True)
+            self.assertIn("--explain-on-reject", run.call_args.args[0])
         self.assertIsInstance(rejected, envelopes.AtomicRejected)
         self.assertEqual(rejected.act, 2)
         # A refusal that names its comparison is still a decided refusal.
@@ -1580,6 +1585,7 @@ class AdapterDiscrimination(unittest.TestCase):
                 {"transformation": "capture", "actor": "trader", "args_named": {"trade": "t1"}},
             ],
             5,
+            explain_on_reject=False,
         )
 
     def test_checkpoint_signing_key_and_key_id_must_be_given_together(self):

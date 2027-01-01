@@ -72,6 +72,10 @@ pub enum PgAtomicOutcome {
         /// For a refused `or` of comparisons, each branch's two values.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         compared_branches: Vec<Compared>,
+        /// Every reported problem with this act, when asked for. The acts
+        /// after it were never judged, so it says nothing of them.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        explanation: Option<Box<Explanation>>,
         /// Whether an invariant or a gate refused the act.
         #[serde(skip)]
         refused_by: crate::RefusedBy,
@@ -109,6 +113,28 @@ pub async fn propose_all_against_pg(
     pool: &PgPool,
     program: &PgProgram,
     proposals: &[Proposal],
+) -> Result<PgAtomicOutcome, PgError> {
+    decide_all(pool, program, proposals, false).await
+}
+
+/// [`propose_all_against_pg`], whose refusal also carries an explanation
+/// of the refusing act: on the state it was refused in, which holds what
+/// the acts before it staged, at its own decision time and with its own
+/// draws. It is decided by the same checks, and a batch that commits does
+/// no more work for it.
+pub async fn propose_all_against_pg_explaining(
+    pool: &PgPool,
+    program: &PgProgram,
+    proposals: &[Proposal],
+) -> Result<PgAtomicOutcome, PgError> {
+    decide_all(pool, program, proposals, true).await
+}
+
+async fn decide_all(
+    pool: &PgPool,
+    program: &PgProgram,
+    proposals: &[Proposal],
+    explaining: bool,
 ) -> Result<PgAtomicOutcome, PgError> {
     let mut acts = resolve_acts(program, proposals)?;
     let prepared = program.prepared();
@@ -159,7 +185,16 @@ pub async fn propose_all_against_pg(
         let written = match decided {
             Ok(written) => written,
             Err(refused) => {
-                return refuse(pool, tx, transformation, transition, refused.reason, row).await;
+                let explanation = explaining.then(|| {
+                    Box::new(prepared.explain_refusal(
+                        transition,
+                        refused.state.as_ref().unwrap_or(&state),
+                        &refused.reason,
+                        &mut draws.and_more(),
+                    ))
+                });
+                let (reason, at) = (&refused.reason, (row, explanation));
+                return refuse(pool, tx, transformation, transition, reason, at).await;
             }
         };
         write_acceptance_record(
@@ -291,8 +326,8 @@ async fn refuse(
     tx: Transaction<'_, Postgres>,
     transformation: &Transformation,
     transition: &Transition,
-    reason: RejectionReason,
-    row: u64,
+    reason: &RejectionReason,
+    (row, explanation): (u64, Option<Box<Explanation>>),
 ) -> Result<PgAtomicOutcome, PgError> {
     let Refusal {
         reason,
@@ -301,7 +336,7 @@ async fn refuse(
         compared,
         compared_branches,
         refused_by,
-    } = record_refusal(pool, tx, transformation, transition, &reason).await?;
+    } = record_refusal(pool, tx, transformation, transition, reason).await?;
     Ok(PgAtomicOutcome::Rejected {
         act: row,
         reason,
@@ -309,6 +344,7 @@ async fn refuse(
         witness,
         compared,
         compared_branches,
+        explanation,
         refused_by,
     })
 }

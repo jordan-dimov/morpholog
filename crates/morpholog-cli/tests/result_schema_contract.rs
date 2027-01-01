@@ -412,6 +412,7 @@ fn a_refusal_by_a_named_gate_names_its_parameters_as_pinned() {
         witness: Vec::new(),
         compared: None,
         compared_branches: Vec::new(),
+        explanation: None,
         refused_by: RefusedBy::Gate,
     };
     let atomic = with_related_parameters(
@@ -915,6 +916,19 @@ fn explanations_serialize_as_pinned() {
         &mut morpholog_postgres::runtime_subjects(),
     );
     assert_golden("explanation_gate_also_refused.json", &to_value(&several));
+    assert_golden(
+        "transact_rejected_with_explanation.json",
+        &to_value(&PgAtomicOutcome::Rejected {
+            act: 1,
+            reason: "the first gate failed".to_string(),
+            rule: None,
+            witness: Vec::new(),
+            compared: None,
+            compared_branches: Vec::new(),
+            explanation: Some(Box::new(several)),
+            refused_by: morpholog_postgres::RefusedBy::Gate,
+        }),
+    );
     assert_golden("explanation_invariant.json", &to_value(&invariant_violated));
     let no_witness = explain(
         &p,
@@ -2759,6 +2773,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
             witness: witness_sample(),
             compared: Some(compared_sample()),
             compared_branches: Vec::new(),
+            explanation: None,
             refused_by: morpholog_postgres::RefusedBy::Invariant,
         }),
     );
@@ -2815,6 +2830,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
         witness: Vec::new(),
         compared: None,
         compared_branches: Vec::new(),
+        explanation: None,
         refused_by: morpholog_postgres::RefusedBy::Gate,
     });
     in_session["row"] = serde_json::json!(4);
@@ -3993,6 +4009,7 @@ async fn every_golden_validates_against_its_defs_entry() {
             "session_error_receipt",
         ),
         ("transact_rejected_session.json", "atomic_outcome"),
+        ("transact_rejected_with_explanation.json", "atomic_outcome"),
         (
             "session_error_receipt_commit_outcome_unknown.json",
             "session_error_receipt",

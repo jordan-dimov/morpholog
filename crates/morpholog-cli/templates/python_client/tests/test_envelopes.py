@@ -1597,6 +1597,11 @@ class TamperEvidence(unittest.TestCase):
         self.assertEqual(rejected.compared.op, "<=")
         in_session = envelopes.parse_atomic_outcome(golden("transact_rejected_session.json"))
         self.assertEqual((in_session.act, in_session.rule, in_session.witness), (1, None, []))
+        self.assertIsNone(rejected.explanation)
+        explained = envelopes.parse_atomic_outcome(
+            golden("transact_rejected_with_explanation.json")
+        )
+        self.assertEqual(len(explained.explanation.rejection.also_refused), 1)
         # An act with a key the contract does not name is drift, even
         # one that would be overwritten.
         stray = golden("transact_committed.json")

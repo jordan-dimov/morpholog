@@ -1,11 +1,11 @@
 //! The explanation engine: a deterministic, structured account of why a
 //! proposed transition was admitted or rejected.
 //!
-//! Not a second evaluator: it runs [`propose_with_trace`], maps the trace
-//! onto an [`Explanation`], and names candidate suppliers via
-//! [`transformations_asserting`]. The words come only from predicate and
-//! transformation names plus fixed templates, so an explanation is
-//! reproducible.
+//! Not a second evaluator: the kernel decides, and a refusal it made, or
+//! one a database made, is described by [`explain_refusal`], which names
+//! candidate suppliers via [`transformations_asserting`]. The words come
+//! only from predicate and transformation names plus fixed templates, so
+//! an explanation is reproducible.
 //!
 //! It looks one step deep: the positive claims a failing gate needed and
 //! did not find. They are called claims, not evidence, because some are
@@ -20,10 +20,11 @@ use crate::PreparedProgram;
 use crate::also_refused::{self, Recording};
 use crate::analysis::{related_parameters, transformations_asserting};
 use crate::eval::render_eval_value;
+use crate::format::format_prop_inline;
 use crate::ir::{Program, Transformation};
 use crate::propose::{
     BindOneOutcome, Compared, Outcome, RejectionReason, RequireOutcome, SubjectSource, TraceEntry,
-    TracedProposal, Transition, Vocabulary, WitnessBinding, propose_with_trace,
+    TraceSink, Transition, Vocabulary, WitnessBinding, propose_inner,
 };
 use crate::state::State;
 
@@ -211,91 +212,141 @@ fn explain_step(
     pre_state: &State,
     subjects: &mut dyn SubjectSource,
 ) -> (Explanation, Option<State>) {
-    let program = prepared.program();
-    let transition_ref = TransitionRef {
-        transformation: transition.transformation_name.to_string(),
-        args: transition.args.iter().map(render_eval_value).collect(),
-        actor: transition.actor.to_string(),
-        decided_at: transition.decided_at,
-    };
-
     let Some(transformation) = prepared.transformation(&transition.transformation_name) else {
-        let explanation = Explanation {
-            transition: transition_ref,
-            verdict: Verdict::Rejected(Rejection::Error(ErrorRejection {
-                message: format!(
-                    "no transformation named `{}` in program `{}`",
-                    transition.transformation_name, program.name
-                ),
-            })),
-        };
-        return (explanation, None);
+        return (unknown(prepared, transition), None);
     };
-
     let mut subjects = Recording::of(subjects);
-    let traced = propose_with_trace(
+    let outcome = propose_inner(
         Vocabulary::of(prepared),
         transformation,
         transition,
         pre_state,
         &prepared.admission(),
+        &mut TraceSink::Off,
         &mut subjects,
     );
-    let mut after = None;
-    let verdict = match traced {
-        TracedProposal::Errored { error, .. } => {
-            Verdict::Rejected(Rejection::Error(ErrorRejection {
-                message: error.to_string(),
-            }))
+    match outcome {
+        Err(error) => (errored(transition, error.to_string()), None),
+        Ok(Outcome::Accepted {
+            candidate_state, ..
+        }) => {
+            let explanation = Explanation {
+                transition: TransitionRef::of(transition),
+                verdict: Verdict::Admissible,
+            };
+            (explanation, Some(candidate_state))
         }
-        TracedProposal::Completed {
-            outcome: Outcome::Accepted {
-                candidate_state, ..
-            },
-            ..
-        } => {
-            after = Some(candidate_state);
-            Verdict::Admissible
+        Ok(Outcome::Rejected { reason }) => {
+            let replayed = &mut subjects.replayed();
+            let explanation = explain_refusal(prepared, transition, pre_state, &reason, replayed);
+            (explanation, None)
         }
-        TracedProposal::Completed {
-            outcome: Outcome::Rejected { reason },
-            trace,
-        } => {
-            let mut rejection = rejection_of(program, transformation, &reason, &trace);
-            if let Rejection::Gate(gate) = &mut rejection
-                && gate.statement_kind != GateKind::Emit
-            {
-                let failures = also_refused::failures(
-                    Vocabulary::of(prepared),
-                    transformation,
-                    transition,
-                    pre_state,
-                    &program.definitions,
-                    &mut subjects.replayed(),
-                );
-                // The first is this refusal, met again.
-                gate.also_refused = failures
-                    .found
-                    .into_iter()
-                    .skip(1)
-                    .filter_map(|(reason, entry)| {
-                        match rejection_of(program, transformation, &reason, &[entry]) {
-                            Rejection::Gate(gate) => Some(gate),
-                            Rejection::Invariant(_) | Rejection::Error(_) => None,
-                        }
-                    })
-                    .collect();
-                gate.also_refused_cut = failures.cut;
-            }
-            Verdict::Rejected(rejection)
-        }
-    };
+    }
+}
 
-    let explanation = Explanation {
-        transition: transition_ref,
-        verdict,
+/// The explanation of a refusal already made, whoever judged it. Nothing
+/// is decided again: an invariant is described from `reason` alone, and a
+/// gate by one walk of the body over `pre_state`, which meets the deciding
+/// gate first and then the others that fail.
+///
+/// `subjects` gives the subjects the refused run drew, then new ones.
+pub(crate) fn explain_refusal(
+    prepared: &PreparedProgram,
+    transition: &Transition,
+    pre_state: &State,
+    reason: &RejectionReason,
+    subjects: &mut dyn SubjectSource,
+) -> Explanation {
+    let Some(transformation) = prepared.transformation(&transition.transformation_name) else {
+        return unknown(prepared, transition);
     };
-    (explanation, after)
+    let witness = reason.witness().to_vec();
+    let (compared, branches) = reason.compared();
+    let (compared, compared_branches) = (compared.cloned(), branches.to_vec());
+    let rejection = match reason {
+        RejectionReason::Invariant { name, .. } => prepared.invariant(name).map(|invariant| {
+            Rejection::Invariant(InvariantRejection {
+                name: name.to_string(),
+                rule: format_prop_inline(&invariant.body),
+                witness,
+                compared,
+                compared_branches,
+            })
+        }),
+        RejectionReason::RepeatedIntent { rendered, .. } => Some(Rejection::Gate(GateRejection {
+            gate: rendered.clone(),
+            rule: None,
+            statement_kind: GateKind::Emit,
+            directly_missing_claims: Vec::new(),
+            witness,
+            compared,
+            compared_branches,
+            related_parameters: None,
+            also_refused: Vec::new(),
+            also_refused_cut: false,
+        })),
+        RejectionReason::Require { .. } | RejectionReason::BindNone { .. } => {
+            let program = prepared.program();
+            let failures = also_refused::failures(
+                Vocabulary::of(prepared),
+                transformation,
+                transition,
+                pre_state,
+                &program.definitions,
+                subjects,
+            );
+            let mut found = failures.found.iter();
+            found
+                .next()
+                .and_then(|(_, entry)| gate_of(program, transformation, reason, entry))
+                .map(|mut gate| {
+                    gate.also_refused = found
+                        .filter_map(|(reason, entry)| {
+                            gate_of(program, transformation, reason, entry)
+                        })
+                        .collect();
+                    gate.also_refused_cut = failures.cut;
+                    Rejection::Gate(gate)
+                })
+        }
+    };
+    // None only if the walk missed the refusal it was given.
+    rejection.map_or_else(
+        || errored(transition, reason.to_string()),
+        |rejection| Explanation {
+            transition: TransitionRef::of(transition),
+            verdict: Verdict::Rejected(rejection),
+        },
+    )
+}
+
+impl TransitionRef {
+    fn of(transition: &Transition) -> Self {
+        Self {
+            transformation: transition.transformation_name.to_string(),
+            args: transition.args.iter().map(render_eval_value).collect(),
+            actor: transition.actor.to_string(),
+            decided_at: transition.decided_at,
+        }
+    }
+}
+
+fn errored(transition: &Transition, message: String) -> Explanation {
+    Explanation {
+        transition: TransitionRef::of(transition),
+        verdict: Verdict::Rejected(Rejection::Error(ErrorRejection { message })),
+    }
+}
+
+fn unknown(prepared: &PreparedProgram, transition: &Transition) -> Explanation {
+    errored(
+        transition,
+        format!(
+            "no transformation named `{}` in program `{}`",
+            transition.transformation_name,
+            prepared.program().name
+        ),
+    )
 }
 
 impl Explanation {
@@ -350,77 +401,54 @@ impl Explanation {
     }
 }
 
-/// Map the failing trace entry onto a structured rejection. The kernel
-/// stops at the first failure, so there is one. The witness comes from
-/// the reason itself, the one descent the refusal made; the trace
-/// supplies the missing claims. The reason's text is the fallback for
-/// the case where no entry is found, which should not happen.
-fn rejection_of(
+/// A failed gate as an explanation tells it. The case comes from the
+/// reason, and the claims it did not find from the statement's own trace.
+fn gate_of(
     program: &Program,
     transformation: &Transformation,
     reason: &RejectionReason,
-    trace: &[TraceEntry],
-) -> Rejection {
-    let witness = reason.witness().to_vec();
-    let (compared, branches) = reason.compared();
-    let (compared, compared_branches) = (compared.cloned(), branches.to_vec());
-    let (gate, rule, statement_kind, missing) = match (reason, failing_entry(trace)) {
-        (RejectionReason::RepeatedIntent { rendered, .. }, _) => {
-            (rendered, None, GateKind::Emit, [].as_slice())
-        }
-        (
-            _,
-            Some(TraceEntry::Require {
-                expression,
-                name,
-                outcome:
-                    RequireOutcome::Rejected {
-                        directly_missing_claims,
-                        ..
-                    },
-            }),
-        ) => (
+    entry: &TraceEntry,
+) -> Option<GateRejection> {
+    let (gate, rule, statement_kind, missing) = match entry {
+        TraceEntry::Require {
+            expression,
+            name,
+            outcome:
+                RequireOutcome::Rejected {
+                    directly_missing_claims,
+                    ..
+                },
+        } => (
             expression,
             name.as_deref(),
             GateKind::Require,
-            directly_missing_claims.as_slice(),
+            directly_missing_claims,
         ),
-        (
-            _,
-            Some(TraceEntry::BindOne {
-                expression,
-                name,
-                outcome:
-                    BindOneOutcome::NoMatch {
-                        directly_missing_claims,
-                        ..
-                    },
-            }),
-        ) => (
+        TraceEntry::BindOne {
+            expression,
+            name,
+            outcome:
+                BindOneOutcome::NoMatch {
+                    directly_missing_claims,
+                    ..
+                },
+        } => (
             expression,
             name.as_deref(),
             GateKind::BindOne,
-            directly_missing_claims.as_slice(),
+            directly_missing_claims,
         ),
-        (
-            _,
-            Some(TraceEntry::InvariantCheck {
-                name, expression, ..
-            }),
-        ) => {
-            return Rejection::Invariant(InvariantRejection {
-                name: name.to_string(),
-                rule: expression.clone(),
-                witness,
-                compared,
-                compared_branches,
-            });
-        }
-        _ => {
-            return Rejection::Error(ErrorRejection {
-                message: reason.to_string(),
-            });
-        }
+        TraceEntry::Require { .. }
+        | TraceEntry::BindOne { .. }
+        | TraceEntry::Let { .. }
+        | TraceEntry::LetNewSubject { .. }
+        | TraceEntry::Assert { .. }
+        | TraceEntry::Retract { .. }
+        | TraceEntry::Emit { .. }
+        | TraceEntry::For { .. }
+        | TraceEntry::ForEach { .. }
+        | TraceEntry::If { .. }
+        | TraceEntry::InvariantCheck { .. } => return None,
     };
     let directly_missing_claims = missing
         .iter()
@@ -433,66 +461,19 @@ fn rejection_of(
             ),
         })
         .collect();
-    Rejection::Gate(GateRejection {
+    let (compared, branches) = reason.compared();
+    Some(GateRejection {
         gate: gate.clone(),
         rule: rule.map(ToString::to_string),
         statement_kind,
         directly_missing_claims,
-        witness,
-        compared,
-        compared_branches,
+        witness: reason.witness().to_vec(),
+        compared: compared.cloned(),
+        compared_branches: branches.to_vec(),
         related_parameters: rule.and_then(|rule| related_parameters(transformation, rule)),
         also_refused: Vec::new(),
         also_refused_cut: false,
     })
-}
-
-/// Find the trace entry that caused a rejection: a rejecting `Require`, a
-/// no-match `BindOne`, or a failed `InvariantCheck`. Scans from the end,
-/// where the failure was recorded, into the last iteration of a `For` or a
-/// `ForEach` and into the branch an `If` took.
-fn failing_entry(trace: &[TraceEntry]) -> Option<&TraceEntry> {
-    for entry in trace.iter().rev() {
-        match entry {
-            TraceEntry::Require {
-                outcome: RequireOutcome::Rejected { .. },
-                ..
-            }
-            | TraceEntry::BindOne {
-                outcome: BindOneOutcome::NoMatch { .. },
-                ..
-            }
-            | TraceEntry::InvariantCheck { held: false, .. } => return Some(entry),
-            TraceEntry::For { iterations, .. } => {
-                if let Some(last) = iterations.last()
-                    && let Some(inner) = failing_entry(&last.trace)
-                {
-                    return Some(inner);
-                }
-            }
-            TraceEntry::ForEach { iterations, .. } => {
-                if let Some(last) = iterations.last()
-                    && let Some(inner) = failing_entry(&last.trace)
-                {
-                    return Some(inner);
-                }
-            }
-            TraceEntry::If { trace, .. } => {
-                if let Some(inner) = failing_entry(trace) {
-                    return Some(inner);
-                }
-            }
-            TraceEntry::Require { .. }
-            | TraceEntry::BindOne { .. }
-            | TraceEntry::Let { .. }
-            | TraceEntry::LetNewSubject { .. }
-            | TraceEntry::Assert { .. }
-            | TraceEntry::Retract { .. }
-            | TraceEntry::Emit { .. }
-            | TraceEntry::InvariantCheck { .. } => {}
-        }
-    }
-    None
 }
 
 /// The bindings a rejection was judged under, one per line, so the

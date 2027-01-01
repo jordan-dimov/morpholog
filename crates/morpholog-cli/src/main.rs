@@ -1786,6 +1786,13 @@ pub(crate) struct TransactArgs {
 
     #[command(flatten)]
     pub(crate) db: DatabaseArgs,
+
+    /// When set, a refusal carries an `explanation` of the refusing act,
+    /// as `propose --explain-on-reject` gives one: every gate of it that
+    /// fails, judged on the state the acts before it left. The acts after
+    /// it were never judged, so it says nothing of them.
+    #[arg(long)]
+    pub(crate) explain_on_reject: bool,
 }
 
 #[derive(clap::Args, Debug)]

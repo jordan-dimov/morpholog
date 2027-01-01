@@ -27,7 +27,7 @@ use crate::commands::inspect::{
 use crate::commands::propose::{
     BatchRow, RowError, classify_pg_error, decode_row, propose_row_outcome,
 };
-use crate::commands::transact::{Act, decode_acts};
+use crate::commands::transact::{self, Act, decode_acts};
 use crate::commands::{parse_or_report, prepare_or_report};
 use morpholog_cli::envelopes::{ErrorCode, SessionReady};
 use morpholog_core::PreparedProgram;
@@ -244,7 +244,7 @@ impl Resident {
             "propose" => self.propose(value, row, permits).await,
             "explain" => self.explain(value, row).await,
             "explain_acts" => self.explain_acts(value, row).await,
-            "transact" => self.transact(value, row).await,
+            "transact" => self.transact(value, row, permits).await,
             "claims" => self.claims(value).await,
             "derived" => self.derived(value).await,
             "audit" => self.audit(value).await,
@@ -268,12 +268,7 @@ impl Resident {
     ) -> Result<serde_json::Value, ResidentFailure> {
         let body: ProposeBody = serde_json::from_value(body)
             .map_err(|e| ResidentFailure::request(ErrorCode::InvalidRequest, e.into()))?;
-        if body.explain_on_reject && !permits.allows(Gated::Explain) {
-            return Err(ResidentFailure::request(
-                ErrorCode::InvalidRequest,
-                anyhow!("`explain_on_reject` needs the `explain` grant, which this caller lacks"),
-            ));
-        }
+        may_explain(body.explain_on_reject, permits)?;
         let batch_row = BatchRow {
             transformation: body.transformation,
             actor: body.actor,
@@ -343,7 +338,7 @@ impl Resident {
         body: serde_json::Value,
         row: u64,
     ) -> Result<serde_json::Value, ResidentFailure> {
-        let body: TransactBody = serde_json::from_value(body)
+        let body: ExplainActsBody = serde_json::from_value(body)
             .map_err(|e| ResidentFailure::request(ErrorCode::InvalidRequest, e.into()))?;
         let proposals = decode_acts(self.prepared(), body.acts).map_err(row_failure)?;
         let explanations = morpholog_postgres::explain_acts_against_pg(
@@ -363,11 +358,14 @@ impl Resident {
         &self,
         body: serde_json::Value,
         row: u64,
+        permits: &Permits,
     ) -> Result<serde_json::Value, ResidentFailure> {
         let body: TransactBody = serde_json::from_value(body)
             .map_err(|e| ResidentFailure::request(ErrorCode::InvalidRequest, e.into()))?;
+        may_explain(body.explain_on_reject, permits)?;
         let proposals = decode_acts(self.prepared(), body.acts).map_err(row_failure)?;
-        let outcome = morpholog_postgres::propose_all_against_pg(
+        let outcome = transact::decide(
+            body.explain_on_reject,
             &self.pool,
             &self.programme.program,
             &proposals,
@@ -562,6 +560,18 @@ impl Resident {
     }
 }
 
+/// A refusal's explanation shows what the act read, so asking for one
+/// takes the grant `explain` takes.
+fn may_explain(asked: bool, permits: &Permits) -> Result<(), ResidentFailure> {
+    if asked && !permits.allows(Gated::Explain) {
+        return Err(ResidentFailure::request(
+            ErrorCode::InvalidRequest,
+            anyhow!("`explain_on_reject` needs the `explain` grant, which this caller lacks"),
+        ));
+    }
+    Ok(())
+}
+
 /// The propose body: the batch row's own fields plus the per-request
 /// explanation flag.
 #[derive(serde::Deserialize)]
@@ -589,10 +599,20 @@ struct ExplainBody {
     args_named: Option<serde_json::Value>,
 }
 
-/// The transact body: the acts, each in the batch row shape, strict.
+/// The transact body: the acts, each in the batch row shape, strict, and
+/// the explanation flag.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TransactBody {
+    acts: Vec<Act>,
+    #[serde(default)]
+    explain_on_reject: bool,
+}
+
+/// The explain_acts body: a batch's acts, nothing more.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExplainActsBody {
     acts: Vec<Act>,
 }
 

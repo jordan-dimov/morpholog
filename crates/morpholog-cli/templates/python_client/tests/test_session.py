@@ -390,8 +390,15 @@ class TranscriptConversation(SessionHarness):
             self.assertEqual(rejected.compared.left, Decimal("2"))
             self.assertIsNone(s._poisoned)
         request = json.loads(self.recorded()[0])
-        self.assertEqual(request["op"], "transact")
-        self.assertEqual(request["acts"], acts)
+        self.assertEqual(request, {"op": "transact", "acts": acts})
+
+    def test_a_batch_asks_for_its_explanation_only_when_told(self):
+        with self.session("transact_rejected") as s:
+            s.transact([], explain_on_reject=True)
+        self.assertIs(json.loads(self.recorded()[0])["explain_on_reject"], True)
+        with self.session("transact_rejected") as s:
+            s.submit_all([], explain_on_reject=True)
+        self.assertIs(json.loads(self.recorded()[-1])["explain_on_reject"], True)
 
     def test_submit_all_sends_one_act_per_request_and_actor(self):
         class Open:

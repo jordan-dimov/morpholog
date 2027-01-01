@@ -351,6 +351,7 @@
         "witness": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/witness_binding" } },
         "compared": { "$ref": "#/$defs/compared" },
         "compared_branches": { "$ref": "#/$defs/compared_branches" },
+        "explanation": { "description": "Of the act that refused, when asked for. The acts after it were never judged.", "$ref": "#/$defs/explanation" },
         "row": { "type": "integer", "minimum": 1 }
       }
     },

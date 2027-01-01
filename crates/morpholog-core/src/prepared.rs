@@ -27,7 +27,9 @@ use crate::ir::{
     Definition, DefinitionName, DerivedClaim, IntentDecl, IntentName, Invariant, InvariantName,
     PredicateDecl, PredicateName, Program, Transformation, TransformationName,
 };
-use crate::propose::{Outcome, StagedDelta, SubjectSource, TracedProposal, Transition};
+use crate::propose::{
+    Outcome, RejectionReason, StagedDelta, SubjectSource, TracedProposal, Transition,
+};
 use crate::state::State;
 use crate::validate::{Contracts, ValidatedProgram, ValidationError};
 
@@ -236,6 +238,20 @@ impl PreparedProgram {
         subjects: &mut dyn SubjectSource,
     ) -> Explanation {
         crate::explain::explain(self, transition, pre_state, subjects)
+    }
+
+    /// The explanation of a refusal already made against `pre_state`, with
+    /// the `reason` it was given. `subjects` gives the subjects the refused
+    /// run drew, then new ones. Nothing is decided again, so `pre_state`
+    /// need hold only what the transformation's body reads.
+    pub fn explain_refusal(
+        &self,
+        transition: &Transition,
+        pre_state: &State,
+        reason: &RejectionReason,
+        subjects: &mut dyn SubjectSource,
+    ) -> Explanation {
+        crate::explain::explain_refusal(self, transition, pre_state, reason, subjects)
     }
 
     /// Why each of `transitions`, in order, would or would not be

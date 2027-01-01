@@ -12,13 +12,14 @@
 )]
 
 use morpholog_core::{
-    ClaimInstance, Compared, EvalValue, Explanation, GateRejection, Program, Rejection, State,
-    Subject, Transition, Verdict, WitnessBinding,
+    ClaimInstance, Compared, EvalValue, Explanation, GateRejection, PreparedProgram, Program,
+    Rejection, State, Subject, Transition, Verdict, WitnessBinding,
 };
 use morpholog_postgres::{
     PgAtomicOutcome, PgError, PgPool, PgProgram, PgProposalOutcome, Proposal,
     explain_acts_against_pg, explain_against_pg, propose_against_pg,
     propose_against_pg_with_rejection_state, propose_all_against_pg,
+    propose_all_against_pg_explaining,
 };
 use morpholog_surface::parse_program;
 use morpholog_test_support::differential::{normalize_uuids, sample_args, sample_state};
@@ -143,6 +144,16 @@ fn refused_by(explanation: &Explanation) -> Option<String> {
     }
 }
 
+/// An explanation without what two runs of one act differ in: the instant
+/// and the subjects drawn.
+fn apart_from_its_run(explanation: &Explanation) -> String {
+    let text = normalize_uuids(&serde_json::to_string(explanation).unwrap());
+    match explanation.transition.decided_at {
+        Some(at) => text.replace(&at.to_string(), "then"),
+        None => text,
+    }
+}
+
 /// What a refusal blames: the bindings and the values compared.
 type Blamed = (Vec<WitnessBinding>, Option<Compared>, Vec<Compared>);
 
@@ -167,7 +178,10 @@ fn blamed(explanation: &Explanation) -> Blamed {
 /// values, or both admit every act.
 async fn agree(pool: &PgPool, pg: &PgProgram, acts: &[Proposal]) -> Vec<Explanation> {
     let explained = explain(pool, pg, acts).await;
-    match propose_all_against_pg(pool, pg, acts).await.unwrap() {
+    match propose_all_against_pg_explaining(pool, pg, acts)
+        .await
+        .unwrap()
+    {
         PgAtomicOutcome::Committed { acts: committed } => {
             assert_eq!(explained.len(), committed.len());
             assert!(
@@ -181,13 +195,16 @@ async fn agree(pool: &PgPool, pg: &PgProgram, acts: &[Proposal]) -> Vec<Explanat
             witness,
             compared,
             compared_branches,
+            explanation,
             ..
         } => {
             assert_eq!(explained.len() as u64, act, "{explained:?}");
             let (last, earlier) = explained.split_last().unwrap();
             assert!(earlier.iter().all(|e| refused_by(e).is_none()));
-            assert_eq!(refused_by(last), rule, "{last:?}");
-            assert_eq!(blamed(last), (witness, compared, compared_branches));
+            assert_eq!(refused_by(last), Some(rule.unwrap_or_default()), "{last:?}");
+            let explanation = explanation.expect("asked for");
+            assert_eq!(blamed(&explanation), (witness, compared, compared_branches));
+            assert_eq!(apart_from_its_run(&explanation), apart_from_its_run(last));
         }
     }
     explained
@@ -445,6 +462,10 @@ async fn one_gallery_act_is_explained_as_over_the_whole_record() {
                     program.name,
                     t.name
                 );
+                // A kernel error is no refusal, and a batch answers it so.
+                if !matches!(explained.verdict, Verdict::Rejected(Rejection::Error(_))) {
+                    agree(&pool, &pg, &[Proposal::gateway(&transition)]).await;
+                }
                 match explained.verdict {
                     Verdict::Admissible => admissible += 1,
                     Verdict::Rejected(_) => refused += 1,
@@ -576,6 +597,146 @@ transformation order(part, qty: Decimal):
     let ticketed = &told.also_refused[0].witness;
     assert_eq!(drawn(ticketed, "first"), drawn(&decided_with, "first"));
     assert_ne!(drawn(ticketed, "second"), drawn(ticketed, "first"));
+}
+
+/// A batch asked to explain itself decides and records as one not asked.
+/// Its explanation is of the act that refused, on what the act before it
+/// staged, with the instant and the subject it was refused with.
+#[tokio::test]
+async fn a_refused_batch_explains_the_act_that_refused() {
+    const DELIVERIES: &str = r#"
+program deliveries_and_trades
+
+predicate Delivery(delivery: Subject)
+predicate Trade(trade: Subject, delivery: Subject)
+predicate Signed(trade: Subject)
+predicate Priced(delivery: Subject)
+
+transformation declare(delivery):
+    admit Delivery(delivery)
+
+transformation sell(delivery, before: Timestamp):
+    let trade = new Subject()
+    require declared: Delivery(delivery)
+    require in_time: decided_at strictly_before before
+    require signed: Signed(trade)
+    require priced: Priced(delivery)
+    admit Trade(trade, delivery)
+"#;
+    let pool = test_pool().await;
+    reset_db(&pool).await;
+    let pg = common::pg_program(parse_program(DELIVERIES).unwrap());
+    let sell = || {
+        let long_ago = EvalValue::Timestamp("2020-01-01T00:00:00Z".parse().unwrap());
+        act("sell", vec![subj("monday"), long_ago])
+    };
+    let acts = [act("declare", vec![subj("monday")]), sell(), sell()];
+    let logged = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM morpholog.rejections")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+
+    let plain = propose_all_against_pg(&pool, &pg, &acts).await.unwrap();
+    assert_eq!(logged().await, 1);
+    let asked = propose_all_against_pg_explaining(&pool, &pg, &acts)
+        .await
+        .unwrap();
+    assert_eq!(logged().await, 2);
+    let claims: i64 = sqlx::query_scalar("SELECT count(*) FROM morpholog.claims")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(claims, 0);
+
+    let mut without = serde_json::to_value(&asked).unwrap();
+    let explained = without.as_object_mut().unwrap().remove("explanation");
+    assert!(explained.is_some());
+    let text = |v: &serde_json::Value| {
+        let mut v = v.clone();
+        v["compared"]["left"]["value"] = "then".into();
+        normalize_uuids(&v.to_string())
+    };
+    assert_eq!(text(&serde_json::to_value(&plain).unwrap()), text(&without));
+
+    let PgAtomicOutcome::Rejected {
+        act,
+        witness,
+        explanation,
+        ..
+    } = asked
+    else {
+        panic!("the sale is refused");
+    };
+    let explanation = explanation.unwrap();
+    assert_eq!(act, 2);
+    let Verdict::Rejected(Rejection::Gate(gate)) = &explanation.verdict else {
+        panic!("a gate refuses: {explanation:?}");
+    };
+    assert_eq!(gate.rule.as_deref(), Some("in_time"));
+    assert_eq!(gate.witness, witness, "the refused run's own draw");
+    let also: Vec<_> = gate
+        .also_refused
+        .iter()
+        .map(|g| g.rule.as_deref())
+        .collect();
+    assert_eq!(also, [Some("signed"), Some("priced")], "it was declared");
+    let decided_at = explanation.transition.decided_at.unwrap();
+    assert_eq!(
+        gate.compared.as_ref().unwrap().left,
+        EvalValue::Timestamp(decided_at)
+    );
+    let trade = |witness: &[WitnessBinding]| {
+        let bound = witness.iter().find(|w| w.var.as_str() == "trade");
+        bound.expect("the trade is named").value.clone()
+    };
+    assert_eq!(trade(&gate.also_refused[0].witness), trade(&witness));
+}
+
+/// A broken rule and a repeated intent, each in the second act of a batch:
+/// explained in the same words whether the database or the kernel checks
+/// the rules.
+#[tokio::test]
+async fn a_batch_s_refusal_is_explained_alike_on_both_routes() {
+    const TILL: &str = r#"
+program till
+
+predicate Paid(sale: Subject, amount: Decimal)
+
+intent Receipt(sale: Subject)
+
+invariant nothing_paid_below_zero:
+    Paid(_, amount) implies amount >= 0
+
+transformation pay(sale, amount):
+    admit Paid(sale, amount)
+
+transformation send(first, second):
+    emit Receipt(first)
+    emit Receipt(second)
+"#;
+    let pool = test_pool().await;
+    let compiled = common::pg_program(parse_program(TILL).unwrap());
+    let prepared = PreparedProgram::new(parse_program(TILL).unwrap()).unwrap();
+    let interpreted = PgProgram::interpreted(prepared);
+    let pay = |sale, amount| act("pay", vec![subj(sale), dec(amount)]);
+    let below_zero = [pay("one", 5), pay("two", -1)];
+    let repeated = [pay("one", 5), act("send", vec![subj("two"), subj("two")])];
+    for (acts, named) in [
+        (&below_zero, "nothing_paid_below_zero"),
+        (&repeated, "Receipt"),
+    ] {
+        let mut told = Vec::new();
+        for pg in [&compiled, &interpreted] {
+            reset_db(&pool).await;
+            let explained = agree(&pool, pg, acts).await;
+            assert_eq!(explained.len(), 2, "the second act is refused");
+            told.push(apart_from_its_run(&explained[1]));
+        }
+        assert!(told[0].contains(named), "{}", told[0]);
+        assert_eq!(told[0], told[1]);
+    }
 }
 
 /// A rule's failing part is named with what matched before it, whichever
