@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT coalesce((SELECT whole.relname FROM pg_inherits h\n                             JOIN pg_class whole ON whole.oid = h.inhparent\n                            WHERE h.inhrelid = c.oid), c.relname) AS \"name!\",\n                  c.relispartition AS \"whole!\",\n                  i.indisvalid AS \"valid!\",\n                  am.amname AS \"am!\",\n                  i.indnkeyatts AS \"keys!\",\n                  i.indkey::text AS \"indkey!\",\n                  pg_get_expr(i.indexprs, i.indrelid) AS \"expression?\",\n                  pg_get_expr(i.indpred, i.indrelid) AS \"partial?\"\n           FROM pg_index i\n           JOIN pg_class c ON c.oid = i.indexrelid\n           JOIN pg_am am ON am.oid = c.relam\n           WHERE i.indrelid = 'morpholog.claims_shared'::regclass",
+  "query": "SELECT coalesce((SELECT whole.relname FROM pg_inherits h\n                             JOIN pg_class whole ON whole.oid = h.inhparent\n                            WHERE h.inhrelid = c.oid), c.relname) AS \"name!\",\n                  c.relispartition AS \"whole!\",\n                  p.relname AS \"part!\",\n                  i.indisvalid AS \"valid!\",\n                  am.amname AS \"am!\",\n                  i.indnkeyatts AS \"keys!\",\n                  i.indkey::text AS \"indkey!\",\n                  pg_get_expr(i.indexprs, i.indrelid) AS \"expression?\",\n                  pg_get_expr(i.indpred, i.indrelid) AS \"partial?\"\n           FROM pg_index i\n           JOIN pg_class c ON c.oid = i.indexrelid\n           JOIN pg_am am ON am.oid = c.relam\n           JOIN pg_class p ON p.oid = i.indrelid\n           WHERE i.indrelid IN (SELECT inhrelid FROM pg_inherits\n                                 WHERE inhparent = 'morpholog.claims'::regclass)",
   "describe": {
     "columns": [
       {
@@ -22,6 +22,17 @@
       },
       {
         "ordinal": 2,
+        "name": "part!",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_class",
+            "name": "relname"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "valid!",
         "type_info": "Bool",
         "origin": {
@@ -32,7 +43,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "am!",
         "type_info": "Name",
         "origin": {
@@ -43,7 +54,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "keys!",
         "type_info": "Int2",
         "origin": {
@@ -54,19 +65,19 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "indkey!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "expression?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "partial?",
         "type_info": "Text",
         "origin": "Expression"
@@ -81,10 +92,11 @@
       false,
       false,
       false,
+      false,
       null,
       null,
       null
     ]
   },
-  "hash": "e87908daa7a294e9203d1357aa00180bc278a6ca1a4792957a69c09312645041"
+  "hash": "5ef60ff10722cda8871c34d6065773af4c8d7bec6ea215b32a76830ce49f755f"
 }

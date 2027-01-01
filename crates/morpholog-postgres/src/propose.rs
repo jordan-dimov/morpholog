@@ -1912,17 +1912,21 @@ pub(crate) async fn write_claim_delta(
             continue;
         }
         let args_json: serde_json::Value = serde_json::to_value(&claim.args)?;
-        let result = sqlx::query!(
+        // The name is written in, here and below. PostgreSQL may keep one
+        // plan for every value of a parameter, and such a plan locks the
+        // parts of all predicates.
+        let delete = format!(
             "DELETE FROM morpholog.claims
-             WHERE predicate_name = $1
-               AND arguments_hash = morpholog.claim_key_v1($2)
-               AND arguments = $2",
-            claim.predicate.as_str(),
-            args_json,
-        )
-        .execute(&mut **tx)
-        .await
-        .map_err(classify_checked_query)?;
+             WHERE predicate_name = {}
+               AND arguments_hash = morpholog.claim_key_v1($1)
+               AND arguments = $1",
+            quote_literal(claim.predicate.as_str())
+        );
+        let result = sqlx::query(sqlx::AssertSqlSafe(delete))
+            .bind(args_json)
+            .execute(&mut **tx)
+            .await
+            .map_err(classify)?;
         if result.rows_affected() != 1 {
             return Err(PgError::InvalidState(format!(
                 "expected exactly 1 row deleted for retraction of `{}`, got {}",
@@ -1969,17 +1973,18 @@ pub(crate) async fn write_claim_delta(
         } else {
             // The whole table has no key to name in `ON CONFLICT`, so a
             // unique index of somebody else's skips a claim as silently.
-            let held = sqlx::query_scalar!(
-                r#"SELECT EXISTS (
-                       SELECT 1 FROM morpholog.claims
-                        WHERE predicate_name = $1
-                          AND arguments_hash = morpholog.claim_key_v1($2)) AS "held!""#,
-                claim.predicate.as_str(),
-                args_json,
-            )
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(classify_checked_query)?;
+            let sought = format!(
+                "SELECT EXISTS (
+                     SELECT 1 FROM morpholog.claims
+                      WHERE predicate_name = {}
+                        AND arguments_hash = morpholog.claim_key_v1($1))",
+                quote_literal(claim.predicate.as_str())
+            );
+            let held: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sought))
+                .bind(args_json)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(classify)?;
             if !held {
                 return Err(PgError::InvalidState(format!(
                     "a claim of `{}` is not held, and a unique index or constraint that is not \

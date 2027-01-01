@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT count(*) FROM morpholog.claims WHERE predicate_name = $1) AS \"claims!\",\n                  (SELECT count(*) FROM morpholog.claims_shared WHERE predicate_name <> $1) AS \"staying!\",\n                  EXISTS (SELECT 1 FROM morpholog.claim_fields WHERE predicate_name = $1) AS \"known!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "claims!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "staying!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "known!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "c0fe947fc40003b8fa742100d6d40fac3d486e85ce28365914c33f5e8bd39f1e"
+}

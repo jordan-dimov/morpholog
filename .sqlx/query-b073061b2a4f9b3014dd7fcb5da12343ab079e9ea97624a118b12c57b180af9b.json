@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.program_identity AS \"identity!\", r.spec_digest AS \"digest!\",\n                  r.positions AS \"recorded?\",\n                  (SELECT m.positions FROM morpholog.managed_index m\n                    WHERE m.spec_digest = r.spec_digest) AS \"managed?\"\n           FROM morpholog.index_requirement r\n           WHERE NOT (r.program_identity = ANY($1))",
+  "query": "SELECT r.program_identity AS \"identity!\", r.spec_digest AS \"digest!\",\n                  r.positions AS \"recorded?\",\n                  (SELECT m.positions FROM morpholog.managed_index m\n                    WHERE m.spec_digest = r.spec_digest) AS \"managed?\",\n                  r.predicate_name AS \"predicate?\"\n           FROM morpholog.index_requirement r\n           WHERE NOT (r.program_identity = ANY($1))",
   "describe": {
     "columns": [
       {
@@ -41,6 +41,17 @@
         "name": "managed?",
         "type_info": "Int4Array",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "predicate?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "morpholog.index_requirement",
+            "name": "predicate_name"
+          }
+        }
       }
     ],
     "parameters": {
@@ -52,8 +63,9 @@
       false,
       false,
       true,
-      null
+      null,
+      true
     ]
   },
-  "hash": "47279e3cbc66c37bb1adc1056bf1ca0983fc7380641271a02f5c2bc51290d52e"
+  "hash": "b073061b2a4f9b3014dd7fcb5da12343ab079e9ea97624a118b12c57b180af9b"
 }

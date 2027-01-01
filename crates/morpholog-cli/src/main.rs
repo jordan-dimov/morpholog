@@ -862,6 +862,37 @@ pub(crate) enum ProvisionCmd {
     /// or out of date and give a reason with `--declare`. A claim that
     /// holds other kinds is always refused.
     Baseline(ProvisionBaselineArgs),
+    /// Say where each predicate's claims are kept, or give one a part of
+    /// its own.
+    ///
+    /// Every predicate starts in one shared part, and PostgreSQL plans each
+    /// read by the averages of all of them. A predicate with many more
+    /// claims than the others, or whose reads are slow beside them, can
+    /// have a part of its own. What is admitted and what is refused never
+    /// depends on it.
+    ///
+    /// With no predicate named, prints each one, its claims and its part.
+    /// With one, moves it in a single transaction, with its indexes and
+    /// statistics. Everyone who reads or writes claims waits while it runs,
+    /// so try `--dry-run` first. Only the schema's owner can run it.
+    Storage(ProvisionStorageArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct ProvisionStorageArgs {
+    /// The predicate to move. Leave it out to see where each one is.
+    pub(crate) predicate: Option<String>,
+
+    #[command(flatten)]
+    pub(crate) db: DatabaseArgs,
+
+    /// Bring the predicate back to the shared part.
+    #[arg(long, requires = "predicate")]
+    pub(crate) shared: bool,
+
+    /// Say what would move, and change nothing.
+    #[arg(long, requires = "predicate")]
+    pub(crate) dry_run: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -2044,6 +2075,7 @@ async fn run() -> anyhow::Result<()> {
         Command::Provision { what } => match what {
             ProvisionCmd::Indexes(args) => commands::provision::indexes(args).await,
             ProvisionCmd::Baseline(args) => commands::provision::baseline(args).await,
+            ProvisionCmd::Storage(args) => commands::provision::storage(args).await,
         },
         Command::Audit { what } => match what {
             AuditCmd::Verify(args) => commands::verify::run(args).await,

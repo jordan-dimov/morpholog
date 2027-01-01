@@ -556,7 +556,7 @@ pub async fn apply_migrations_with(
 /// It assumes two things: the `morpholog` schema holds Morpholog's objects
 /// alone, and its owner is the role that owns `morpholog.audit`, the one
 /// that ran `init`. An index and a table's own sequence follow the table.
-const HAND_TO_THE_OWNER: &str = "DO $$
+pub(crate) const HAND_TO_THE_OWNER: &str = "DO $$
 DECLARE
     keeper regrole := (SELECT relowner FROM pg_class WHERE oid = 'morpholog.audit'::regclass);
     runner oid := (SELECT oid FROM pg_roles WHERE rolname = current_user);

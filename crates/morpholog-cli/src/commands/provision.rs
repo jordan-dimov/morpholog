@@ -8,21 +8,24 @@
 //!
 //! `morpholog provision baseline` has the rules in force say what the
 //! fields of the stored claims are.
+//!
+//! `morpholog provision storage` says where each predicate's claims are
+//! kept, and moves one.
 
 use std::io::Write;
 
 use anyhow::bail;
 use morpholog_postgres::{
-    HistoryIndexEntry, IndexAction, PgError, PgProgram, ProvisionReport, StatisticsAction,
-    check_named_programs, declare_fields, plan_history_index, plan_indexes,
-    provision_history_index, provision_indexes,
+    HistoryIndexEntry, IndexAction, LockPolicy, PgError, PgProgram, ProvisionReport,
+    StatisticsAction, check_named_programs, declare_fields, move_predicate, plan_history_index,
+    plan_indexes, plan_move, provision_history_index, provision_indexes, stored_predicates,
 };
 
 use crate::commands::{
     AlreadyReported, connect, connect_or_report, out, parse_or_report, prepare_or_report,
     print_json,
 };
-use crate::{ProvisionBaselineArgs, ProvisionIndexesArgs};
+use crate::{ProvisionBaselineArgs, ProvisionIndexesArgs, ProvisionStorageArgs};
 use morpholog_cli::envelopes;
 
 pub(crate) async fn indexes(args: ProvisionIndexesArgs) -> anyhow::Result<()> {
@@ -130,6 +133,57 @@ pub(crate) async fn baseline(args: ProvisionBaselineArgs) -> anyhow::Result<()> 
             prepared.program().name,
             prepared.model_hash()
         )?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn storage(args: ProvisionStorageArgs) -> anyhow::Result<()> {
+    let pool = connect(&args.db.database_url).await?;
+    let mut out = out::stdout();
+    let Some(predicate) = args.predicate else {
+        for stored in stored_predicates(&pool).await? {
+            let part = if stored.apart { "its own" } else { "shared" };
+            writeln!(out, "{part:<8} {:>12}  {}", stored.claims, stored.predicate)?;
+        }
+        return Ok(());
+    };
+    let apart = !args.shared;
+    let plan = if args.dry_run {
+        plan_move(&pool, &predicate, apart).await?
+    } else {
+        move_predicate(&pool, &predicate, apart, &LockPolicy::default()).await?
+    };
+    let to = if apart {
+        "a part of its own"
+    } else {
+        "the shared part"
+    };
+    if plan.there {
+        writeln!(out, "{predicate} is in {to} already; nothing to do")?;
+        return Ok(());
+    }
+    for index in &plan.left_behind {
+        writeln!(
+            out,
+            "the index {index} serves other predicates too: it stays, and {predicate} needs one of its own"
+        )?;
+    }
+    if args.dry_run {
+        writeln!(
+            out,
+            "would move {} claims of {predicate} to {to}",
+            plan.claims
+        )?;
+        if apart {
+            writeln!(out, "would also read the {} claims that stay", plan.staying)?;
+        }
+        writeln!(
+            out,
+            "everyone who reads or writes claims would wait until it ends"
+        )?;
+        writeln!(out, "dry run: nothing changed")?;
+    } else {
+        writeln!(out, "moved {} claims of {predicate} to {to}", plan.claims)?;
     }
     Ok(())
 }

@@ -224,7 +224,25 @@ fn a_restored_database_carries_on_in_every_format() {
     let origin = Server::start(&bin);
     ok(origin.morpholog(new).arg("init"));
     origin.count_up_to(6000);
-    origin.acts_commit(new, "origin", 100);
+    origin.acts_commit(new, "origin", 80);
+    let storage = |args: &[&str]| {
+        ok(origin
+            .morpholog(new)
+            .args(["provision", "storage"])
+            .args(args))
+    };
+    assert_eq!(
+        storage(&[]).split_whitespace().collect::<Vec<_>>(),
+        ["shared", "80", "Note"]
+    );
+    let said = storage(&["Note", "--dry-run"]);
+    assert!(
+        said.contains("would move 80 claims of Note") && said.contains("nothing changed"),
+        "{said}"
+    );
+    assert!(storage(&["Note"]).starts_with("moved 80 claims of Note"));
+    assert!(storage(&["Note"]).contains("already; nothing to do"));
+    origin.acts_commit(new, "apart", 20);
     let anchor = origin.checkpoint(new);
     let dump = origin.dir.path().join("dump");
 
@@ -263,12 +281,15 @@ fn data_loaded_alone_carries_on_once_the_generation_is_refreshed() {
     let origin = Server::start(&bin);
     ok(origin.morpholog(new).arg("init"));
     origin.count_up_to(6000);
-    origin.acts_commit(new, "origin", 100);
+    origin.acts_commit(new, "origin", 80);
+    ok(origin.morpholog(new).args(["provision", "storage", "Note"]));
+    origin.acts_commit(new, "apart", 20);
     let anchor = origin.checkpoint(new);
     let dump = origin.dir.path().join("data.sql");
     ok(origin
         .program("pg_dump")
-        .args(["-d", "notes", "--data-only", "--disable-triggers", "-f"])
+        .args(["-d", "notes", "--data-only", "--disable-triggers"])
+        .args(["--load-via-partition-root", "-f"])
         .arg(&dump));
 
     let server = Server::start(&bin);
@@ -282,10 +303,13 @@ fn data_loaded_alone_carries_on_once_the_generation_is_refreshed() {
         .unwrap();
     assert!(loaded.status.success());
     let said = String::from_utf8(loaded.stderr).unwrap();
+    // The dump also switches off the triggers of the predicate's own part,
+    // which the new database has not, and which has none.
     let errors: Vec<_> = said
         .lines()
         .filter_map(|line| line.split_once("ERROR:  "))
         .map(|(_, error)| error)
+        .filter(|error| !(error.contains("claims_of_") && error.ends_with("does not exist")))
         .collect();
     assert_eq!(
         errors,

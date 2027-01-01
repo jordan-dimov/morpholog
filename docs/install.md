@@ -380,6 +380,11 @@ the first act:
 REFRESH MATERIALIZED VIEW morpholog.audit_order_generation;
 ```
 
+A dump of the data alone names each part of the claims table, and a new
+database has only the shared one. Where a predicate was given
+[a part of its own](embedder-integration.md#a-predicate-with-a-part-of-its-own),
+make the dump with `--load-via-partition-root`.
+
 A backup is proved by using it: restore it, `audit verify` against a
 checkpoint you kept elsewhere, propose an act, and verify again.
 

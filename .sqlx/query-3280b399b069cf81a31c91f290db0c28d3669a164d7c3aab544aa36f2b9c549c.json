@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.relname AS \"part!\",\n                  substring(pg_get_expr(c.relpartbound, c.oid)\n                            FROM '^FOR VALUES IN \\(''(.*)''\\)$') AS \"predicate!\"\n           FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid\n           WHERE i.inhparent = 'morpholog.claims'::regclass\n             AND pg_get_expr(c.relpartbound, c.oid) <> 'DEFAULT'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "part!",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_class",
+            "name": "relname"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "predicate!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "3280b399b069cf81a31c91f290db0c28d3669a164d7c3aab544aa36f2b9c549c"
+}

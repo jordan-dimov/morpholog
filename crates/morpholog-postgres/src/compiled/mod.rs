@@ -928,34 +928,48 @@ impl IndexSpec {
     }
 
     /// The build statement, concurrent so the table stays writable; it
-    /// cannot run inside a transaction.
-    pub(crate) fn create_sql(&self) -> String {
+    /// cannot run inside a transaction. `part` holds the predicate.
+    pub(crate) fn create_sql(&self, part: &str) -> String {
         format!(
-            "CREATE INDEX CONCURRENTLY {} ON morpholog.claims_shared USING btree (({})) WHERE {}",
+            "CREATE INDEX CONCURRENTLY {} ON morpholog.{} USING btree (({})) WHERE {}",
             quote_ident(&self.index_name()),
+            quote_ident(part),
             self.expression_sql(),
             self.partial_predicate_sql()
         )
     }
 }
 
-/// Statistics on one seek expression, across the whole claims table. The
-/// indexes are partial, and the planner does not estimate a filter from a
-/// partial index's statistics: without these it guesses, and a selective
-/// seek looks like a walk of the predicate. One object serves every
-/// predicate's index over the same positions.
+/// Statistics on one seek expression, across one part of the claims table.
+/// The indexes are partial, and the planner does not estimate a filter from
+/// a partial index's statistics: without these it guesses, and a selective
+/// seek looks like a walk of the predicate. One object serves every index
+/// over the same positions in the part.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct StatisticsSpec {
     /// Ascending and never empty.
     pub(crate) positions: Vec<usize>,
+    /// The part's table, by its name.
+    pub(crate) part: String,
 }
 
 const STATISTICS_PREFIX: &str = "morpholog_cs_vk1_";
 
+/// The part of the claims table that holds every predicate not stored
+/// apart.
+pub(crate) const SHARED_PART: &str = "claims_shared";
+
+/// Enough of a digest to tell names apart.
+pub(crate) fn short_digest(text: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    hex::encode(Sha256::digest(text.as_bytes()))[..12].to_string()
+}
+
 impl StatisticsSpec {
     /// Named for the seek representation and the positions, so statistics
-    /// on another expression are another object. Positions too many to
-    /// spell within PostgreSQL's 63 bytes are a count and a digest.
+    /// on another expression are another object, and for the part unless it
+    /// is the shared one. Positions too many to spell within PostgreSQL's 63
+    /// bytes are a count and a digest.
     pub(crate) fn name(&self) -> String {
         let joined = self
             .positions
@@ -963,25 +977,33 @@ impl StatisticsSpec {
             .map(usize::to_string)
             .collect::<Vec<_>>()
             .join("_");
-        let spelled = format!("{STATISTICS_PREFIX}p{joined}");
+        let at = if self.part == SHARED_PART {
+            String::new()
+        } else {
+            format!("_at_{}", short_digest(&self.part))
+        };
+        let spelled = format!("{STATISTICS_PREFIX}p{joined}{at}");
         if spelled.len() <= 63 {
             return spelled;
         }
-        use sha2::{Digest as _, Sha256};
         format!(
-            "{STATISTICS_PREFIX}k{}_{}",
+            "{STATISTICS_PREFIX}k{}_{}{at}",
             self.positions.len(),
-            &hex::encode(Sha256::digest(joined.as_bytes()))[..12]
+            short_digest(&joined)
         )
     }
 
-    /// The specification an object under this name is expected to be, or
-    /// none where the name is not one this build gives: another
+    /// The specification an object under this name on `part` is expected to
+    /// be, or none where the name is not one this build gives: another
     /// representation, a position spelled otherwise, or a stray suffix is
     /// not this build's object to reconcile. A name too long to spell its
     /// positions is read from what the object covers.
-    pub(crate) fn of_object(name: &str, covers: &[String]) -> Option<Self> {
+    pub(crate) fn of_object(name: &str, part: &str, covers: &[String]) -> Option<Self> {
         let rest = name.strip_prefix(STATISTICS_PREFIX)?;
+        // A name for the shared part is its own, wherever the object is.
+        let (rest, part) = rest
+            .split_once("_at_")
+            .map_or((rest, SHARED_PART), |(rest, _)| (rest, part));
         let positions: Option<Vec<usize>> = match rest.strip_prefix('p') {
             Some(spelled) => spelled.split('_').map(|p| p.parse().ok()).collect(),
             None => covers
@@ -991,8 +1013,10 @@ impl StatisticsSpec {
                 .map(|digits| digits?.parse().ok())
                 .collect(),
         };
-        let positions = positions?;
-        let spec = Self { positions };
+        let spec = Self {
+            positions: positions?,
+            part: part.to_string(),
+        };
         (spec.positions.is_sorted_by(|a, b| a < b) && spec.name() == name).then_some(spec)
     }
 
@@ -1002,9 +1026,10 @@ impl StatisticsSpec {
 
     pub(crate) fn create_sql(&self) -> String {
         format!(
-            "CREATE STATISTICS morpholog.{} ON ({}) FROM morpholog.claims_shared",
+            "CREATE STATISTICS morpholog.{} ON ({}) FROM morpholog.{}",
             quote_ident(&self.name()),
-            self.expression_sql()
+            self.expression_sql(),
+            quote_ident(&self.part)
         )
     }
 }

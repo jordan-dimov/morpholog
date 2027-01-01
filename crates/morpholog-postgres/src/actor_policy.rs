@@ -34,8 +34,8 @@ use morpholog_core::{
 use sqlx::postgres::types::Oid;
 use sqlx::{PgPool, Postgres, Transaction};
 
-use crate::error::PgError;
-use crate::error::classify_checked_query;
+use crate::error::{PgError, classify, classify_checked_query};
+use crate::sql_quote::quote_literal;
 
 /// The policy claim: this actor may only be asserted by an authorised
 /// login role.
@@ -138,6 +138,9 @@ pub(crate) async fn authorise(
     actor: &Subject,
     login_role: &str,
 ) -> Result<(), PgError> {
+    // Each statement here names its predicate itself, since a plan kept for
+    // any name locks the parts of every predicate.
+    //
     // A misshapen policy claim would never match, leaving an actor the
     // operator thinks is restricted wide open. Refuse it here, the one
     // point every durable path passes: compensation arrives with no
@@ -147,12 +150,10 @@ pub(crate) async fn authorise(
     // leaves the actor refused; those are not read here.
     let malformed = sqlx::query_scalar!(
         r#"SELECT count(*) AS "malformed!" FROM morpholog.claims
-           WHERE (predicate_name = $1
+           WHERE (predicate_name = 'ActorAssertionRestricted'
                     AND jsonb_array_length(arguments) IS DISTINCT FROM 1)
-              OR (predicate_name = $2
-                    AND jsonb_array_length(arguments) IS DISTINCT FROM 2)"#,
-        RESTRICTED_PREDICATE,
-        AUTHORITY_PREDICATE,
+              OR (predicate_name = 'ActorAssertionAuthority'
+                    AND jsonb_array_length(arguments) IS DISTINCT FROM 2)"#
     )
     .fetch_one(&mut **tx)
     .await
@@ -210,19 +211,17 @@ pub(crate) async fn authorise(
         let by_kind = sqlx::query_scalar!(
             r#"SELECT EXISTS (
                    SELECT 1 FROM morpholog.claims g
-                   WHERE g.predicate_name = $1 AND g.arguments -> 1 = $2
+                   WHERE g.predicate_name = 'ActorKindAuthority' AND g.arguments -> 1 = $1
                      AND jsonb_array_length(g.arguments) = 2
                      AND g.arguments -> 0 ->> 'type' = 'subject'
                      AND EXISTS (
                          SELECT 1 FROM morpholog.claims k
-                         WHERE k.predicate_name = $3
+                         WHERE k.predicate_name = 'ActorKind'
                            AND k.arguments_hash = morpholog.claim_key_v1(
-                                   jsonb_build_array($4::jsonb, g.arguments -> 0))
-                           AND k.arguments = jsonb_build_array($4::jsonb, g.arguments -> 0))
+                                   jsonb_build_array($2::jsonb, g.arguments -> 0))
+                           AND k.arguments = jsonb_build_array($2::jsonb, g.arguments -> 0))
                ) AS "by_kind!""#,
-            KIND_AUTHORITY_PREDICATE,
             login_value,
-            KIND_PREDICATE,
             actor_value,
         )
         .fetch_one(&mut **tx)
@@ -258,19 +257,19 @@ async fn claim_held(
     predicate: &str,
     arguments: serde_json::Value,
 ) -> Result<bool, PgError> {
-    sqlx::query_scalar!(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM morpholog.claims
-               WHERE predicate_name = $1
-                 AND arguments_hash = morpholog.claim_key_v1($2::jsonb)
-                 AND arguments = $2
-           ) AS "held!""#,
-        predicate,
-        arguments,
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(classify_checked_query)
+    let sought = format!(
+        "SELECT EXISTS (
+             SELECT 1 FROM morpholog.claims
+             WHERE predicate_name = {}
+               AND arguments_hash = morpholog.claim_key_v1($1::jsonb)
+               AND arguments = $1)",
+        quote_literal(predicate)
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sought))
+        .bind(arguments)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(classify)
 }
 
 /// The kinds `actor` holds. Reads every kind claim, so it is asked only
@@ -281,8 +280,7 @@ async fn kinds_of(
 ) -> Result<Vec<serde_json::Value>, PgError> {
     sqlx::query_scalar!(
         r#"SELECT arguments -> 1 AS "kind!" FROM morpholog.claims
-           WHERE predicate_name = $1 AND arguments -> 0 = $2"#,
-        KIND_PREDICATE,
+           WHERE predicate_name = 'ActorKind' AND arguments -> 0 = $1"#,
         subject_value(actor.as_str()),
     )
     .fetch_all(&mut **tx)
