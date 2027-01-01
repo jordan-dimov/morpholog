@@ -23,6 +23,12 @@ use uuid::Uuid;
 
 mod commands;
 
+/// The Linux binaries we publish are static, and musl's own allocator costs
+/// an act about 2 ms of CPU, two fifths of its total.
+#[cfg(all(feature = "mimalloc", target_env = "musl"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Top-level Morpholog CLI.
 #[derive(Parser, Debug)]
 #[command(

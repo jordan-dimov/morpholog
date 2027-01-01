@@ -109,10 +109,12 @@ jobs:
             runner: ubuntu-latest
             static: true
             arch: x86-64
+            features: --features mimalloc
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
             static: true
             arch: ARM aarch64
+            features: --features mimalloc
           - target: aarch64-apple-darwin
             runner: macos-latest
             static: false
@@ -144,7 +146,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Build (static; sqlx verifies against the committed offline cache)
-        run: cargo build --release --locked --target "$TARGET" -p morpholog-cli
+        run: cargo build --release --locked --target "$TARGET" -p morpholog-cli ${{ matrix.features }}
 
       # Every asset answers for itself, on its own architecture. The
       # linkage claim differs by platform and the check follows: a musl
@@ -168,6 +170,11 @@ jobs:
           if [ "${{ matrix.static }}" = "true" ]; then
             file "$BIN" | grep -Eq 'statically linked|static-pie' || {
               echo "the binary is not statically linked" >&2
+              exit 1
+            }
+            # Without its allocator the binary works, and is a fifth slower.
+            grep -aq 'mimalloc: ' "$BIN" || {
+              echo "the binary was built without mimalloc" >&2
               exit 1
             }
           else
