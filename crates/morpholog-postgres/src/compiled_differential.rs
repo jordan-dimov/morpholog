@@ -3095,7 +3095,7 @@ transformation check(x):
     let pool = test_pool().await;
     let program = morpholog_surface::parse_program(ROUNDS).unwrap();
     let set = compile_invariants(&program.validated().unwrap()).expect("compiles");
-    let violations = set.invariants[0].violation_sql(None);
+    let violations = set.invariants[0].violation_sql(None, None);
     // Down, up, and the half, away from zero on either side of it.
     for (a, b, rounded, not) in [
         ("6.9", "2", "6", "8"),
@@ -3796,7 +3796,7 @@ transformation remove(book):
     let grouped = sql_set
         .invariants
         .iter()
-        .filter(|i| i.violation_sql(None).contains("DISTINCT ON"));
+        .filter(|i| i.violation_sql(None, None).contains("DISTINCT ON"));
     assert_eq!(grouped.count(), 3, "every rule here is asked once a group");
     let prepared = PreparedProgram::new(program).expect("valid");
     let pool = test_pool().await;
@@ -3851,4 +3851,226 @@ transformation remove(book):
         accepted > 20 && refused > 20 && raised > 5,
         "{accepted} accepted, {refused} refused, {raised} raised"
     );
+}
+
+/// A count given the values of the one case an act touches. The record may
+/// hold what the rules forbid, and each act is decided as the kernel
+/// decides it: the verdict, the rule, the witness and the error.
+#[tokio::test]
+async fn a_count_given_its_cases_values_decides_as_the_kernel() {
+    const DAYS: &str = "program days
+predicate Price(dataset: Subject, day: Subject, price: Decimal)
+predicate DayLength(day: Subject, slots: Decimal)
+    unique by (day)
+predicate Watched(slots: Decimal)
+define priced(day, price):
+    Price(_, day, price)
+invariant a_loaded_day_is_whole:
+    Price(dataset, day, _) and DayLength(day, n)
+    implies count(Price(dataset, day, _)) = n
+invariant a_watched_price_is_rare:
+    Price(_, _, p) and Watched(p) implies count(Price(_, _, p)) <= 1
+invariant a_day_sums_low:
+    Price(x, day, _) implies sum(p | Price(x, day, p)) <= 50
+invariant a_day_is_short:
+    Price(day, x, _) implies count(Price(_, x, p) and priced(x, p)) <= 4
+transformation load(dataset, day, price):
+    admit Price(dataset, day, price)
+transformation load_two(dataset, day, other, next, price):
+    admit Price(dataset, day, price)
+    admit Price(other, next, price)
+transformation lengthen(day, slots):
+    admit DayLength(day, slots)
+transformation watch(slots):
+    admit Watched(slots)
+";
+    let program = morpholog_surface::parse_program(DAYS).expect("parses");
+    let sql_set = compile_invariants(&program.validated().expect("validates")).expect("compiles");
+    let prepared = PreparedProgram::new(program).expect("valid");
+    let pool = test_pool().await;
+    let price =
+        |x: &str, day: &str, p: serde_json::Value| serde_json::json!([subject(x), subject(day), p]);
+    let length = |day: &str, n: &str| serde_json::json!([subject(day), decimal(n)]);
+    let load = |x: &str, day: &str, p: i64| ("load", vec![subj(x), subj(day), dec(p)]);
+    let two = |x: &str, day: &str, y: &str, next: &str| {
+        let args = vec![subj(x), subj(day), subj(y), subj(next), dec(3)];
+        ("load_two", args)
+    };
+    let one = || price("x", "mon", decimal("1"));
+    let no_figure = || price("x", "mon", subject("none"));
+    let cases = [
+        // Two lengths on record: whichever the count meets, one fails.
+        (
+            "two lengths",
+            vec![one()],
+            vec![length("mon", "2"), length("mon", "3")],
+            vec![],
+            load("x", "mon", 2),
+            "refused",
+        ),
+        (
+            "the other fails",
+            vec![one()],
+            vec![length("mon", "3"), length("mon", "2")],
+            vec![],
+            load("x", "mon", 2),
+            "refused",
+        ),
+        (
+            "a second length",
+            vec![one()],
+            vec![length("mon", "1")],
+            vec![],
+            ("lengthen", vec![subj("mon"), dec(2)]),
+            "refused",
+        ),
+        (
+            "whole",
+            vec![one()],
+            vec![length("mon", "2.0")],
+            vec![],
+            load("x", "mon", 2),
+            "accepted",
+        ),
+        (
+            "no length",
+            vec![one()],
+            vec![],
+            vec![],
+            load("x", "mon", 2),
+            "accepted",
+        ),
+        (
+            "no price",
+            vec![],
+            vec![],
+            vec![],
+            ("lengthen", vec![subj("mon"), dec(2)]),
+            "accepted",
+        ),
+        (
+            "a broken day left alone",
+            vec![one()],
+            vec![length("mon", "9")],
+            vec![],
+            load("x", "tue", 2),
+            "accepted",
+        ),
+        // (x, tue) belongs to neither case.
+        (
+            "two days",
+            vec![price("x", "tue", decimal("1"))],
+            vec![length("mon", "1"), length("tue", "9")],
+            vec![],
+            two("x", "mon", "y", "wed"),
+            "accepted",
+        ),
+        (
+            "two whole days",
+            vec![],
+            vec![length("mon", "1"), length("tue", "1")],
+            vec![],
+            two("x", "mon", "y", "tue"),
+            "accepted",
+        ),
+        (
+            "two days, one short",
+            vec![],
+            vec![length("mon", "1"), length("tue", "2")],
+            vec![],
+            two("x", "mon", "y", "tue"),
+            "refused",
+        ),
+        // One figure in two spellings.
+        (
+            "7 and 7.0",
+            vec![price("x", "mon", decimal("7.0"))],
+            vec![],
+            vec![decimal("7.00")],
+            load("y", "tue", 7),
+            "refused",
+        ),
+        (
+            "7.0 watched",
+            vec![
+                price("x", "mon", decimal("7.0")),
+                price("x", "tue", decimal("7")),
+            ],
+            vec![],
+            vec![],
+            ("watch", vec![dec(7)]),
+            "refused",
+        ),
+        // The rule's `day` is a dataset, and the definition's a day.
+        (
+            "a full day",
+            vec![
+                one(),
+                price("y", "mon", decimal("1")),
+                price("z", "mon", decimal("2")),
+                price("w", "mon", decimal("2")),
+            ],
+            vec![],
+            vec![],
+            load("x", "mon", 3),
+            "refused",
+        ),
+        (
+            "no figure to add",
+            vec![no_figure()],
+            vec![],
+            vec![],
+            load("x", "mon", 1),
+            "raised",
+        ),
+        (
+            "no figure, unseen",
+            vec![no_figure()],
+            vec![],
+            vec![],
+            ("lengthen", vec![subj("tue"), dec(1)]),
+            "accepted",
+        ),
+        (
+            "no figure, another day",
+            vec![no_figure()],
+            vec![],
+            vec![],
+            load("x", "tue", 1),
+            "accepted",
+        ),
+    ];
+    for (label, prices, lengths, watched, (act, args), expected) in cases {
+        reset_db(&pool).await;
+        insert_rows(&pool, "Price", &prices).await;
+        insert_rows(&pool, "DayLength", &lengths).await;
+        let watched: Vec<_> = watched
+            .into_iter()
+            .map(|w| serde_json::json!([w]))
+            .collect();
+        insert_rows(&pool, "Watched", &watched).await;
+        // Of an inherited record the full check may name another rule or
+        // raise for another case, so only the case-bound one is compared.
+        let Ok(Some(Judged { kernel, mut sets })) =
+            judge(&pool, &prepared, &[&sql_set], act, args).await
+        else {
+            panic!("{label}: the act is not decided");
+        };
+        let (_, stage2) = sets.pop().expect("one set");
+        let decided = match (kernel, stage2) {
+            (Err(expected), Err(PgError::Kernel(got))) if got == expected => "raised",
+            (Ok(Outcome::Accepted { .. }), Ok(None)) => "accepted",
+            (Ok(kernel @ Outcome::Rejected { .. }), Ok(stage2)) => {
+                let obs = ProbeObservation {
+                    kernel: Some(kernel),
+                    stage1: stage2.clone(),
+                    stage2,
+                };
+                assert_eq!(governed_contract(&obs), Ok(false), "{label}");
+                "refused"
+            }
+            (kernel, stage2) => panic!("{label}: kernel {kernel:?}, case-bound {stage2:?}"),
+        };
+        assert_eq!(decided, expected, "{label}");
+    }
 }

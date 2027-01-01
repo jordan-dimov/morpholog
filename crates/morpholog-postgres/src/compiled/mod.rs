@@ -483,7 +483,7 @@ impl CompiledInvariantSet {
                 },
             };
             let bound = inv.bound(cases.as_ref());
-            let sql = inv.violation_sql(bound.as_deref());
+            let sql = inv.violation_sql(bound.as_deref(), cases.as_ref());
             // Safe: this module renders the SQL from a validated programme,
             // with identifiers quoted, literals escaped and the name comment
             // neutralised.
@@ -1047,12 +1047,20 @@ pub(crate) struct BoundedCases {
 }
 
 /// One case: how its columns are held, the value each must hold, and each
-/// column with the value the act brought.
+/// column with what the act brought for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Case {
     held: Vec<Held>,
     keys: Vec<String>,
-    brought: Vec<(ColRef, serde_json::Value)>,
+    brought: Vec<Brought>,
+}
+
+/// A value the act brought for a column: as stored, and as its key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Brought {
+    col: ColRef,
+    value: serde_json::Value,
+    key: String,
 }
 
 /// The case a row was found in: [`BoundedCases::rank`], selected as
@@ -1063,6 +1071,12 @@ fn read_case(row: &sqlx::postgres::PgRow) -> Result<i32, PgError> {
 }
 
 impl Case {
+    /// The key the act brought for `col`, if the case fixes it.
+    fn key(&self, col: &ColRef) -> Option<&str> {
+        let brought = self.brought.iter().find(|b| b.col == *col);
+        brought.map(|b| b.key.as_str())
+    }
+
     fn conjunction(&self) -> String {
         self.held
             .iter()
@@ -1094,6 +1108,14 @@ impl BoundedCases {
             .map(|(held, members)| group_filter(held, members))
             .collect();
         format!("({})", arms.join(") OR ("))
+    }
+
+    /// The case, where the act touched only one.
+    fn only(&self) -> Option<&Case> {
+        match self.cases.as_slice() {
+            [one] => Some(one),
+            _ => None,
+        }
     }
 
     fn groups(&self) -> Vec<(&[Held], Vec<&Case>)> {
@@ -1167,6 +1189,76 @@ struct ColRef {
     kind: PredicateArgKind,
 }
 
+/// A condition of a sum's body that finds its rows by a column of the row
+/// the sum is worked out for.
+struct Tie {
+    /// The condition, as written into the query.
+    sql: String,
+    outer: ColRef,
+    inner: ColRef,
+}
+
+/// The text of a query, cut after each [`Tie`]. Where the outer column's
+/// value is known it is asked for there too: PostgreSQL then weighs the
+/// sum's indexes by that value, and not by what a join might bring. The
+/// tie stays, so a sum is still worked out only for a row that asks.
+///
+/// Cut when the rule is compiled: an act's values are only ever put in, and
+/// never searched.
+#[derive(Debug)]
+struct Query {
+    /// Text, and the tie it ends with.
+    tied: Vec<(String, ColRef, ColRef)>,
+    rest: String,
+}
+
+impl Query {
+    fn cut(text: &str, ties: &[Tie]) -> Self {
+        let mut ends: Vec<(usize, &Tie)> = Vec::new();
+        let mut at = 0;
+        for (i, piece) in text.split('\'').enumerate() {
+            // Every second piece is the text of a literal, which may say
+            // anything.
+            if i % 2 == 0 {
+                for tie in ties {
+                    let found = piece.match_indices(&tie.sql);
+                    ends.extend(found.map(|(from, _)| (at + from + tie.sql.len(), tie)));
+                }
+            }
+            at += piece.len() + 1;
+        }
+        ends.sort_by_key(|(end, _)| *end);
+        let mut tied = Vec::with_capacity(ends.len());
+        let mut done = 0;
+        for (end, tie) in ends {
+            tied.push((
+                text[done..end].to_string(),
+                tie.outer.clone(),
+                tie.inner.clone(),
+            ));
+            done = end;
+        }
+        Self {
+            tied,
+            rest: text[done..].to_string(),
+        }
+    }
+
+    fn write(&self, sql: &mut String, known: Option<&Case>) {
+        for (text, outer, inner) in &self.tied {
+            sql.push_str(text);
+            if let Some(key) = known.and_then(|case| case.key(outer)) {
+                let _ = write!(
+                    sql,
+                    " AND ({}) = (morpholog.claim_digest({key}))",
+                    seek_sql(inner)
+                );
+            }
+        }
+        sql.push_str(&self.rest);
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct CompiledInvariant {
     pub(crate) name: InvariantName,
@@ -1177,8 +1269,8 @@ pub(crate) struct CompiledInvariant {
     case_cols: BTreeMap<Var, ColRef>,
     /// How each shape of case is held, by the variables it binds.
     case_holds: BTreeMap<BTreeSet<Var>, Vec<Held>>,
-    sql_select_from_where: String,
-    sql_order_limit: String,
+    sql_select_from_where: Query,
+    sql_order_limit: Query,
     /// The keys the rule can fail for, where two patterns' extremes tell.
     extremes: Option<Extremes>,
     /// The scopes the kernel could raise in, in its evaluation order,
@@ -1611,7 +1703,7 @@ impl Chosen {
             .ok()
             .and_then(|case| cases.cases.get(case))
             .ok_or_else(|| PgError::InvalidState(format!("no case {case} to diagnose")))?;
-        for (col, value) in &brought.brought {
+        for Brought { col, value, .. } in &brought.brought {
             if let Some(cell) = self
                 .rows
                 .get_mut(&col.alias)
@@ -1682,20 +1774,27 @@ impl CompiledInvariant {
     }
 
     /// The violation query. `case_filter` is a bound from
-    /// [`Self::bound`]; `None` is the full check, its rows unnarrowed.
-    pub(crate) fn violation_sql(&self, case_filter: Option<&str>) -> String {
+    /// [`Self::bound`] over `cases`; `None` is the full check, its rows
+    /// unnarrowed. Every row the filter admits is of a touched case, so
+    /// where there is one case its sums are given its values too.
+    pub(crate) fn violation_sql(
+        &self,
+        case_filter: Option<&str>,
+        cases: Option<&BoundedCases>,
+    ) -> String {
+        let known = case_filter.and(cases).and_then(BoundedCases::only);
         let stage = if case_filter.is_some() { 2 } else { 1 };
         let mut sql = format!(
-            "/* morpholog compiled invariant {} v{} stage{} */\n{}",
+            "/* morpholog compiled invariant {} v{} stage{} */\n",
             comment_safe(self.name.as_str()),
             self.version,
             stage,
-            self.sql_select_from_where
         );
+        self.sql_select_from_where.write(&mut sql, known);
         if let Some(filter) = case_filter {
             let _ = write!(sql, "\n  AND ({filter})");
         }
-        sql.push_str(&self.sql_order_limit);
+        self.sql_order_limit.write(&mut sql, known);
         sql
     }
 
@@ -1719,7 +1818,7 @@ impl CompiledInvariant {
                 },
             };
             let bound = arm.bound(cases.as_ref());
-            arms.push(arm.violation_sql(bound.as_deref()));
+            arms.push(arm.violation_sql(bound.as_deref(), cases.as_ref()));
         }
         if arms.len() == 1 {
             return arms.pop();
@@ -1961,7 +2060,6 @@ impl CompiledInvariant {
                 keys: Vec::new(),
                 brought: Vec::new(),
             };
-            let mut keys: Vec<(&ColRef, String)> = Vec::with_capacity(case.len());
             for (var, ev) in case {
                 let Some(col) = self.case_cols.get(var) else {
                     return CaseFilter::Unbounded;
@@ -1969,22 +2067,19 @@ impl CompiledInvariant {
                 let Some(key) = case_key(ev) else {
                     return CaseFilter::Unbounded;
                 };
-                keys.push((col, key));
                 let Ok(value) = serde_json::to_value(ev) else {
                     return CaseFilter::Unbounded;
                 };
-                one.brought.push((col.clone(), value));
+                one.brought.push(Brought {
+                    col: col.clone(),
+                    value,
+                    key,
+                });
             }
             one.keys = one
                 .held
                 .iter()
-                .map(|held| {
-                    held.value(|col| {
-                        keys.iter()
-                            .find(|(c, _)| *c == col)
-                            .map_or_else(|| "NULL".to_string(), |(_, key)| key.clone())
-                    })
-                })
+                .map(|held| held.value(|col| one.key(col).unwrap_or("NULL").to_string()))
                 .collect();
             // Core lists each case once. A repeat would only lengthen the
             // SQL: an array entry or a rank arm twice changes no answer.
@@ -2284,6 +2379,7 @@ impl<'a> Ctx<'a> {
             counter: 0,
             required: BTreeSet::new(),
             keyed: KeyedRows::new(),
+            ties: Vec::new(),
             pending: Vec::new(),
             numbers: Vec::new(),
             read_where: None,
@@ -2370,6 +2466,8 @@ struct Ctx<'a> {
     /// seek is emitted: the index specification.
     required: BTreeSet<(PredicateName, Vec<usize>)>,
     keyed: KeyedRows,
+    /// Where a sum's rows are found by a row outside it, as written.
+    ties: Vec<Tie>,
     /// What a comparison's operands rendered, in the kernel's order of
     /// evaluation: the comparison collects it into its own rendering.
     pending: Vec<Pending>,
@@ -2969,8 +3067,8 @@ fn compile_body(
         plan: plan.clone(),
         case_cols,
         case_holds,
-        sql_select_from_where: select_from_where,
-        sql_order_limit: order_limit,
+        sql_select_from_where: Query::cut(&select_from_where, &ctx.ties),
+        sql_order_limit: Query::cut(&order_limit, &ctx.ties),
         extremes,
         probe_scopes: error,
         diagnosis,
@@ -4284,7 +4382,15 @@ fn render_claim(
                     where_.push(format!("({}) = ({})", key_sql(bound), key_sql(&col)));
                 }
                 Some(Bound::Col(bound)) => {
-                    where_.push(matched(bound, &col, ctx));
+                    let sql = matched(bound, &col, ctx);
+                    if ctx.in_sum && bound.alias != alias {
+                        ctx.ties.push(Tie {
+                            sql: sql.clone(),
+                            outer: bound.clone(),
+                            inner: col.clone(),
+                        });
+                    }
+                    where_.push(sql);
                 }
                 Some(Bound::Lit(value)) => {
                     where_.push(literal_filter(&col, value, beside_key(i), ctx)?);

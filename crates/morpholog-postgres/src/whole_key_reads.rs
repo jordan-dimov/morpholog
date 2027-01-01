@@ -268,7 +268,7 @@ async fn a_whole_key_is_read_alone_whatever_the_statistics_say() {
     for inv in &set.invariants {
         if let CaseFilter::Bounded(cases) = inv.case_filter(std::slice::from_ref(&released), &[]) {
             bounded += 1;
-            let sql = inv.violation_sql(Some(&cases.filter()));
+            let sql = inv.violation_sql(Some(&cases.filter()), Some(&cases));
             let handled = rows_handled_with(&desk.pool, &sql, &[]).await;
             assert!(handled < 20.0, "{}: {handled} rows handled", inv.name);
         }

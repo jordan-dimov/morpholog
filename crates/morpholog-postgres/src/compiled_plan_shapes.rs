@@ -751,8 +751,7 @@ transformation record(item, amount):
     else {
         panic!("the delta bounds the rule to its case");
     };
-    let filter = cases.filter();
-    let sql = inv.violation_sql(Some(&filter));
+    let sql = inv.violation_sql(Some(&cases.filter()), Some(&cases));
     let used = indexes_in_plan(&pool, &sql, true).await;
     assert!(
         used.iter().any(|n| n.starts_with("morpholog_ci_bounded_")),
@@ -865,7 +864,7 @@ async fn a_uniqueness_check_seeks_its_key_index_whatever_the_statistics_say() {
     let CaseFilter::Bounded(cases) = inv.case_filter(&[admitted], &[]) else {
         panic!("the admission bounds the rule to its key");
     };
-    let sql = inv.violation_sql(Some(&cases.filter()));
+    let sql = inv.violation_sql(Some(&cases.filter()), Some(&cases));
     let key = crate::compiled::IndexSpec::over("Price".into(), vec![0, 1, 2]).index_name();
     let used = indexes_in_plan(&pool, &sql, true).await;
     assert_eq!(
@@ -898,7 +897,7 @@ fn serials_case_check(program: &Program, items: &[(String, i64)]) -> String {
     let CaseFilter::Bounded(cases) = inv.case_filter(&asserted, &[]) else {
         panic!("stocking items bounds the rule to their cases");
     };
-    inv.violation_sql(Some(&cases.filter()))
+    inv.violation_sql(Some(&cases.filter()), Some(&cases))
 }
 
 /// One act touching hundreds of claims gave the case-bound check one
@@ -992,7 +991,7 @@ transformation add_line(x, line, q):
     ) else {
         panic!("the delta bounds the rule to its holder");
     };
-    let sql = inv.violation_sql(Some(&cases.filter()));
+    let sql = inv.violation_sql(Some(&cases.filter()), Some(&cases));
     let used = indexes_in_plan(&pool, &sql, true).await;
     assert!(
         used.iter().any(|n| n.starts_with("morpholog_ci_line_")),
@@ -1090,8 +1089,76 @@ transformation add(line, book, size):
     };
     // 400 lines in the book, 2,000 in all, and no index to seek by: a few
     // walks of the table, not one for each line of the book.
-    let handled = rows_handled(&pool, &inv.violation_sql(Some(&cases.filter()))).await;
+    let handled = rows_handled(
+        &pool,
+        &inv.violation_sql(Some(&cases.filter()), Some(&cases)),
+    )
+    .await;
     assert!(handled < 20_000.0, "{handled} rows handled");
+}
+
+/// A day's prices counted against its length read every price of the
+/// dataset (#1159). The figures for a field cover every predicate: where
+/// another keeps many values in the same field, the dataset all prices
+/// share looks like the narrow one. Given the day itself, the count reads
+/// the day, however many other days there are.
+#[tokio::test]
+async fn a_count_for_one_day_does_not_read_the_other_days() {
+    const DAYS: &str = "program days
+predicate Price(dataset: Subject, day: Subject, slot: Decimal, price: Decimal)
+    unique by (dataset, day, slot)
+predicate DayLength(day: Subject, slots: Decimal)
+    unique by (day)
+invariant a_loaded_day_is_whole:
+    Price(dataset, day, _, _) and DayLength(day, n)
+    implies count(Price(dataset, day, _, _)) = n
+transformation load(dataset, day, slot, price):
+    admit Price(dataset, day, slot, price)
+";
+    let pool = test_pool().await;
+    let program = morpholog_surface::parse_program(DAYS).expect("parses");
+    let pg = PgProgram::new(PreparedProgram::new(program.clone()).unwrap());
+    let set = compiled_set(&program);
+    let inv = set
+        .invariants
+        .iter()
+        .find(|i| i.name.as_str() == "a_loaded_day_is_whole")
+        .unwrap();
+    let price = claim_instance("Price", &[subj("x"), subj("d7"), dec(3), dec(1)]);
+    let CaseFilter::Bounded(cases) = inv.case_filter(&[price], &[]) else {
+        panic!("a price bounds the rule to its dataset and day");
+    };
+    let mut handled = Vec::new();
+    for days in [20, 200] {
+        reset(&pool).await;
+        provision_indexes(&pool, &[&pg], false).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+             SELECT 'Price', jsonb_build_array(
+                        jsonb_build_object('type', 'subject', 'value', 'x'),
+                        jsonb_build_object('type', 'subject', 'value', 'd' || d),
+                        jsonb_build_object('type', 'decimal', 'value', s::text),
+                        jsonb_build_object('type', 'decimal', 'value', '1')),
+                    gen_random_uuid()
+             FROM generate_series(1, {days}) d, generate_series(1, 48) s;
+             INSERT INTO morpholog.claims (predicate_name, arguments, asserted_in)
+             SELECT 'DayLength', jsonb_build_array(
+                        jsonb_build_object('type', 'subject', 'value', 'd' || d),
+                        jsonb_build_object('type', 'decimal', 'value', '48')),
+                    gen_random_uuid()
+             FROM generate_series(1, 4000) d;
+             ANALYZE morpholog.claims;"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let sql = inv.violation_sql(Some(&cases.filter()), Some(&cases));
+        handled.push(rows_handled(&pool, &sql).await);
+    }
+    assert!(
+        handled[1] < 1.5 * handled[0],
+        "{handled:?} rows handled with 20 days and with 200"
+    );
 }
 
 /// Ten orders on a resting book compared every buy with every sell on
@@ -1168,17 +1235,22 @@ transformation rest(order, contract, side, price):
     #[expect(clippy::cast_precision_loss, reason = "a small count")]
     let held = HELD as f64;
     // Two contracts of twenty are touched.
-    for (what, bound, orders) in [
-        ("the orders' cases", inv.bound(Some(&cases)), held / 10.0),
-        ("the whole book", inv.bound(None), held),
+    for (what, cases, orders) in [
+        ("the orders' cases", Some(&cases), held / 10.0),
+        ("the whole book", None, held),
     ] {
-        let handled = rows_handled(&pool, &inv.violation_sql(bound.as_deref())).await;
+        let bound = inv.bound(cases);
+        let handled = rows_handled(&pool, &inv.violation_sql(bound.as_deref(), cases)).await;
         assert!(
             handled < 10.0 * orders,
             "{what}: {handled} rows handled for {orders} orders"
         );
     }
-    let pairs = rows_handled(&pool, &inv.violation_sql(Some(&cases.filter()))).await;
+    let pairs = rows_handled(
+        &pool,
+        &inv.violation_sql(Some(&cases.filter()), Some(&cases)),
+    )
+    .await;
     assert!(
         pairs > 10.0 * held,
         "the pairs are what the extremes save: {pairs}"
@@ -1242,7 +1314,7 @@ transformation bar(who):
         .iter()
         .find(|i| i.name.as_str() == "boxed_and_entered_properly")
         .unwrap();
-    let handled = rows_handled(&pool, &inv.violation_sql(None)).await;
+    let handled = rows_handled(&pool, &inv.violation_sql(None, None)).await;
     #[expect(clippy::cast_precision_loss, reason = "a small count")]
     let held = HELD as f64;
     assert!(
@@ -1314,7 +1386,11 @@ transformation submit(week, slot, form):
     let CaseFilter::Bounded(cases) = inv.case_filter(&[current("new")], &[current("f1001")]) else {
         panic!("a replaced claim bounds the rule to its two cases");
     };
-    let handled = rows_handled(&pool, &inv.violation_sql(Some(&cases.filter()))).await;
+    let handled = rows_handled(
+        &pool,
+        &inv.violation_sql(Some(&cases.filter()), Some(&cases)),
+    )
+    .await;
     assert!(
         handled < 50.0,
         "{handled} rows handled for two cases, with {HELD} forms on record"
@@ -1388,7 +1464,7 @@ transformation replace(form, prior, slot, week):
         let CaseFilter::Bounded(cases) = inv.case_filter(&asserted, &[]) else {
             panic!("a replaced form bounds the rule to its cases");
         };
-        let sql = inv.violation_sql(Some(&cases.filter()));
+        let sql = inv.violation_sql(Some(&cases.filter()), Some(&cases));
         let violated = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
             .fetch_optional(&pool)
             .await
