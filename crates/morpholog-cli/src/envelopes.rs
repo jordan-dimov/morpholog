@@ -4,8 +4,6 @@
 //! Fields are declared in alphabetical order. Field order is wire order,
 //! and the goldens go through `serde_json::Value`, which sorts keys.
 
-use morpholog_core::Compared;
-use morpholog_core::WitnessBinding;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -668,50 +666,6 @@ impl TracedError {
             error: error.to_string(),
             kind: error.kind(),
             status: "errored",
-        }
-    }
-}
-
-/// A rejection carrying the same-snapshot explanation
-/// (`propose --explain-on-reject`), single and batch paths alike. The
-/// constructor owns the `status` discriminator.
-#[derive(Serialize)]
-pub struct RejectedWithExplanation<'a, E> {
-    explanation: E,
-    reason: &'a str,
-    /// The refused rule's stable name. Absent when a gate has no name;
-    /// never the rendered expression, which a rewording would change.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    rule: Option<&'a str>,
-    status: &'static str,
-    /// The refused rule's offending values. An operator diagnosing a
-    /// refusal needs them most on this path.
-    #[serde(skip_serializing_if = "<[WitnessBinding]>::is_empty")]
-    witness: &'a [WitnessBinding],
-    /// The comparison the refusal blamed, with its two values.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    compared: Option<&'a Compared>,
-    /// For a refused `or` of comparisons, each branch's two values.
-    #[serde(skip_serializing_if = "<[Compared]>::is_empty")]
-    compared_branches: &'a [Compared],
-}
-
-impl<'a, E> RejectedWithExplanation<'a, E> {
-    pub fn new(
-        reason: &'a str,
-        rule: Option<&'a str>,
-        witness: &'a [WitnessBinding],
-        (compared, compared_branches): (Option<&'a Compared>, &'a [Compared]),
-        explanation: E,
-    ) -> Self {
-        Self {
-            explanation,
-            reason,
-            rule,
-            status: "rejected",
-            witness,
-            compared,
-            compared_branches,
         }
     }
 }

@@ -15,7 +15,7 @@ use common::{reset_db, test_pool};
 use common::{dec, subj, test_transition};
 use morpholog_core::Program;
 use morpholog_postgres::{
-    PgPool, PgProposalOutcome, PgTracedOutcome, propose_against_pg_with_rejection_state,
+    PgPool, PgProposalOutcome, PgTracedOutcome, propose_against_pg_explaining,
 };
 use morpholog_surface::parse_program;
 
@@ -271,7 +271,7 @@ async fn a_repeated_intent_writes_one_structured_row() {
 }
 
 #[tokio::test]
-async fn the_trace_and_rejection_state_paths_each_record_exactly_once() {
+async fn the_trace_and_explaining_paths_each_record_exactly_once() {
     let pool = test_pool().await;
     reset_db(&pool).await;
     let p = fixture();
@@ -296,18 +296,20 @@ async fn the_trace_and_rejection_state_paths_each_record_exactly_once() {
 
     // The explain-on-reject path records one row, not two.
     let transition = test_transition(post_approved, vec![subj("t2"), dec(2)]);
-    let result = propose_against_pg_with_rejection_state(
+    let result = propose_against_pg_explaining(
         &pool,
         &common::pg_program(p.clone()),
         &common::attested(&transition),
     )
     .await
     .expect("rejection is lawful");
-    assert!(matches!(result.outcome, PgProposalOutcome::Rejected { .. }));
-    assert!(
-        result.rejection_state.is_some(),
-        "the rejecting state is handed back"
-    );
+    assert!(matches!(
+        result,
+        PgProposalOutcome::Rejected {
+            explanation: Some(_),
+            ..
+        }
+    ));
     assert_eq!(rejection_rows(&pool).await.len(), 2);
 }
 

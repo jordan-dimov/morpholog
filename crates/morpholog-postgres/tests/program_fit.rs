@@ -24,9 +24,8 @@ use morpholog_postgres::testing::AlwaysNonRetryable;
 use morpholog_postgres::{
     CompensationSpec, MisfitKind, PgError, PgPool, PgProgram, PgProposalOutcome, ProcessOutcome,
     Proposal, declare_fields, explain_acts_against_pg, explain_against_pg, process_one_outbox_row,
-    program_misfits, propose_against_pg, propose_against_pg_timed,
-    propose_against_pg_with_rejection_state, propose_against_pg_with_trace, propose_all_against_pg,
-    provision_least_privilege,
+    program_misfits, propose_against_pg, propose_against_pg_explaining, propose_against_pg_timed,
+    propose_against_pg_with_trace, propose_all_against_pg, provision_least_privilege,
 };
 use morpholog_test_support::{dec, qty, subj};
 
@@ -174,11 +173,10 @@ async fn every_route_refuses_a_programme_that_does_not_fit() {
                 .unwrap_err(),
         ),
         (
-            "rejection state",
-            propose_against_pg_with_rejection_state(&pool, &reshaped, &order)
+            "an act asked to explain",
+            propose_against_pg_explaining(&pool, &reshaped, &order)
                 .await
-                .err()
-                .unwrap(),
+                .unwrap_err(),
         ),
         (
             "a batch",

@@ -305,24 +305,15 @@ async fn a_refusal_explains_itself_at_the_instant_it_was_decided() {
     .await;
     let pg = common::pg_program(fixture());
     let proposal = act("bid", vec![subj("lot")]);
-    let refused =
-        morpholog_postgres::propose_against_pg_with_rejection_state(&pool, &pg, &proposal)
-            .await
-            .unwrap();
-    assert!(
-        matches!(refused.outcome, PgProposalOutcome::Rejected { .. }),
-        "{:?}",
-        refused.outcome
-    );
-    let undated = Transition {
-        transformation_name: "bid".into(),
-        args: vec![subj("lot")],
-        actor: Subject::from("clerk"),
-        decided_at: None,
+    let PgProposalOutcome::Rejected {
+        explanation: Some(explanation),
+        ..
+    } = morpholog_postgres::propose_against_pg_explaining(&pool, &pg, &proposal)
+        .await
+        .unwrap()
+    else {
+        panic!("a refusal is explained");
     };
-    let explanation = refused
-        .explanation(pg.prepared(), &undated)
-        .expect("a refusal is explained");
     let morpholog_core::Verdict::Rejected(morpholog_core::Rejection::Gate(gate)) =
         &explanation.verdict
     else {

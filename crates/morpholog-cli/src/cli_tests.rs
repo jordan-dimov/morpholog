@@ -572,6 +572,7 @@ fn propose_outcome_serialises_with_status_tag() {
         witness: Vec::new(),
         compared: None,
         compared_branches: Vec::new(),
+        explanation: None,
         refused_by: morpholog_postgres::RefusedBy::Gate,
     };
     let json = serde_json::to_string(&rejected).unwrap();

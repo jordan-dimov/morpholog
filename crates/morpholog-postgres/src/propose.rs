@@ -8,10 +8,10 @@ use crate::sql_quote::quote_literal;
 use crate::txn::{LoginRole, begin_authorised_proposal_tx};
 use morpholog_core::{
     Admission, ClaimInstance, Compared, Definition, EffectiveDelta, EvalError, EvalValue,
-    ImpactPlan, IntentInstance, Invariant, InvariantName, Key, MAX_ELEMENT_KEYS, PredicateName,
-    PreparedProgram, Program, ReadFilter, ReadPlan, RejectionReason, RuleName, StagedDelta, State,
-    Subject, SubjectSource, TraceEntry, TracedProposal, Transformation, TransformationName,
-    Transition, WitnessBinding, execution,
+    Explanation, ImpactPlan, IntentInstance, Invariant, InvariantName, Key, MAX_ELEMENT_KEYS,
+    PredicateName, PreparedProgram, Program, ReadFilter, ReadPlan, RejectionReason, RuleName,
+    StagedDelta, State, Subject, SubjectSource, TraceEntry, TracedProposal, Transformation,
+    TransformationName, Transition, WitnessBinding, execution,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -70,6 +70,10 @@ pub enum PgProposalOutcome {
         /// branch's two values in branch order; `compared` is then absent.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         compared_branches: Vec<Compared>,
+        /// Why it was refused, in full: only when asked for, with
+        /// [`propose_against_pg_explaining`].
+        #[serde(skip_serializing_if = "Option::is_none")]
+        explanation: Option<Box<Explanation>>,
         /// Whether an invariant or a gate refused. `rule` names either,
         /// and a gate may share an invariant's name.
         #[serde(skip)]
@@ -193,17 +197,24 @@ pub(crate) async fn propose_against_pg_inner(
     transformation: &Transformation,
     transition: &Transition,
 ) -> Result<PgProposalOutcome, PgError> {
-    let plan = program.execution();
-    let run = propose_against_pg_run(
-        pool,
-        plan,
-        plan.reads(),
-        transformation,
-        transition,
-        program.prepared(),
-        false,
-    )
-    .await?;
+    let run =
+        propose_against_pg_run(pool, program, transformation, transition, false, false).await?;
+    Ok(run.outcome)
+}
+
+/// [`propose_against_pg`], whose refusal also carries an explanation: every
+/// gate of the act that fails, or the rule it broke, on the record the act
+/// was refused on. It decides and records the same, and a commit does no
+/// more work.
+pub async fn propose_against_pg_explaining(
+    pool: &PgPool,
+    program: &PgProgram,
+    proposal: &Proposal,
+) -> Result<PgProposalOutcome, PgError> {
+    let (transformation, _, _) = resolve(program.prepared(), &proposal.transformation_name)?;
+    let transition = proposal.transition();
+    let run =
+        propose_against_pg_run(pool, program, transformation, &transition, false, true).await?;
     Ok(run.outcome)
 }
 
@@ -216,16 +227,8 @@ pub async fn propose_against_pg_timed(
 ) -> Result<TimedProposalOutcome, PgError> {
     let (transformation, _, _) = resolve(program.prepared(), &proposal.transformation_name)?;
     let transition = proposal.transition();
-    let run = propose_against_pg_run(
-        pool,
-        program.execution(),
-        program.execution().reads(),
-        transformation,
-        &transition,
-        program.prepared(),
-        true,
-    )
-    .await?;
+    let run =
+        propose_against_pg_run(pool, program, transformation, &transition, true, false).await?;
     let phases = run
         .phases
         .ok_or_else(|| PgError::InvalidState("a timed proposal recorded no phases".to_string()))?;
@@ -235,57 +238,10 @@ pub async fn propose_against_pg_timed(
     })
 }
 
-/// What [`propose_against_pg_with_rejection_state`] returns: the outcome,
-/// and on rejection only, the pre-state the kernel evaluated.
-///
-/// `#[must_use]` sits on this type because the caller receives it; the
-/// inner outcome's attribute would not fire on a dropped wrapper.
-#[must_use = "the proposal outcome must be inspected; a dropped `Rejected` silently treats a refused change as if it had committed"]
-pub struct RejectionStateOutcome {
-    pub outcome: PgProposalOutcome,
-    pub rejection_state: Option<State>,
-    /// The subjects the execution drew for `new Subject()`, in order.
-    /// Replay them to explain a refusal: an explanation run with other
-    /// subjects would describe an execution that never happened.
-    pub drawn_subjects: Vec<Subject>,
-    /// The instant the execution was decided at, which `decided_at` read.
-    pub decided_at: jiff::Timestamp,
-}
-
-impl RejectionStateOutcome {
-    /// A refusal's explanation, from the execution that refused: the state
-    /// it read, its own draws for `new Subject()` and its decision time,
-    /// replayed. `None` for a commit. The path the proposal APIs use, so
-    /// their explanations never describe an execution that did not happen.
-    pub fn explanation(
-        &self,
-        prepared: &PreparedProgram,
-        transition: &Transition,
-    ) -> Option<morpholog_core::Explanation> {
-        let state = self.rejection_state.as_ref()?;
-        let transition = Transition {
-            decided_at: Some(self.decided_at),
-            ..transition.clone()
-        };
-        matches!(self.outcome, PgProposalOutcome::Rejected { .. }).then(|| {
-            prepared.explain(
-                &transition,
-                state,
-                // Past the refusal the body is only explained, and what it
-                // draws there is in no record.
-                &mut self.drawn_subjects.clone().into_iter().chain(minted()),
-            )
-        })
-    }
-}
-
 /// Everything one run yields; each public entry point hands out its part.
 /// Phases are recorded only when asked for.
 pub(crate) struct ProposalRun {
     outcome: PgProposalOutcome,
-    rejection_state: Option<State>,
-    drawn_subjects: Vec<Subject>,
-    decided_at: jiff::Timestamp,
     phases: Option<ProposalPhases>,
 }
 
@@ -366,8 +322,8 @@ impl DrawRecord {
     /// The draws again and then new ones, for an explanation: past the
     /// refusal the body is only explained, and what it draws there is in
     /// no record.
-    pub(crate) fn and_more(self) -> impl SubjectSource {
-        self.0.into_iter().chain(minted())
+    fn and_more(&self) -> impl SubjectSource {
+        self.subjects().into_iter().chain(minted())
     }
 }
 
@@ -393,57 +349,21 @@ pub struct ProposalPhases {
     pub finalise: std::time::Duration,
 }
 
-/// [`propose_against_pg`], also returning the pre-state the kernel
-/// evaluated when the outcome is a rejection (`None` on commit).
-///
-/// An explanation must describe the snapshot that refused; a separate
-/// explain call would read a second snapshot that may differ.
-///
-/// The interpreter checks every invariant, over a state loaded whole
-/// enough for the explanation to replay the execution on it alone.
-pub async fn propose_against_pg_with_rejection_state(
-    pool: &PgPool,
-    program: &PgProgram,
-    proposal: &Proposal,
-) -> Result<RejectionStateOutcome, PgError> {
-    let (transformation, _, _) = resolve(program.prepared(), &proposal.transformation_name)?;
-    let transition = proposal.transition();
-    let plan = program.interpreting();
-    let run = propose_against_pg_run(
-        pool,
-        &plan,
-        Reads::BodyAndInvariants,
-        transformation,
-        &transition,
-        program.prepared(),
-        false,
-    )
-    .await?;
-    Ok(RejectionStateOutcome {
-        outcome: run.outcome,
-        rejection_state: run.rejection_state,
-        drawn_subjects: run.drawn_subjects,
-        decided_at: run.decided_at,
-    })
-}
-
 pub(crate) async fn propose_against_pg_run(
     pool: &PgPool,
-    plan: &ExecutionPlan,
-    reads: Reads<'_>,
+    program: &PgProgram,
     transformation: &Transformation,
     transition: &Transition,
-    prepared: &PreparedProgram,
     timed: bool,
+    explaining: bool,
 ) -> Result<ProposalRun, PgError> {
     propose_against_pg_run_pausing(
         pool,
-        plan,
-        reads,
+        program,
         transformation,
         transition,
-        prepared,
         timed,
+        explaining,
         async || {},
         async || {},
     )
@@ -464,11 +384,10 @@ pub(crate) async fn propose_against_pg_pausing(
     let transition = proposal.transition();
     let run = propose_against_pg_run_pausing(
         pool,
-        program.execution(),
-        program.execution().reads(),
+        program,
         transformation,
         &transition,
-        program.prepared(),
+        false,
         false,
         after_load,
         async || {},
@@ -492,11 +411,10 @@ pub(crate) async fn propose_against_pg_holding(
     let transition = proposal.transition();
     let run = propose_against_pg_run_pausing(
         pool,
-        program.execution(),
-        program.execution().reads(),
+        program,
         transformation,
         &transition,
-        program.prepared(),
+        false,
         false,
         async || {},
         after_decide,
@@ -511,15 +429,15 @@ pub(crate) async fn propose_against_pg_holding(
 )]
 async fn propose_against_pg_run_pausing(
     pool: &PgPool,
-    plan: &ExecutionPlan,
-    reads: Reads<'_>,
+    program: &PgProgram,
     transformation: &Transformation,
     transition: &Transition,
-    prepared: &PreparedProgram,
     timed: bool,
+    explaining: bool,
     after_load: impl AsyncFnOnce(),
     after_decide: impl AsyncFnOnce(),
 ) -> Result<ProposalRun, PgError> {
+    let (prepared, plan) = (program.prepared(), program.execution());
     let clock = timed.then(std::time::Instant::now);
     let elapsed = |clock: Option<std::time::Instant>| {
         clock.map_or(std::time::Duration::ZERO, |c| c.elapsed())
@@ -532,14 +450,7 @@ async fn propose_against_pg_run_pausing(
     };
     let begin = elapsed(clock);
 
-    let scope = load_scope(
-        prepared.program(),
-        prepared.impact_plans(),
-        &plan.keys,
-        transformation,
-        transition,
-        reads,
-    );
+    let scope = program.load_scope(transformation, transition, plan.reads());
     let state = load_state(&mut tx, &scope).await?;
     let load = elapsed(clock) - begin;
     after_load().await;
@@ -554,10 +465,11 @@ async fn propose_against_pg_run_pausing(
         &mut Vec::new(),
     )
     .await?;
-    let (decided, rejection_state) = match decided {
-        Ok(written) => (Ok(written), None),
-        Err(refused) => (Err(refused.reason), Some(refused.state.unwrap_or(state))),
-    };
+    let decided = decided.map_err(|refused| {
+        let explanation =
+            explaining.then(|| refused.explanation(prepared, transition, &state, &draws));
+        (refused.reason, explanation)
+    });
     let kernel = elapsed(clock) - begin - load;
     after_decide().await;
 
@@ -575,9 +487,6 @@ async fn propose_against_pg_run_pausing(
     let finalise = elapsed(clock) - begin - load - kernel;
     Ok(ProposalRun {
         outcome: pg_outcome,
-        rejection_state,
-        drawn_subjects: draws.into_subjects(),
-        decided_at,
         phases: timed.then_some(ProposalPhases {
             begin,
             load,
@@ -693,7 +602,26 @@ async fn check_in_order(
 /// that is more than the act was decided on.
 pub(crate) struct Refused {
     pub(crate) reason: RejectionReason,
-    pub(crate) state: Option<State>,
+    state: Option<State>,
+}
+
+impl Refused {
+    /// The refusal explained from what the act was refused on: `decided_on`
+    /// or the wider rows its reason was read from, and its own draws.
+    pub(crate) fn explanation(
+        &self,
+        prepared: &PreparedProgram,
+        transition: &Transition,
+        decided_on: &State,
+        draws: &DrawRecord,
+    ) -> Box<Explanation> {
+        Box::new(prepared.explain_refusal(
+            transition,
+            self.state.as_ref().unwrap_or(decided_on),
+            &self.reason,
+            &mut draws.and_more(),
+        ))
+    }
 }
 
 /// The reason a body refused, as the whole record gives it. The load an
@@ -871,7 +799,7 @@ pub(crate) async fn propose_against_pg_with_trace_inner(
         transformation,
         transition,
         prepared,
-        decided.map_err(|refused| refused.reason),
+        decided.map_err(|refused| (refused.reason, None)),
         &draws,
         &login_role,
     )
@@ -930,7 +858,7 @@ async fn finalise_outcome(
     transformation: &Transformation,
     transition: &Transition,
     prepared: &PreparedProgram,
-    decided: Result<Written, RejectionReason>,
+    decided: Result<Written, (RejectionReason, Option<Box<Explanation>>)>,
     draws: &DrawRecord,
     login_role: &LoginRole,
 ) -> Result<PgProposalOutcome, PgError> {
@@ -958,7 +886,7 @@ async fn finalise_outcome(
                 drawn_subjects: draws.subjects(),
             })
         }
-        Err(reason) => {
+        Err((reason, explanation)) => {
             let Refusal {
                 reason,
                 rule,
@@ -973,6 +901,7 @@ async fn finalise_outcome(
                 witness,
                 compared,
                 compared_branches,
+                explanation,
                 refused_by,
             })
         }

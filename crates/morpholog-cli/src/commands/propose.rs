@@ -7,8 +7,8 @@
 use anyhow::Context;
 use morpholog_core::{Subject, Transition};
 use morpholog_postgres::{
-    PgProgram, PgProposalOutcome, PgTracedOutcome, Proposal, propose_against_pg,
-    propose_against_pg_with_rejection_state, propose_against_pg_with_trace,
+    PgError, PgPool, PgProgram, PgProposalOutcome, PgTracedOutcome, Proposal, propose_against_pg,
+    propose_against_pg_explaining, propose_against_pg_with_trace,
 };
 use std::io::Write as _;
 
@@ -67,50 +67,8 @@ pub(crate) async fn run(args: ProposeArgs) -> anyhow::Result<()> {
                 return Err(AlreadyReported.into());
             }
         }
-    } else if args.explain_on_reject {
-        // Explain against the exact state that refused, not a second
-        // read that could have moved on.
-        let refused =
-            match propose_against_pg_with_rejection_state(&pool, &program, &proposal).await {
-                Ok(outcome) => outcome,
-                Err(err) => return report_request_failure(classify_pg_error(err)),
-            };
-        let explanation = refused.explanation(program.prepared(), &transition);
-        match (&refused.outcome, explanation) {
-            (
-                PgProposalOutcome::Rejected {
-                    reason,
-                    rule,
-                    witness,
-                    compared,
-                    compared_branches,
-                    ..
-                },
-                Some(explanation),
-            ) => {
-                print_json(&envelopes::with_related_parameters(
-                    serde_json::to_value(envelopes::RejectedWithExplanation::new(
-                        reason,
-                        rule.as_deref(),
-                        witness,
-                        (compared.as_ref(), compared_branches),
-                        explanation,
-                    ))?,
-                    program.prepared(),
-                    &[&transition.transformation_name],
-                    refused.outcome.refused_gate(),
-                ))?;
-                return report_rejection(reason, &parsed);
-            }
-            _ => print_json(&envelopes::with_related_parameters(
-                serde_json::to_value(&refused.outcome)?,
-                program.prepared(),
-                &[&transition.transformation_name],
-                refused.outcome.refused_gate(),
-            ))?,
-        }
     } else {
-        let outcome = match propose_against_pg(&pool, &program, &proposal).await {
+        let outcome = match decide(args.explain_on_reject, &pool, &program, &proposal).await {
             Ok(outcome) => outcome,
             Err(err) => return report_request_failure(classify_pg_error(err)),
         };
@@ -524,7 +482,7 @@ async fn run_batch(
 async fn batch_row_outcome(
     args: &ProposeArgs,
     program: &PgProgram,
-    pool: &morpholog_postgres::PgPool,
+    pool: &PgPool,
     line: &str,
 ) -> Result<serde_json::Value, RowError> {
     let row: BatchRow = serde_json::from_str(line)
@@ -571,79 +529,49 @@ pub(crate) fn decode_row(
     })
 }
 
+async fn decide(
+    explain_on_reject: bool,
+    pool: &PgPool,
+    program: &PgProgram,
+    proposal: &Proposal,
+) -> Result<PgProposalOutcome, PgError> {
+    if explain_on_reject {
+        propose_against_pg_explaining(pool, program, proposal).await
+    } else {
+        propose_against_pg(pool, program, proposal).await
+    }
+}
+
 /// Propose one transition and return its single-run envelope, without
 /// `row`. It uses the same codecs, calls and JSON shapes as the single-run
 /// path, so receipts cannot drift from it. Shared by batch and session.
 pub(crate) async fn propose_row_outcome(
     explain_on_reject: bool,
     program: &PgProgram,
-    pool: &morpholog_postgres::PgPool,
+    pool: &PgPool,
     row: BatchRow,
 ) -> Result<serde_json::Value, RowError> {
     let prepared = program.prepared();
     let transition = decode_row(prepared, row)?;
-    if explain_on_reject {
-        let refused =
-            propose_against_pg_with_rejection_state(pool, program, &Proposal::gateway(&transition))
-                .await
-                .map_err(classify_pg_error)?;
-        if let (
-            PgProposalOutcome::Rejected {
-                reason,
-                rule,
-                witness,
-                compared,
-                compared_branches,
-                ..
-            },
-            Some(explanation),
-        ) = (&refused.outcome, refused.explanation(prepared, &transition))
-        {
-            return serde_json::to_value(envelopes::RejectedWithExplanation::new(
-                reason,
-                rule.as_deref(),
-                witness,
-                (compared.as_ref(), compared_branches),
-                explanation,
-            ))
-            .context("serialising the receipt")
-            .map_err(RowError::after_decision)
-            .map(|v| {
-                envelopes::with_related_parameters(
-                    v,
-                    prepared,
-                    &[&transition.transformation_name],
-                    refused.outcome.refused_gate(),
-                )
-            });
-        }
-        serde_json::to_value(&refused.outcome)
-            .context("serialising the receipt")
-            .map_err(RowError::after_decision)
-            .map(|v| {
-                envelopes::with_related_parameters(
-                    v,
-                    prepared,
-                    &[&transition.transformation_name],
-                    refused.outcome.refused_gate(),
-                )
-            })
-    } else {
-        let outcome = propose_against_pg(pool, program, &Proposal::gateway(&transition))
-            .await
-            .map_err(classify_pg_error)?;
-        serde_json::to_value(&outcome)
-            .context("serialising the receipt")
-            .map_err(RowError::after_decision)
-            .map(|v| {
-                envelopes::with_related_parameters(
-                    v,
-                    prepared,
-                    &[&transition.transformation_name],
-                    outcome.refused_gate(),
-                )
-            })
-    }
+    let outcome = decide(
+        explain_on_reject,
+        pool,
+        program,
+        &Proposal::gateway(&transition),
+    )
+    .await
+    .map_err(classify_pg_error)?;
+    serde_json::to_value(&outcome)
+        .context("serialising the receipt")
+        .map_err(RowError::after_decision)
+        .map(|v| {
+            envelopes::with_related_parameters(
+                v,
+                prepared,
+                &[&transition.transformation_name],
+                outcome.refused_gate(),
+            )
+        })
 }
 
 #[cfg(test)]

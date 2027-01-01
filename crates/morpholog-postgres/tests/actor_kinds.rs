@@ -29,7 +29,7 @@ use common::{
 use morpholog_core::{EvalValue, PreparedProgram, Subject, Transition};
 use morpholog_postgres::{
     PgError, PgPool, PgProgram, PgProposalOutcome, Proposal, close_deployment, propose_against_pg,
-    propose_against_pg_with_rejection_state, propose_against_pg_with_trace, propose_all_against_pg,
+    propose_against_pg_explaining, propose_against_pg_with_trace, propose_all_against_pg,
 };
 
 const ROOT: &str = "root_admin";
@@ -363,12 +363,9 @@ async fn authority_over_policy_is_settled_before_the_rules() {
                 matches!(traced, Err(PgError::PolicyWriteUnauthorised { .. })),
                 "a trace changes no outcome: {traced:?}"
             );
-            let explained = propose_against_pg_with_rejection_state(
-                &host,
-                &plan,
-                &Proposal::gateway(&smuggle(HOST)),
-            )
-            .await;
+            let explained =
+                propose_against_pg_explaining(&host, &plan, &Proposal::gateway(&smuggle(HOST)))
+                    .await;
             assert!(
                 matches!(explained, Err(PgError::PolicyWriteUnauthorised { .. })),
                 "nor does an explanation"
