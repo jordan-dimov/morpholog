@@ -55,7 +55,8 @@ const ASSETS: &[(&str, &str, &str, &str)] = &[
 
 /// The application's side, on the client the release generated: one call
 /// at a time, through a session and through `serve`. Each way commits an
-/// entry, is refused the same entry, and reads it back.
+/// entry, is refused the same entry by a gate and an unbalanced one by a
+/// rule, and reads the first back.
 const APPLICATION: &str = r#"
 import sys
 from datetime import date
@@ -79,6 +80,20 @@ def use(client, entry):
     again = client.submit(request, "clerk")
     assert isinstance(again, envelopes.Rejected), again
     assert again.rule == "entry_id_unused", again
+    uneven = models.PostSplitEntryRequest(
+        entry_id=entry + "_uneven",
+        posting_date=date(2026, 5, 4),
+        debit_account="cash",
+        debit_amount=Decimal("90"),
+        credit_a_account="sales",
+        credit_a_amount=Decimal("80"),
+        credit_b_account="tax",
+        credit_b_amount=Decimal("20"),
+    )
+    broken = client.submit(uneven, "clerk")
+    assert isinstance(broken, envelopes.Rejected), broken
+    assert broken.rule == "balanced_posted_entry", broken
+    assert broken.compared is not None, broken
     [row] = client.claims_named("JournalEntry", where={"entry_id": entry})
     assert models.JournalEntryClaim.from_named(row.args).period == date(2026, 5, 1), row
 
