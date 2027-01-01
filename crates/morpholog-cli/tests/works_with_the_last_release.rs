@@ -1,6 +1,7 @@
 //! What the last release left behind, under this build, and the way back:
-//! its generated client, its programmes, its database, and its own binary
-//! on a database this build has migrated.
+//! its generated client, its programmes, its database, and its own binary,
+//! on its own database with this build's client and on one this build has
+//! migrated.
 //!
 //! Before 0.1.0 a release may break one of these. The break is then
 //! written into the test that found it, and into the release notes.
@@ -53,7 +54,7 @@ const ASSETS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-/// The application's side, on the client the release generated: one call
+/// The application's side, on a client one of the two generated: one call
 /// at a time, through a session and through `serve`. Each way commits an
 /// entry, is refused the same entry by a gate and an unbalanced one by a
 /// rule, and reads the first back.
@@ -290,9 +291,9 @@ impl Drop for Served {
     }
 }
 
-async fn serve(ledger: &Path, url: &str, socket: &Path) -> Served {
+async fn serve(binary: &Path, ledger: &Path, url: &str, socket: &Path) -> Served {
     let hash = json_of(
-        &Command::new(new())
+        &Command::new(binary)
             .arg("hash")
             .arg(ledger)
             .output()
@@ -301,7 +302,7 @@ async fn serve(ledger: &Path, url: &str, socket: &Path) -> Served {
     let uid = std::fs::metadata(socket.parent().unwrap()).unwrap().uid();
     let login = common::session_user(url).await;
     let mut served = Served(
-        Command::new(new())
+        Command::new(binary)
             .arg("serve")
             .arg(ledger)
             .args(["--expect-hash", hash["hash"].as_str().unwrap()])
@@ -324,51 +325,76 @@ async fn serve(ledger: &Path, url: &str, socket: &Path) -> Served {
     served
 }
 
-/// A known break until a client accepts later patches: it names the one
-/// version it works with. So under another version it must be refused for
-/// that, and the rest is tried with that one line changed.
-#[tokio::test(flavor = "current_thread")]
-async fn an_application_keeps_the_client_the_release_generated() {
-    let Some(d) = Deployment::new("client").await else {
-        return;
-    };
-    d.migrates();
+/// Whether a client `made_by` one version is to accept the binary of
+/// another: from 0.1.0, any patch of its minor release.
+fn accepts(made_by: &str, binary: &str) -> bool {
+    let series = |version: &str| version.rsplit_once('.').map(|(s, _)| s.to_string());
+    made_by == binary || (series(made_by) == series(binary) && !made_by.starts_with("0.0."))
+}
+
+/// An application on the client `maker` generates, and `binary` under it,
+/// each with its version. Where the client is to refuse the version, it must
+/// say so, and the rest is tried with that one line changed.
+async fn an_application_runs(d: &Deployment, maker: (&Path, &str), binary: (&Path, &str)) {
     let dir = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
         .unwrap();
     let out = dir.path().to_str().unwrap();
-    text_of(&d.on_ledger(&d.old, &["generate", "python-client", "--out", out]));
+    text_of(&d.on_ledger(maker.0, &["generate", "python-client", "--out", out]));
     let socket = dir.path().join("serve.sock");
-    let _served = serve(&d.ledger, &d.url, &socket).await;
+    let _served = serve(binary.0, &d.ledger, &d.url, &socket).await;
     let application = || {
         Command::new("python3")
             .args(["-I", "-B", "-c", APPLICATION, out])
             .arg(&d.ledger)
-            .args([&d.url, common::bin()])
+            .arg(&d.url)
+            .arg(binary.0)
             .arg(&socket)
             .output()
             .expect("python3 runs the application")
     };
 
-    let (made_by, this) = (&RELEASE[1..], env!("CARGO_PKG_VERSION"));
-    if made_by != this {
+    let (made_by, used) = (maker.1, binary.1);
+    if !accepts(made_by, used) {
         let refused = application();
         let why = String::from_utf8_lossy(&refused.stderr).into_owned();
         assert!(
-            !refused.status.success() && why.contains(made_by) && why.contains(this),
+            !refused.status.success() && why.contains(made_by) && why.contains(used),
             "{why}"
         );
         let package = dir.path().join("morpholog_client/__init__.py");
         let source = std::fs::read_to_string(&package).unwrap();
         let (stamp, moved) = (
             format!("MORPHOLOG_VERSION = \"{made_by}\""),
-            format!("MORPHOLOG_VERSION = \"{this}\""),
+            format!("MORPHOLOG_VERSION = \"{used}\""),
         );
         assert_eq!(source.matches(&stamp).count(), 1);
         std::fs::write(&package, source.replace(&stamp, &moved)).unwrap();
     }
     assert_eq!(text_of(&application()).trim(), "used three ways");
+}
+
+const THIS: &str = env!("CARGO_PKG_VERSION");
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_application_keeps_the_client_the_release_generated() {
+    let Some(d) = Deployment::new("client").await else {
+        return;
+    };
+    d.migrates();
+    an_application_runs(&d, (&d.old, &RELEASE[1..]), (new(), THIS)).await;
+    d.drop_it().await;
+}
+
+/// Going back: the application has this build's client, and the release's
+/// binary is put under it again.
+#[tokio::test(flavor = "current_thread")]
+async fn an_application_keeps_this_builds_client_when_the_binary_goes_back() {
+    let Some(d) = Deployment::new("goes_back").await else {
+        return;
+    };
+    an_application_runs(&d, (new(), THIS), (&d.old, &RELEASE[1..])).await;
     d.drop_it().await;
 }
 
