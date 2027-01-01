@@ -137,6 +137,12 @@ and reads as them, with a name of the parser's choosing. Only an `admit`
 or `emit` argument takes it; a fresh subject matches nothing, so a
 `bind`, `retract` or `require` names one with `let` first.
 
+A computed value can be written there too: `admit Order(order, actor,
+qty * 2)` reads as `let` of a generated name, then the `admit`. Give a
+value a name of your own when the name explains it, or when it is used
+twice. A `bind` or `retract` matches its arguments, so it takes no
+computed value.
+
 An `if` tests its condition as a `require` does, keeps nothing it
 matched, and runs one block or the other. The `else:` block may be
 left out. A `for` over a pattern runs its block once per claim the
