@@ -170,12 +170,19 @@ fn the_model_hash_stamp_matches_morpholog_hash() {
         init.contains(&format!("MODEL_HASH = \"{hash}\"")),
         "__init__.py should stamp the canonical hash {hash}"
     );
+    let (major, minor) = (
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+    );
+    let promises_patches = (major, minor) != ("0", "0") && env!("CARGO_PKG_VERSION_PRE").is_empty();
+    let oldest = if promises_patches {
+        format!("{major}.{minor}.0")
+    } else {
+        env!("CARGO_PKG_VERSION").to_string()
+    };
     assert!(
-        init.contains(&format!(
-            "MORPHOLOG_VERSION = \"{}\"",
-            env!("CARGO_PKG_VERSION")
-        )),
-        "__init__.py should stamp the binary version"
+        init.contains(&format!("MORPHOLOG_VERSION = \"{oldest}\"")),
+        "__init__.py should name the oldest binary the client works with"
     );
 }
 

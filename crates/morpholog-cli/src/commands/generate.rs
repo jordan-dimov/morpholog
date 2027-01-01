@@ -56,7 +56,7 @@ pub(crate) fn run(args: &GeneratePythonClientArgs) -> anyhow::Result<()> {
     // Render everything in memory first, so a refusal never leaves a
     // partial package. (An IO failure mid-write still can; regenerate.)
     let models = render_models(program, &validated)?;
-    let init = render_init(program);
+    let init = render_init(program, env!("CARGO_PKG_VERSION"));
     let files = [
         ("__init__.py", init.as_str()),
         ("models.py", models.as_str()),
@@ -651,9 +651,9 @@ fn oldest_binary(version: &str) -> String {
     }
 }
 
-fn render_init(program: &Program) -> String {
+fn render_init(program: &Program, made_by: &str) -> String {
     let hash = crate::commands::hash::canonical_hash(program);
-    let version = oldest_binary(env!("CARGO_PKG_VERSION"));
+    let version = oldest_binary(made_by);
     let (floor_major, floor_minor) = PYTHON_FLOOR;
     let mut out = String::new();
     module_header(&mut out, "A typed Morpholog client", program);
@@ -823,7 +823,7 @@ fn indented(indent: usize, head: &str, value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{kind_supported, oldest_binary};
+    use super::{kind_supported, oldest_binary, render_init};
     use morpholog_test_support::kinds::every_kind;
 
     #[test]
@@ -837,6 +837,17 @@ mod tests {
         ] {
             assert_eq!(oldest_binary(made_by), named);
         }
+    }
+
+    #[test]
+    fn a_later_patch_leaves_the_generated_client_as_it_was() {
+        let program = morpholog_surface::parse_program(include_str!(
+            "../../tests/fixtures/every_generated_kind.morph"
+        ))
+        .expect("the fixture parses");
+        let first = render_init(&program, "0.1.0");
+        assert_eq!(first, render_init(&program, "0.1.7"));
+        assert_ne!(first, render_init(&program, "0.2.0"));
     }
 
     /// The generated client carries a kind exactly when its every-kind
