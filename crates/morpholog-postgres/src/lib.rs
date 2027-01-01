@@ -87,6 +87,7 @@ mod score;
 mod signing;
 mod snapshots;
 mod sql_quote;
+mod storage;
 mod transact;
 mod txn;
 #[cfg(test)]
@@ -204,6 +205,7 @@ pub use signing::{
     tree_head_signing_bytes, tree_head_witness_bytes, verify_tree_head,
 };
 pub use snapshots::{SnapshotRefresh, refresh_state_snapshots};
+pub use storage::{MovePlan, StoredPredicate, move_predicate, plan_move, stored_predicates};
 pub use transact::{
     AtomicAct, PgAtomicOutcome, explain_acts_against_pg, explain_against_pg,
     propose_all_against_pg, propose_all_against_pg_explaining,

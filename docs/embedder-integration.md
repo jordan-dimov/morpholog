@@ -809,6 +809,37 @@ A programme you do not name keeps what it recorded on its last run, and its inde
 
 Statistics objects are reconciled for every programme at once, named or not: one object for each value the recorded requirements seek on, a single position or a whole key. One another programme needs is created if missing and kept, and one no programme needs is `stale`, dropped under `--prune`. After an upgrade, name every programme before you prune: one left out keeps the indexes the old binary recorded for it, and loses the statistics they were chosen by. A requirement recorded before positions were, for an index an operator's own index satisfies, has no position on record; the report names its programme under `positions_unknown_for`, and no statistics object is stale until that programme is provisioned again.
 
+### A predicate with a part of its own
+
+Every predicate's claims start in one shared part of the claims table, and PostgreSQL plans each read by the averages of all of them. So a predicate can become slow because of claims that have nothing to do with it. Give it a part of its own, and its reads are planned by its own claims alone:
+
+```bash
+morpholog provision storage                     # where each predicate is, and how many claims it has
+morpholog provision storage Price --dry-run     # what would move
+morpholog provision storage Price               # move it
+morpholog provision storage Price --shared      # bring it back
+```
+
+What is admitted and what is refused never depends on where a claim is kept. Nothing else has to change: programmes, views and queries go on reading `morpholog.claims`.
+
+- **Everyone waits while it moves.** The move is one transaction that holds the claims table alone, so every act and every read of claims waits for it to end. It takes its indexes and statistics along. If it is cut off, nothing has changed. If it cannot get the table within ten short tries, because someone is reading, it gives up and says so.
+- **It reads the claims that stay, too,** to be sure that none was left behind. `--dry-run` says how many of each there are.
+- **Only the schema's owner can run it.** The writer and the reader need no new grant.
+- **An index of your own goes with it when its condition is `WHERE predicate_name = 'Price'` and nothing more.** Any other that may hold `Price` stays behind, and the command names it. If such an index is unique, the move stops instead: left behind, it would no longer refuse what it refused before.
+- **A move stops at whatever else you put on the part and it cannot take along**: a constraint, a trigger, a view or function over the part itself, a publication. When a predicate comes back its part is dropped, so then any other index on it stops the move too. The command names each and changes nothing.
+- **Stop every process of a release before this migration first.** Such a process does not know that a predicate can move.
+
+**A long report of your own needs one more line.** A transaction at `REPEATABLE READ` or `SERIALIZABLE` sees the database as it was at its first query. If a predicate moves between that and its first read of the claims, it looks in the new part, where its snapshot sees nothing. So take the lock that Morpholog's own transactions take, before any query:
+
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+LOCK TABLE ONLY morpholog.claims IN ACCESS SHARE MODE;
+-- the report
+COMMIT;
+```
+
+It blocks nobody but a move. A transaction that has already run a query has its snapshot, and has to start again. A single statement, or a transaction at the default level, needs none of this.
+
 ### `morpholog provision indexes --json`
 
 ```json

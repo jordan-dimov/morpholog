@@ -36,7 +36,7 @@ impl Default for LockPolicy {
 }
 
 impl LockPolicy {
-    fn delay(&self, attempt: u32) -> Duration {
+    pub(crate) fn delay(&self, attempt: u32) -> Duration {
         let base = self
             .backoff
             .saturating_mul(1 << attempt.min(16))
@@ -83,7 +83,7 @@ pub(crate) async fn try_and_roll_back(
     })
 }
 
-fn lock_timed_out(err: &sqlx::Error) -> bool {
+pub(crate) fn lock_timed_out(err: &sqlx::Error) -> bool {
     err.as_database_error()
         .and_then(sqlx::error::DatabaseError::code)
         .is_some_and(|code| code == "55P03")

@@ -635,9 +635,9 @@ fn ledger_required_indexes_are_pinned() {
         format!("morpholog_ci_journalentry_0_vk1_{}", &first.digest()[..12])
     );
     assert_eq!(
-        first.create_sql(),
+        first.create_sql(SHARED_PART),
         format!(
-            "CREATE INDEX CONCURRENTLY \"{}\" ON morpholog.claims_shared USING btree ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 0)))) WHERE predicate_name = 'JournalEntry'",
+            "CREATE INDEX CONCURRENTLY \"{}\" ON morpholog.\"claims_shared\" USING btree ((morpholog.claim_digest(morpholog.value_key_v1(arguments -> 0)))) WHERE predicate_name = 'JournalEntry'",
             first.index_name()
         )
     );
@@ -1039,7 +1039,8 @@ LIMIT 1"#
 /// spelling; anything else is not this build's object to reconcile.
 #[test]
 fn a_statistics_name_is_read_back_only_as_this_build_spells_it() {
-    let read = |name: &str| StatisticsSpec::of_object(name, &[]).map(|spec| spec.positions);
+    let read =
+        |name: &str| StatisticsSpec::of_object(name, SHARED_PART, &[]).map(|spec| spec.positions);
     assert_eq!(read("morpholog_cs_vk1_p0"), Some(vec![0]));
     assert_eq!(read("morpholog_cs_vk1_p12"), Some(vec![12]));
     assert_eq!(read("morpholog_cs_vk1_p0_12"), Some(vec![0, 12]));
@@ -1062,11 +1063,12 @@ fn a_statistics_name_is_read_back_only_as_this_build_spells_it() {
     // its positions are read from what the object covers.
     let wide = StatisticsSpec {
         positions: (100..132).collect(),
+        part: SHARED_PART.to_string(),
     };
     assert!(wide.name().len() <= 63, "{}", wide.name());
     assert_eq!(read(&wide.name()), None);
     assert_eq!(
-        StatisticsSpec::of_object(&wide.name(), &[wide.expression_sql()]),
+        StatisticsSpec::of_object(&wide.name(), SHARED_PART, &[wide.expression_sql()]),
         Some(wide)
     );
 }

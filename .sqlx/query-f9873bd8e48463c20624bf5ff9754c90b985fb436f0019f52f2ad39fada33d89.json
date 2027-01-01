@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM morpholog.claims g\n                   WHERE g.predicate_name = 'ActorKindAuthority' AND g.arguments -> 1 = $1\n                     AND jsonb_array_length(g.arguments) = 2\n                     AND g.arguments -> 0 ->> 'type' = 'subject'\n                     AND EXISTS (\n                         SELECT 1 FROM morpholog.claims k\n                         WHERE k.predicate_name = 'ActorKind'\n                           AND k.arguments_hash = morpholog.claim_key_v1(\n                                   jsonb_build_array($2::jsonb, g.arguments -> 0))\n                           AND k.arguments = jsonb_build_array($2::jsonb, g.arguments -> 0))\n               ) AS \"by_kind!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "by_kind!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f9873bd8e48463c20624bf5ff9754c90b985fb436f0019f52f2ad39fada33d89"
+}

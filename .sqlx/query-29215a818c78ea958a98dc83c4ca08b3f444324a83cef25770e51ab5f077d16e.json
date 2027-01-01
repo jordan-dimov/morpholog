@@ -1,12 +1,12 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.stxrelid = 'morpholog.claims_shared'::regclass AS \"on_claims!\",\n                  (SELECT string_agg(a.attname::text, ', ' ORDER BY a.attnum)\n                   FROM pg_attribute a\n                   WHERE a.attrelid = s.stxrelid AND a.attnum = ANY(s.stxkeys)) AS \"columns?\",\n                  s.stxkind::text AS \"kinds!\",\n                  s.stxstattarget::integer AS \"target?\",\n                  pg_get_statisticsobjdef_expressions(s.oid) AS \"expressions?\"\n           FROM pg_statistic_ext s\n           WHERE s.stxnamespace = 'morpholog'::regnamespace AND s.stxname = $1",
+  "query": "SELECT (SELECT relnamespace::regnamespace || '.' || relname FROM pg_class\n                    WHERE oid = s.stxrelid) AS \"table!\",\n                  (SELECT string_agg(a.attname::text, ', ' ORDER BY a.attnum)\n                   FROM pg_attribute a\n                   WHERE a.attrelid = s.stxrelid AND a.attnum = ANY(s.stxkeys)) AS \"columns?\",\n                  s.stxkind::text AS \"kinds!\",\n                  s.stxstattarget::integer AS \"target?\",\n                  pg_get_statisticsobjdef_expressions(s.oid) AS \"expressions?\"\n           FROM pg_statistic_ext s\n           WHERE s.stxnamespace = 'morpholog'::regnamespace AND s.stxname = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "on_claims!",
-        "type_info": "Bool",
+        "name": "table!",
+        "type_info": "Text",
         "origin": "Expression"
       },
       {
@@ -47,5 +47,5 @@
       null
     ]
   },
-  "hash": "1d70a1f7d2bfafe8ea2dbabd18b3e8c0a136f1697a93336f9d50feae2fa73ced"
+  "hash": "29215a818c78ea958a98dc83c4ca08b3f444324a83cef25770e51ab5f077d16e"
 }

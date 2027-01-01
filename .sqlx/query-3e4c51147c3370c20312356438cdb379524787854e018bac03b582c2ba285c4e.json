@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH part AS (SELECT ('morpholog.' || $1)::regclass AS oid)\n           SELECT DISTINCT pg_describe_object(d.classid, d.objid, d.objsubid) AS \"what!\"\n           FROM part, pg_depend d\n           WHERE d.deptype IN ('n', 'a')\n             AND CASE d.refclassid\n                     WHEN 'pg_class'::regclass THEN d.refobjid = part.oid\n                     WHEN 'pg_type'::regclass THEN d.refobjid IN (\n                         SELECT unnest(ARRAY[t.oid, t.typarray]) FROM pg_type t WHERE t.typrelid = part.oid)\n                     ELSE false\n                 END\n             AND CASE d.classid\n                     WHEN 'pg_class'::regclass THEN d.objid NOT IN (\n                         SELECT indexrelid FROM pg_index WHERE indrelid = part.oid)\n                     WHEN 'pg_constraint'::regclass THEN EXISTS (\n                         SELECT FROM pg_constraint k\n                          WHERE k.oid = d.objid AND k.contype NOT IN ('p', 'u', 'x') AND k.conparentid = 0\n                            AND (k.contype NOT IN ('c', 'n') OR NOT EXISTS (\n                                SELECT FROM pg_constraint s\n                                 WHERE s.conrelid = 'morpholog.claims_shared'::regclass\n                                   AND s.contype = k.contype\n                                   AND pg_get_constraintdef(s.oid) = pg_get_constraintdef(k.oid))))\n                     WHEN 'pg_trigger'::regclass THEN EXISTS (\n                         SELECT FROM pg_trigger t WHERE t.oid = d.objid AND t.tgparentid = 0)\n                     WHEN 'pg_attrdef'::regclass THEN false\n                     WHEN 'pg_statistic_ext'::regclass THEN part.oid <> 'morpholog.claims_shared'::regclass\n                         AND NOT EXISTS (SELECT FROM pg_statistic_ext s\n                                          WHERE s.oid = d.objid AND s.stxname LIKE 'morpholog\\_cs\\_%')\n                     ELSE true\n                 END\n           ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "what!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3e4c51147c3370c20312356438cdb379524787854e018bac03b582c2ba285c4e"
+}

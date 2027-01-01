@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT stxname AS \"name!\",\n                  (SELECT relname FROM pg_class WHERE oid = stxrelid) AS \"table!\",\n                  pg_get_statisticsobjdef_expressions(oid) AS \"expressions?\"\n           FROM pg_statistic_ext\n           WHERE stxnamespace = 'morpholog'::regnamespace AND stxname LIKE 'morpholog\\_cs\\_%'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_statistic_ext",
+            "name": "stxname"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table!",
+        "type_info": "Name",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "expressions?",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "4d2ab1352e1e90b76645aac8f537123ba0d3b7a0ce301cf99aa5d859b9486e48"
+}

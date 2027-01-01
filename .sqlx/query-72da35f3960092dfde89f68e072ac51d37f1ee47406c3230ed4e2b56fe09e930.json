@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"malformed!\" FROM morpholog.claims\n           WHERE (predicate_name = 'ActorAssertionRestricted'\n                    AND jsonb_array_length(arguments) IS DISTINCT FROM 1)\n              OR (predicate_name = 'ActorAssertionAuthority'\n                    AND jsonb_array_length(arguments) IS DISTINCT FROM 2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "malformed!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "72da35f3960092dfde89f68e072ac51d37f1ee47406c3230ed4e2b56fe09e930"
+}

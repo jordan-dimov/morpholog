@@ -12,8 +12,9 @@ use morpholog_core::{PreparedProgram, Transition};
 use morpholog_test_support::subj;
 use sqlx::PgPool;
 
+use crate::storage::move_predicate_holding;
 use crate::txn::{TxIsolation, begin_isolated_tx};
-use crate::{PgProgram, PgProposalOutcome, Proposal, propose_against_pg};
+use crate::{LockPolicy, PgProgram, PgProposalOutcome, Proposal, propose_against_pg};
 
 const ORDERS: &str = "program clients
 predicate Blocked(client: Subject)
@@ -24,15 +25,6 @@ transformation place(order, client):
     require not_blocked: not Blocked(client)
     admit Order(order, client)
 ";
-
-const MOVE: &str = "LOCK TABLE ONLY morpholog.claims IN ACCESS EXCLUSIVE MODE;
-    CREATE TABLE morpholog.claims_apart (LIKE morpholog.claims INCLUDING ALL, PRIMARY KEY (predicate_name, arguments_hash));
-    WITH gone AS (DELETE FROM morpholog.claims_shared WHERE predicate_name = 'Blocked' RETURNING *)
-    INSERT INTO morpholog.claims_apart (predicate_name, arguments, asserted_in, asserted_at)
-    SELECT predicate_name, arguments, asserted_in, asserted_at FROM gone;
-    ALTER TABLE morpholog.claims ATTACH PARTITION morpholog.claims_apart FOR VALUES IN ('Blocked')";
-
-const UNDO: &str = "DROP TABLE IF EXISTS morpholog.claims_apart";
 
 fn act(name: &str, args: &[&str]) -> Proposal {
     Proposal::gateway(&Transition {
@@ -50,8 +42,15 @@ async fn blocked() -> (PgPool, PgProgram) {
     let pool = PgPool::connect(&crate::with_connection_defaults(&url))
         .await
         .expect("failed to connect to PostgreSQL test database");
-    sqlx::raw_sql(UNDO).execute(&pool).await.expect("undo");
     crate::testing::reset_database(&pool).await.expect("reset");
+    if crate::stored_predicates(&pool)
+        .await
+        .expect("asks")
+        .iter()
+        .any(|s| s.apart)
+    {
+        bring_back(&pool).await;
+    }
     let program = morpholog_surface::parse_program(ORDERS).expect("parses");
     let program = PgProgram::new(PreparedProgram::new(program).expect("prepares"));
     let done = propose_against_pg(&pool, &program, &act("block", &["acme"]))
@@ -80,28 +79,37 @@ async fn someone_waits(pool: &PgPool) {
     panic!("nothing waited for the move");
 }
 
+async fn bring_back(pool: &PgPool) {
+    crate::move_predicate(pool, "Blocked", false, &LockPolicy::default())
+        .await
+        .expect("comes back");
+}
+
 /// An act that begins during a move is refused by the claim that moved.
 /// With an older snapshot it would not see the client blocked, and would
 /// place the order.
 #[tokio::test]
 async fn an_act_that_begins_during_a_move_sees_what_moved() {
+    let policy = LockPolicy::default();
     let (pool, program) = blocked().await;
-    let mut moving = pool.begin().await.expect("begins");
-    sqlx::raw_sql(MOVE)
-        .execute(&mut *moving)
-        .await
-        .expect("moves");
-    let order = act("place", &["o1", "acme"]);
-    let (outcome, ()) = tokio::join!(propose_against_pg(&pool, &program, &order), async {
-        someone_waits(&pool).await;
-        moving.commit().await.expect("commits");
-    });
-    let again = propose_against_pg(&pool, &program, &act("place", &["o2", "acme"])).await;
-    sqlx::raw_sql(UNDO).execute(&pool).await.expect("undo");
-    for outcome in [outcome.expect("runs"), again.expect("runs")] {
+    for (order, apart) in [("o1", true), ("o2", false)] {
+        let order = act("place", &[order, "acme"]);
+        let (begin, begun) = tokio::sync::oneshot::channel();
+        let (outcome, moved) = tokio::join!(
+            async {
+                begun.await.expect("the move got its lock");
+                propose_against_pg(&pool, &program, &order).await
+            },
+            move_predicate_holding(&pool, "Blocked", apart, &policy, async || {
+                begin.send(()).expect("listening");
+                someone_waits(&pool).await;
+            })
+        );
+        assert_eq!(moved.expect("moves").claims, 1);
+        let outcome = outcome.expect("runs");
         assert!(
             matches!(&outcome, PgProposalOutcome::Rejected { rule: Some(rule), .. } if rule == "not_blocked"),
-            "{outcome:?}"
+            "apart {apart}: {outcome:?}"
         );
     }
 }
@@ -109,20 +117,17 @@ async fn an_act_that_begins_during_a_move_sees_what_moved() {
 /// The same for every longer read, whose first query is on another table.
 #[tokio::test]
 async fn a_read_that_begins_during_a_move_sees_what_moved() {
+    let policy = LockPolicy::default();
     for isolation in [
         TxIsolation::Serializable,
         TxIsolation::SerializableReadOnlyDeferrable,
         TxIsolation::RepeatableReadReadOnly,
     ] {
         let (pool, _) = blocked().await;
-        let mut moving = pool.begin().await.expect("begins");
-        sqlx::raw_sql(MOVE)
-            .execute(&mut *moving)
-            .await
-            .expect("moves");
-        let reading = tokio::spawn({
-            let pool = pool.clone();
-            async move {
+        let (begin, begun) = tokio::sync::oneshot::channel();
+        let (seen, moved) = tokio::join!(
+            async {
+                begun.await.expect("the move got its lock");
                 let mut tx = begin_isolated_tx(&pool, isolation).await.expect("begins");
                 let _: i64 = sqlx::query_scalar("SELECT count(*) FROM morpholog.audit")
                     .fetch_one(&mut *tx)
@@ -134,12 +139,76 @@ async fn a_read_that_begins_during_a_move_sees_what_moved() {
                 .fetch_one(&mut *tx)
                 .await
                 .expect("reads")
-            }
-        });
-        someone_waits(&pool).await;
-        moving.commit().await.expect("commits");
-        let seen = reading.await.expect("joins");
-        sqlx::raw_sql(UNDO).execute(&pool).await.expect("undo");
+            },
+            move_predicate_holding(&pool, "Blocked", true, &policy, async || {
+                begin.send(()).expect("listening");
+                someone_waits(&pool).await;
+            })
+        );
+        moved.expect("moves");
+        bring_back(&pool).await;
         assert_eq!(seen, 1, "{isolation:?}");
     }
+}
+
+/// A move whose session is ended just before it commits has changed
+/// nothing, and the next one goes through.
+#[tokio::test]
+async fn a_move_cut_off_changes_nothing() {
+    let policy = LockPolicy::default();
+    let (pool, program) = blocked().await;
+    let cut = move_predicate_holding(
+        &pool,
+        "Blocked",
+        true,
+        &policy,
+        async || {
+            let ended: i64 = sqlx::query_scalar(
+                "SELECT count(pg_terminate_backend(pid)) FROM pg_locks
+                  WHERE relation = 'morpholog.claims'::regclass AND mode = 'AccessExclusiveLock'
+                    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("ends it");
+            assert_eq!(ended, 1);
+        },
+    )
+    .await;
+    assert!(cut.is_err(), "{cut:?}");
+    let stored = crate::stored_predicates(&pool).await.expect("asks");
+    assert!(
+        stored.iter().all(|s| !s.apart && s.claims == 1),
+        "{stored:?}"
+    );
+    let outcome = propose_against_pg(&pool, &program, &act("place", &["o1", "acme"]))
+        .await
+        .expect("runs");
+    assert!(matches!(outcome, PgProposalOutcome::Rejected { .. }));
+    crate::move_predicate(&pool, "Blocked", true, &policy)
+        .await
+        .expect("moves");
+    bring_back(&pool).await;
+}
+
+/// A move that is dropped halfway gives up its locks, and the next one need
+/// not wait for it.
+#[tokio::test]
+async fn a_move_that_is_dropped_holds_nobody_up() {
+    let policy = LockPolicy::default();
+    let (pool, _) = blocked().await;
+    let dropped = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        move_predicate_holding(&pool, "Blocked", true, &policy, std::future::pending::<()>),
+    )
+    .await;
+    assert!(dropped.is_err());
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        crate::move_predicate(&pool, "Blocked", true, &policy)
+            .await
+            .expect("moves");
+        bring_back(&pool).await;
+    })
+    .await
+    .expect("nothing is held");
 }
