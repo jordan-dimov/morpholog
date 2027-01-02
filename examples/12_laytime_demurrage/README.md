@@ -64,7 +64,7 @@ of days is `excess / duration(PT24H)`.
 | `tender_nor`, `commence_laytime` | Records the notice, then starts the clock 6 hours after it. The caller cannot choose another time. |
 | `record_counting_interval`, `complete_cargo_ops` | Records time that counts, then the end of the work. |
 | `declare_capacity`, `load_parcel` | Records what the ship can carry, then each load. |
-| `agree_demurrage_rate`, `settle_demurrage` | Records the daily price, then a payment. |
+| `agree_demurrage_rate`, `settle_demurrage` | Records the daily price, then a payment. A payment needs the work finished and a price agreed. |
 
 ## Run it
 
