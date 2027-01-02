@@ -1,68 +1,76 @@
-# Settlement Netting
+# Settlement netting: many payments into one
 
-The first worked example. Demonstrates Morpholog's core promise: a transformation that would produce invalid business state cannot commit.
+Two firms that trade with each other all day owe each other many small amounts, in
+both directions. They can *net* them: add everything up, with a minus sign for what
+goes the other way, and make one payment for the difference. That is safe only if
+every amount was approved, the single payment is exactly the sum, and no amount is
+counted in two payments. This example holds all three.
 
-## The scenario
+Say lines `l1` of 60 and `l2` of 40 are approved, and both are between the same two
+parties. Netting them makes one settlement of 100 and marks both lines as netted.
+These are refused, and the settlement record stays as it was:
 
-Two parties have several payable and receivable settlement lines between them. They want to combine these into one *net* settlement - but only if every line is approved, none has already been netted, and the net amount equals exactly the signed sum of the underlying lines.
+| Proposed | Refused by |
+|---|---|
+| Netting `l1` again, after it is marked as netted | the check in `create_net_settlement` |
+| Netting `l1` when old data has it in another settlement, and nobody marked it as netted | the rule `no_double_netting` |
 
-In a conventional system you would write application code to check those rules, then a reconciliation script to re-check them the next morning. Morpholog makes the rules the law of admission: a netting that doesn't satisfy them cannot enter state at all.
+The second row shows why there is a rule as well as a check. The check asks whether
+the line is marked. The rule looks at the record as it would be after the change, and
+finds `l1` in two settlements. So a mistake already in the data cannot be made worse.
 
-## The program
+## The programme at a glance
 
-See [`netting.morph`](netting.morph) for the surface syntax.
+| Claim | Meaning |
+|---|---|
+| `LineAmount(line_id, amount)`, `Between(line_id, party_a, party_b)` | One amount owed, and the two parties it is between. |
+| `ApprovedSettlementLine(line_id)` | The line is approved. |
+| `NetSettlement(net_id, party_a, party_b, amount)` | One payment that replaces many lines. |
+| `SettlementLine(line_id, net_id, amount)` | A line that is part of a settlement. |
+| `Netted(line_id)` | The line has been netted. |
 
-Three invariants:
+| Rule | What it refuses |
+|---|---|
+| `net_settlement_has_lines` | A settlement with no lines. |
+| `net_amount_equals_lines` | A settlement whose amount is not the sum of its lines. |
+| `no_double_netting` | A line in two settlements. |
 
-| Invariant | Says |
-| --- | --- |
-| `net_settlement_has_lines` | Every net settlement must reference at least one settlement line. |
-| `net_amount_equals_lines` | The netted amount must equal the signed sum of its lines. |
-| `no_double_netting` | A line cannot be netted into more than one settlement. |
+The one act, `create_net_settlement(party_a, party_b, lines)`, takes a list of lines.
+It checks that each is approved, is between the two parties and is not yet netted. It
+then works out the total, records the settlement and its lines, and queues a
+`NetSettlementCreated` notification for an outbox worker to deliver.
 
-One transformation, `create_net_settlement(party_a, party_b, lines)`. It checks that every input line is approved and not yet netted, mints a new settlement subject, computes the total, asserts the net plus each settlement-line link, marks each line netted, and emits a post-commit `NetSettlementCreated` intent.
+[`netting.morph`](netting.morph) explains the domain and each rule from scratch.
 
-## How to run it
+## Run it
 
-The program runs both as Rust IR and as `.morph` source: `examples/01_settlement_netting/netting.morph` parses and validates end-to-end via `morpholog check` (`--ir` prints the parsed programme). Two layers of tests prove the same example:
-
-### In-memory tests
+`check` reads the rules and needs no database:
 
 ```bash
-cargo test -p morpholog-core propose_
+morpholog check examples/01_settlement_netting/netting.morph
 ```
 
-Three scenarios:
-
-1. **Happy path** - approved, non-netted lines with a correct sum. Commits.
-2. **`require` failure** - a line is already netted. Rolls back *before* any assertions stage. No claims change.
-3. **Invariant failure on the candidate state** - pre-state contains an orphan `SettlementLine` for one of the inputs (inconsistent legacy data, no `Netted` claim). The `require` checks all pass, but the candidate state would have two `SettlementLine` claims for the same line under different nets. `no_double_netting` catches it. Atomic rollback. No claims change. No audit. No outbox.
-
-The third one is the load-bearing test. It proves invariants check the *candidate* state, not just the pre-state - so a transformation that *would* amplify inconsistency cannot commit, even when its preconditions individually look fine.
-
-### Durable (PostgreSQL adapter)
-
-The same scenario, end-to-end through `propose_against_pg`, with the resulting claims, audit row, and outbox intent verified in the database:
+No act here records or approves a line, so the whole scenario is in the tests, which
+need Rust. These run the cases above in memory:
 
 ```bash
-createdb morpholog_dev
-psql morpholog_dev -v ON_ERROR_STOP=1 -1 -f crates/morpholog-core/sql/schema.sql
+cargo test -p morpholog-examples --test settlement_netting
+```
 
-DATABASE_URL=postgres:///morpholog_dev \
-  cargo test -p morpholog-postgres --test integration -- --test-threads=1 \
+These run them against PostgreSQL, and check that a refusal leaves the claims, the
+history and the notifications as they were. [CONTRIBUTING](../../CONTRIBUTING.md)
+shows how to set up the test database:
+
+```bash
+DATABASE_URL='postgres:///morpholog_dev?port=55432' \
+  cargo test -p morpholog-postgres --test integration -- \
     settlement_netting require_failure invariant_violation
 ```
 
-The filter words (`settlement_netting`, `require_failure`, `invariant_violation`) each match one of the settlement-related tests below; cargo's test runner includes any test whose name contains any of the listed substrings.
+## What it does not cover
 
-The corresponding integration tests in `crates/morpholog-postgres/tests/integration.rs`:
-
-- `settlement_netting_happy_path_commits_claims_audit_and_outbox` - the happy path, durable. Verifies that on commit the claim mutations, the audit row, and the outbox intent all land in one PostgreSQL `SERIALIZABLE` transaction.
-- `require_failure_writes_nothing` - durable counterpart of the in-memory `require` failure case. All three tables unchanged.
-- `invariant_violation_on_candidate_state_writes_nothing` - durable counterpart of the candidate-state invariant failure. All three tables unchanged.
-
-The shared schema (`claims`, `audit`, `outbox`) is **canonical runtime infrastructure**, not example-specific. It lives at [`crates/morpholog-core/sql/schema.sql`](../../crates/morpholog-core/sql/schema.sql).
-
-## What this example deliberately does not cover
-
-It is the gallery's first example, kept to the smallest shape that shows candidate-state invariants and atomic rollback. Authority over who may net, the currentness and correction of a settlement, cumulative caps, and multi-period netting all arrive in later examples ([approval controls](../04_approval_controls/), [verified revenue](../02_verified_revenue/), [insurance claim settlement](../05_insurance_claim_settlement/)). Here a settlement either nets its obligations atomically or does not commit at all - that one guarantee is the point.
+- **Who may net.** [Approval controls](../04_approval_controls/) checks authority.
+- **Correcting a settlement.** [Verified revenue](../02_verified_revenue/) replaces a
+  figure and keeps the old one.
+- **A limit on a running total.** See [insurance claim
+  settlement](../05_insurance_claim_settlement/).

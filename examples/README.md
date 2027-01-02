@@ -156,7 +156,7 @@ one act is a margin-call run.
 | count claims before a change and after it, in one rule | [07_chess_transition_invariants](07_chess_transition_invariants/) | `pre(...)` inside `count(...)` |
 | insist a document was valid *on* a particular date | [06_clinical_trial_enrolment](06_clinical_trial_enrolment/) | `on_or_before` / `before` over `Date` |
 | reuse one condition in several rules | [06_clinical_trial_enrolment](06_clinical_trial_enrolment/) | `define name(params): body` |
-| work with exact instants and exact spans of time | [12_laytime_demurrage](12_laytime_demurrage/) | `Timestamp`, `Duration`, `at_or_before`, `no_longer_than` |
+| work with exact instants and exact spans of time | [12_laytime_demurrage](12_laytime_demurrage/) | `Timestamp`, `Duration`, `at_or_before` |
 | put a unit on an amount, so tonnes cannot be added to dollars | [12_laytime_demurrage](12_laytime_demurrage/) | `Decimal[t]`, `Decimal[USD]` |
 | round money to the penny, the way the contract says | [15_metered_billing](15_metered_billing/) | `round(x, quantum)` |
 | name a figure the whole rulebook shares | [15_metered_billing](15_metered_billing/) | `const name = (value)` |
