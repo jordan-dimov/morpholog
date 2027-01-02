@@ -37,7 +37,8 @@ what it needs, with [`init --least-privilege`](#several-deployments-on-one-clust
 
 Releases have a binary for Linux (x86_64 and arm64) and for macOS on Apple
 Silicon. On any other machine, including an Intel Mac, [build from
-source](developer-intro.md#setup) and go on to step 3.
+source](developer-intro.md#setup) and go on to [your first
+change](#4-your-first-change).
 
 This sets `TARGET` to the name of your machine's file, or says STOP if there is
 none:
