@@ -47,20 +47,32 @@ impl Desk {
             .await
             .expect("failed to connect to PostgreSQL test database");
         crate::testing::reset_database(&pool).await.expect("reset");
-        let desk = Self {
+        let desk = Self::over(pool);
+        desk.back().await;
+        desk.declared().await
+    }
+
+    fn over(pool: PgPool) -> Self {
+        Self {
             pool,
             program: PgProgram::new(programme(DESK)),
-        };
-        desk.back().await;
-        crate::declare_fields(&desk.pool, &[programme(DESK)], None)
+        }
+    }
+
+    async fn declared(self) -> Self {
+        crate::declare_fields(&self.pool, &[programme(DESK)], None)
             .await
             .expect("declares");
-        desk
+        self
     }
 
     /// With thirty orders in ten contracts.
     async fn trading() -> Self {
-        let desk = Self::empty().await;
+        Self::empty().await.traded().await
+    }
+
+    async fn traded(self) -> Self {
+        let desk = self;
         for n in 0..30 {
             let (order, contract) = (format!("o{n}"), format!("c{}", n % 10));
             desk.accepts("place", &[&order, &contract, &format!("t{n}")])
@@ -570,4 +582,192 @@ async fn a_reset_empties_a_split_record() {
     desk.accepts("place", &["o1", "c1", "t1"]).await;
     assert_eq!(desk.listed().await, ["0"]);
     desk.back().await;
+}
+
+/// A database of its own on the same server, with the roles a deployment
+/// has, and nothing of either once it is done.
+struct Own {
+    admin: PgPool,
+    name: String,
+}
+
+impl Own {
+    async fn new(name: &str) -> Self {
+        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+        let admin = PgPool::connect(&crate::with_connection_defaults(&url))
+            .await
+            .expect("connects");
+        let own = Self {
+            admin,
+            name: name.to_string(),
+        };
+        own.clean().await;
+        own.run(&format!("CREATE DATABASE {name}")).await;
+        own
+    }
+
+    async fn run(&self, sql: &str) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+            .execute(&self.admin)
+            .await
+            .expect("runs");
+    }
+
+    fn roles(&self) -> crate::DeploymentRoles {
+        crate::DeploymentRoles::with_prefix(&format!("{}_", self.name)).expect("names them")
+    }
+
+    /// A pool whose every connection has `role`'s rights and no others.
+    async fn pool(&self, role: Option<&str>) -> PgPool {
+        let set = role.map_or("RESET ROLE".to_string(), |r| format!("SET ROLE \"{r}\""));
+        let options = (*self.admin.connect_options()).clone();
+        sqlx::postgres::PgPoolOptions::new()
+            .after_connect(move |conn, _| {
+                let set = set.clone();
+                Box::pin(async move {
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(set))
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect_with(options.database(&self.name))
+            .await
+            .expect("connects")
+    }
+
+    async fn clean(&self) {
+        self.run(&format!(
+            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+            self.name
+        ))
+        .await;
+        let roles = self.roles();
+        for role in [Some(roles.writer()), Some(roles.reader()), roles.executor()] {
+            let role = role.expect("has every role");
+            self.run(&format!("DROP ROLE IF EXISTS {role}")).await;
+        }
+    }
+}
+
+/// Whether the roles came before the split or after it, the writer's acts
+/// go through and keep the list, and nobody but the owner can write one.
+#[tokio::test]
+async fn a_writer_acts_on_a_split_record_and_cannot_touch_its_lists() {
+    for roles_first in [true, false] {
+        let own = Own::new("morpholog_split_roles").await;
+        let pool = own.pool(None).await;
+        crate::initialise_schema(&pool).await.expect("initialises");
+        let desk = Desk::over(pool).declared().await.traded().await;
+        let roles = own.roles();
+        if roles_first {
+            crate::provision_least_privilege(&desk.pool, &roles)
+                .await
+                .expect("provisions");
+        }
+        desk.split(&[]).await.expect("splits");
+        desk.split(&["order"]).await.expect("adds a list");
+        if !roles_first {
+            crate::provision_least_privilege(&desk.pool, &roles)
+                .await
+                .expect("provisions");
+        }
+
+        let writer = Desk::over(own.pool(Some(roles.writer())).await);
+        writer.accepts("place", &["w", "c1", "t90"]).await;
+        writer.accepts("cancel", &["o1"]).await;
+        assert_eq!(desk.listed().await, ["0"]);
+        let list = desk.list().await;
+        let digest = crate::compiled::short_digest("Placed");
+        for role in [roles.writer(), roles.reader()] {
+            let as_role = Desk::over(own.pool(Some(role)).await);
+            let can = as_role
+                .texts(&format!(
+                    "SELECT concat_ws(' ', privilege, has_table_privilege(c.oid, privilege))
+                       FROM pg_class c, unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER']) privilege
+                      WHERE c.relname LIKE '{list}%' AND c.relkind IN ('r', 'p') AND has_table_privilege(c.oid, privilege)
+                     UNION ALL SELECT 'calls the keeper'
+                      WHERE has_function_privilege('morpholog.keep_ids_of_{digest}()', 'EXECUTE')"
+                ))
+                .await;
+            assert_eq!(
+                can,
+                Vec::<String>::new(),
+                "{role}, roles first: {roles_first}"
+            );
+            let read = as_role
+                .texts(&format!("SELECT count(*)::text FROM morpholog.{list}"))
+                .await;
+            assert_eq!(read, ["30"], "{role}");
+            as_role.pool.close().await;
+        }
+        writer.pool.close().await;
+        desk.pool.close().await;
+        own.clean().await;
+    }
+}
+
+/// A dump of a split record restores as it was: each claim in its part, the
+/// lists exact, and kept by the next act.
+#[tokio::test]
+async fn a_split_record_survives_a_dump_and_its_restore() {
+    let desk = Desk::trading().await;
+    desk.provision(true).await;
+    desk.split(&["order", "trader"]).await.expect("splits");
+    let placed =
+        "SELECT concat_ws(' ', tableoid::regclass, arguments) FROM morpholog.claims ORDER BY 1";
+    let (claims, parts, objects, indexes) = (
+        desk.claims().await,
+        desk.texts(placed).await,
+        desk.objects().await,
+        desk.indexes().await,
+    );
+
+    let own = Own::new("morpholog_split_restored").await;
+    let bin = desk
+        .texts("SELECT setting FROM pg_config WHERE name = 'BINDIR'")
+        .await
+        .remove(0);
+    let options = own.admin.connect_options();
+    let server = [
+        (
+            "PGHOST",
+            options
+                .get_socket()
+                .map_or(options.get_host().to_string(), |s| s.display().to_string()),
+        ),
+        ("PGPORT", options.get_port().to_string()),
+        ("PGUSER", options.get_username().to_string()),
+    ];
+    let from = options.get_database().expect("names one").to_string();
+    let program = |name: &str, args: &[&str]| {
+        let mut program = std::process::Command::new(format!("{bin}/{name}"));
+        program.args(args).envs(server.clone());
+        program
+    };
+    let mut dump = program("pg_dump", &["-Fc", "-n", "morpholog", "-d", &from])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("dumps");
+    let restore = program("pg_restore", &["-e", "-d", &own.name])
+        .stdin(dump.stdout.take().expect("is piped"))
+        .output()
+        .expect("restores");
+    assert!(dump.wait().expect("ends").success());
+    assert!(restore.status.success(), "{restore:?}");
+    desk.back().await;
+
+    let restored = Desk::over(own.pool(None).await);
+    assert_eq!(restored.claims().await, claims);
+    assert_eq!(restored.texts(placed).await, parts);
+    assert_eq!(restored.objects().await, objects);
+    assert_eq!(restored.indexes().await, indexes);
+    assert_eq!(restored.listed().await, ["0", "2"]);
+    restored.accepts("cancel", &["o1"]).await;
+    restored.accepts("place", &["o1", "c9", "t80"]).await;
+    assert_eq!(restored.listed().await, ["0", "2"]);
+    restored.back().await;
+    assert_eq!(restored.claims().await.len(), claims.len());
+    restored.pool.close().await;
+    own.clean().await;
 }

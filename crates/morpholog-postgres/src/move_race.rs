@@ -92,7 +92,11 @@ async fn bring_back(pool: &PgPool) {
 async fn an_act_that_begins_during_a_move_sees_what_moved() {
     let policy = LockPolicy::default();
     let (pool, program) = blocked().await;
-    for (order, to) in [("o1", Place::Apart), ("o2", Place::Shared)] {
+    let split = Place::Split(crate::split::Split {
+        by: 0,
+        listed: [0].into(),
+    });
+    for (order, to) in [("o1", Place::Apart), ("o2", split), ("o3", Place::Shared)] {
         let order = act("place", &[order, "acme"]);
         let (begin, begun) = tokio::sync::oneshot::channel();
         let (outcome, moved) = tokio::join!(
