@@ -103,7 +103,7 @@ Morpholog generates SQL views, history views and a typed Python client from the 
 
 **The past stays explainable.** Prices are corrected, authority is withdrawn, contracts are amended. A decision made yesterday still has to make sense in terms of what was known yesterday. Morpholog records each change, who made it and the rules it passed. You can rebuild the record at any past moment, and export a tamper-evident history that someone else can check.
 
-**Change the rules without guessing.** Before you tighten a limit, `rehearse` re-decides every past proposal under the new rules and reports each one decided differently, with the rule that refused it. The evidence comes from proposals that were actually made, so it does not tell you what people will propose next.
+**Change the rules without guessing.** Before you tighten a limit, `rehearse` re-decides every change accepted so far under the new rules, and reports each one decided differently, with the rule that refused it. It covers only accepted changes, so it does not show what the new rules would now let in.
 
 ## See it in real applications
 

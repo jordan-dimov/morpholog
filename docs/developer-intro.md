@@ -344,7 +344,8 @@ morpholog propose revenue.morph run_covenant_test --actor bank_credit_cttee \
   "witness": [ ... ] }
 ```
 
-Refused, by name, and nothing is recorded. `related_parameters` names the
+Refused, by name, and the record does not change. Morpholog logs the refusal
+separately, and `morpholog inspect rejections` lists it. `related_parameters` names the
 arguments the gate read, so a form can mark the fields to fix. The `in_force`
 gate is checked only when a test is proposed. So a new test on f1 is refused,
 because f1 is no longer in force, and the June test stays valid, because f1 was
@@ -460,7 +461,7 @@ Propose each of these and see what comes back.
 
 Rules change. Suppose the bank asks for a new policy: a correction of more than
 10% needs a second sign-off, so `correct_revenue` alone may not make one. Before
-adopting it, you want to know which past decisions it would have refused.
+adopting it, you want to know which accepted changes it would have refused.
 
 Write the candidate as a copy of the file with the changed gate:
 
@@ -483,7 +484,7 @@ morpholog rehearse revenue_candidate.morph
                 "refused_transitions": [ "01a1ee9a-41da-..." ] } ]
 ```
 
-The candidate is not deployed. It re-decides every recorded proposal through the
+The candidate is not deployed. It re-decides every accepted proposal through the
 ordinary rules, gates included, against the state the history before it builds.
 Your 20% correction would have been refused; the report and the June test would
 have gone through. `morpholog evaluate` asks the matching question of a candidate
@@ -497,8 +498,9 @@ You can read the rules back as well as the records.
   impossible: here, two figures in force at once, and a forked correction chain.
 - `morpholog inspect controls revenue.morph` lists, per action, what must be true
   before it commits: its gates.
-- `morpholog inspect coverage revenue.morph` replays the audit log and reports
-  which rules have done work (trimmed):
+- `morpholog inspect coverage revenue.morph` replays the audit log and reads the
+  log of refusals, and reports which rules have applied to something and which
+  have refused something (trimmed):
 
 ```
 invariants:
@@ -613,7 +615,7 @@ each change from now on, and earlier decisions keep the fingerprint of the progr
 that made them. Records the new rules would not have allowed stay too, but a later
 change that touches one is refused, and a rule that `check -v` lists as checked whole
 can refuse others. So before you switch, `rehearse` the new file against the history:
-it shows which past decisions would come out differently. It cannot show what the new
+it shows which accepted changes would come out differently. It cannot show what the new
 file now lets in that the old one refused, so test that yourself. `provision indexes`
 adds any index a new rule needs. Then point your commands at the new file. The steps in order
 are in [deploying a changed programme](operating.md#deploying-a-changed-programme).
