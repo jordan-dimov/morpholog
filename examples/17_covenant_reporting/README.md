@@ -54,7 +54,17 @@ the number of days between them.
 
 ## Run it
 
-With a database set up as in [the install guide](../../docs/install.md):
+With `morpholog` and PostgreSQL installed as in [the install guide](../../docs/install.md),
+make a database for this example. Don't reuse one from another example, because two
+examples can use the same name for different claims.
+
+```bash
+createdb morpholog_covenant_reporting
+export DATABASE_URL=postgres:///morpholog_covenant_reporting
+morpholog init
+```
+
+Then check the programme and propose the changes:
 
 ```bash
 morpholog check examples/17_covenant_reporting/covenant_reporting.morph

@@ -47,7 +47,17 @@ with the sign turned, so nobody can round them a second time.
 
 ## Run it
 
-With a database set up as in [the install guide](../../docs/install.md):
+With `morpholog` and PostgreSQL installed as in [the install guide](../../docs/install.md),
+make a database for this example. Don't reuse one from another example, because two
+examples can use the same name for different claims.
+
+```bash
+createdb morpholog_metered_billing
+export DATABASE_URL=postgres:///morpholog_metered_billing
+morpholog init
+```
+
+Then check the programme and propose the changes:
 
 ```bash
 morpholog check examples/15_metered_billing/metered_billing.morph

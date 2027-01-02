@@ -8,7 +8,7 @@ counted in two payments. This example holds all three.
 
 Say lines `l1` of 60 and `l2` of 40 are approved, and both are between the same two
 parties. Netting them makes one settlement of 100 and marks both lines as netted.
-These are refused, and nothing is saved:
+These are refused, and the settlement record stays as it was:
 
 | Proposed | Refused by |
 |---|---|
@@ -37,8 +37,8 @@ finds `l1` in two settlements. So a mistake already in the data cannot be made w
 
 The one act, `create_net_settlement(party_a, party_b, lines)`, takes a list of lines.
 It checks that each is approved, is between the two parties and is not yet netted. It
-then works out the total, records the settlement and its lines, and sends a
-`NetSettlementCreated` notification once the change is saved.
+then works out the total, records the settlement and its lines, and queues a
+`NetSettlementCreated` notification for an outbox worker to deliver.
 
 [`netting.morph`](netting.morph) explains the domain and each rule from scratch.
 

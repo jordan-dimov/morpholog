@@ -14,7 +14,7 @@ Say facility `f1` has an advance rate of 80% and collateral worth 100:
 | Pledge another 50 of collateral | 120 | 80 | accepted |
 | Draw 40 again | 120 | 120 | accepted |
 
-When the drawdown is refused, nothing is saved and no payment request is sent.
+The refused drawdown adds no drawdown record and queues no payment request.
 
 ## Exact rules and rounded reports
 
@@ -55,7 +55,17 @@ It is worked out each time it is read and never stored.
 
 ## Run it
 
-With a database set up as in [the install guide](../../docs/install.md):
+With `morpholog` and PostgreSQL installed as in [the install guide](../../docs/install.md),
+make a database for this example. Don't reuse one from another example, because two
+examples can use the same name for different claims.
+
+```bash
+createdb morpholog_borrowing_base
+export DATABASE_URL=postgres:///morpholog_borrowing_base
+morpholog init
+```
+
+Then check the programme and propose the changes:
 
 ```bash
 morpholog check examples/11_borrowing_base/borrowing_base.morph

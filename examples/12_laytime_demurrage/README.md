@@ -68,7 +68,17 @@ of days is `excess / duration(PT24H)`.
 
 ## Run it
 
-With a database set up as in [the install guide](../../docs/install.md):
+With `morpholog` and PostgreSQL installed as in [the install guide](../../docs/install.md),
+make a database for this example. Don't reuse one from another example, because two
+examples can use the same name for different claims.
+
+```bash
+createdb morpholog_laytime
+export DATABASE_URL=postgres:///morpholog_laytime
+morpholog init
+```
+
+Then check the programme and propose the changes:
 
 ```bash
 morpholog check examples/12_laytime_demurrage/laytime.morph

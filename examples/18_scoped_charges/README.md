@@ -49,7 +49,17 @@ and a new source adds a case to it where it would otherwise need another act.
 
 ## Run it
 
-With a database set up as in [the install guide](../../docs/install.md):
+With `morpholog` and PostgreSQL installed as in [the install guide](../../docs/install.md),
+make a database for this example. Don't reuse one from another example, because two
+examples can use the same name for different claims.
+
+```bash
+createdb morpholog_scoped_charges
+export DATABASE_URL=postgres:///morpholog_scoped_charges
+morpholog init
+```
+
+Then check the programme and propose the changes:
 
 ```bash
 morpholog check examples/18_scoped_charges/scoped_charges.morph
