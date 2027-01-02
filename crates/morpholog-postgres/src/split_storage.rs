@@ -701,12 +701,16 @@ async fn a_build_over_the_parts_carries_on_where_it_stopped() {
 
     // What no programme needs is dropped, over the parts as elsewhere. Also
     // by a run that carries on from one that stopped with the whole dropped
-    // and a part that was not joined still there.
+    // and two parts that were not joined still there, one broken.
     desk.run(&format!(
         "DELETE FROM morpholog.index_requirement;
          DROP INDEX morpholog.{};
-         CREATE INDEX morpholog_ci_part_{digest}_0 ON morpholog.{table}_0 (({}));",
-        one[0], expression[0],
+         CREATE INDEX morpholog_ci_part_{digest}_0 ON morpholog.{table}_0 (({on}));
+         CREATE INDEX morpholog_ci_part_{digest}_1 ON morpholog.{table}_1 (({on}));
+         UPDATE pg_index SET indisvalid = false
+          WHERE indexrelid = 'morpholog.morpholog_ci_part_{digest}_1'::regclass;",
+        one[0],
+        on = expression[0],
     ))
     .await;
     let other = PgProgram::new(programme("program desk\npredicate Else(a: Subject)\n"));
@@ -719,6 +723,85 @@ async fn a_build_over_the_parts_carries_on_where_it_stopped() {
         .await;
     assert_eq!(left, Vec::<String>::new());
     desk.back().await;
+}
+
+/// The desk with other fields for an order, which it places with a contract
+/// where it has one.
+fn with_fields(fields: &str) -> PreparedProgram {
+    programme(&format!(
+        "program desk\npredicate Placed({fields})\npredicate Halted(contract: Subject)\n"
+    ))
+}
+
+/// Nothing is stored, so the fields may change, but not so that the split or
+/// a list has nothing to read: the next act would fail for it.
+#[tokio::test]
+async fn a_declaration_keeps_the_fields_a_split_reads() {
+    for (listed, fields, lost) in [
+        ("order", "order: Subject", "contract"),
+        ("trader", "order: Subject, contract: Subject", "trader"),
+        ("order", "order: Subject, trader: Subject", "contract"),
+    ] {
+        let desk = Desk::empty().await;
+        desk.split(&[listed]).await.expect("splits");
+        let other = [with_fields(fields)];
+        let refused = crate::declare_fields(&desk.pool, &other, None).await;
+        let why = refused.expect_err(fields).to_string();
+        let said = format!("`Placed` is split in this database and needs its field `{lost}`");
+        assert!(why.contains(&said), "{why}");
+        assert!(why.contains("provision storage Placed --shared"), "{why}");
+        desk.accepts("place", &["o1", "c1", "t1"]).await;
+        desk.accepts("cancel", &["o1"]).await;
+        desk.back().await;
+        crate::declare_fields(&desk.pool, &other, None)
+            .await
+            .expect("once it is back");
+    }
+
+    // What the split does not read may go, and a field may come.
+    let desk = Desk::empty().await;
+    desk.split(&["order"]).await.expect("splits");
+    for fields in [
+        "order: Subject, contract: Subject",
+        "order: Subject, contract: Subject, trader: Subject, desk: Subject",
+        "order: Subject, contract: Subject, trader: Subject",
+    ] {
+        crate::declare_fields(&desk.pool, &[with_fields(fields)], None)
+            .await
+            .expect(fields);
+    }
+    desk.accepts("place", &["o1", "c1", "t1"]).await;
+    desk.back().await;
+}
+
+/// A split that waits for its lock while the fields change is refused: the
+/// positions it was going to use are those of the old fields.
+#[tokio::test]
+async fn a_split_asks_again_once_it_has_its_lock() {
+    use crate::txn::{TxIsolation, begin_isolated_tx};
+    let desk = Desk::empty().await;
+    let mut change = begin_isolated_tx(&desk.pool, TxIsolation::Serializable)
+        .await
+        .expect("begins");
+    let other = with_fields("order: Subject");
+    let split = desk.split(&["order"]);
+    let changed = async {
+        crate::move_race::someone_waits(&desk.pool).await;
+        let found: serde_json::Value =
+            sqlx::query_scalar("SELECT morpholog.declare_fields($1, $2, NULL)")
+                .bind(crate::fit::declares(other.program()))
+                .bind([other.model_hash()])
+                .fetch_one(&mut *change)
+                .await
+                .expect("declares");
+        assert_eq!(found, serde_json::json!([]));
+        change.commit().await.expect("commits");
+    };
+    let (split, ()) = tokio::join!(split, changed);
+    let why = split.expect_err("is refused").to_string();
+    assert!(why.contains("is not declared in this database"), "{why}");
+    let stored = crate::stored_predicates(&desk.pool).await.expect("asks");
+    assert!(stored.iter().all(|s| !s.apart), "{stored:?}");
 }
 
 /// A test that starts from a reset finds a split record empty, its lists

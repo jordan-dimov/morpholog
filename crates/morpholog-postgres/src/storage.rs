@@ -306,22 +306,31 @@ pub(crate) async fn split_predicate(
             .map(|f| position(f))
             .collect::<Result<_, _>>()?,
     });
+    move_declared(pool, predicate, &to, Some(fields), policy, async || {}).await
+}
+
+/// Refuse a predicate whose known fields are not `fields`.
+async fn require_declared(
+    conn: &mut sqlx::PgConnection,
+    predicate: &str,
+    fields: &serde_json::Value,
+) -> Result<(), PgError> {
     let known = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT FROM morpholog.claim_fields
                            WHERE predicate_name = $1 AND fields = $2 AND replaced_at IS NULL) AS "known!""#,
         predicate,
         fields
     )
-    .fetch_one(pool)
+    .fetch_one(conn)
     .await
     .map_err(classify_checked_query)?;
-    if !known {
-        return Err(PgError::InvalidState(format!(
-            "`{predicate}` is not declared in this database as the programme has it. \
-             `morpholog provision baseline` declares it"
-        )));
+    if known {
+        return Ok(());
     }
-    move_predicate_holding(pool, predicate, &to, policy, async || {}).await
+    Err(PgError::InvalidState(format!(
+        "`{predicate}` is not declared in this database as the programme has it. \
+         `morpholog provision baseline` declares it"
+    )))
 }
 
 /// [`move_predicate`] held when all is done but the commit.
@@ -332,12 +341,24 @@ pub(crate) async fn move_predicate_holding(
     policy: &LockPolicy,
     before_commit: impl AsyncFnOnce(),
 ) -> Result<MovePlan, PgError> {
+    move_declared(pool, predicate, to, None, policy, before_commit).await
+}
+
+/// [`move_predicate_holding`] where `to` was worked out from `fields`.
+async fn move_declared(
+    pool: &PgPool,
+    predicate: &str,
+    to: &Place,
+    fields: Option<&serde_json::Value>,
+    policy: &LockPolicy,
+    before_commit: impl AsyncFnOnce(),
+) -> Result<MovePlan, PgError> {
     // Its own connection, which closes if this is cancelled and gives the
     // lock up with it.
     let mut conn = pool.acquire().await.map_err(classify)?.detach();
     // An index built for the old part while this ran would be left there.
     take_reconcile_lock(&mut conn).await?;
-    let moved = move_locked(&mut conn, predicate, to, policy, before_commit).await;
+    let moved = move_locked(&mut conn, predicate, to, fields, policy, before_commit).await;
     release_reconcile_lock(&mut conn).await;
     moved
 }
@@ -346,9 +367,13 @@ async fn move_locked(
     conn: &mut sqlx::PgConnection,
     predicate: &str,
     to: &Place,
+    fields: Option<&serde_json::Value>,
     policy: &LockPolicy,
     before_commit: impl AsyncFnOnce(),
 ) -> Result<MovePlan, PgError> {
+    if let Some(fields) = fields {
+        require_declared(conn, predicate, fields).await?;
+    }
     let planned = plan(conn, predicate, to).await?;
     if planned.there {
         return Ok(planned);
@@ -369,7 +394,11 @@ async fn move_locked(
         }
         tokio::time::sleep(policy.delay(attempt)).await;
     };
-    // Counted again under the lock: an act may have committed since.
+    // Asked and counted again under the lock: a change of the fields, or an
+    // act, may have committed since.
+    if let Some(fields) = fields {
+        require_declared(&mut tx, predicate, fields).await?;
+    }
     let planned = plan(&mut tx, predicate, to).await?;
     let held = parts(&mut tx).await?;
     match (held.place(predicate), to) {

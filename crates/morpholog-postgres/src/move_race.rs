@@ -61,7 +61,7 @@ async fn blocked() -> (PgPool, PgProgram) {
 }
 
 /// Until another session waits for a lock that the move holds.
-async fn someone_waits(pool: &PgPool) {
+pub(crate) async fn someone_waits(pool: &PgPool) {
     for _ in 0..500 {
         let waiting: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_database d ON d.oid = l.database

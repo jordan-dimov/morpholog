@@ -174,6 +174,7 @@ pub async fn declare_fields(
     .await
     .map_err(classify_checked_query)?;
     none_of(&together, misfits_of(&together, answer)?)?;
+    none_of(&together, lost_to_a_split(&mut tx, &together).await?)?;
     let unproven = sqlx::query_scalar!(
         r#"SELECT DISTINCT h AS "hash?"
              FROM morpholog.claim_fields s, jsonb_array_elements_text(s.unproven) h
@@ -185,6 +186,54 @@ pub async fn declare_fields(
     .map_err(classify_checked_query)?;
     tx.commit().await.map_err(classify)?;
     Ok(unproven)
+}
+
+/// The fields that the change `tx` has just made takes from under a split
+/// or its lists. They read a field by its position, so with fewer fields an
+/// act would fail, or go by another field than the one chosen. Where the
+/// number stays, as claims make it, every position still has its field.
+async fn lost_to_a_split(
+    tx: &mut Transaction<'_, Postgres>,
+    program: &Program,
+) -> Result<Vec<Misfit>, PgError> {
+    let parts = crate::storage::parts(tx).await?;
+    let mut lost = Vec::new();
+    for (predicate, split) in parts.split() {
+        let Some(decl) = program.predicate(predicate) else {
+            continue;
+        };
+        let before = sqlx::query_scalar!(
+            "SELECT fields FROM morpholog.claim_fields
+              WHERE predicate_name = $1 AND replaced_at = now()",
+            predicate
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(classify_checked_query)?;
+        let Some(before) = before else { continue };
+        let before: Vec<Field> = serde_json::from_value(before)?;
+        if before.len() == decl.args.len() {
+            continue;
+        }
+        let mut reads = std::iter::once(&split.by).chain(&split.listed);
+        let gone = reads.find_map(|at| {
+            let name = &before.get(*at)?.name;
+            (decl.args.get(*at).is_none_or(|now| now.name != **name)).then_some(name)
+        });
+        if let Some(field) = gone {
+            lost.push(Misfit {
+                predicate: predicate.into(),
+                kind: MisfitKind::FieldCount,
+                message: format!(
+                    "predicate `{predicate}` is split in this database and needs its field \
+                     `{field}` where it was, but is declared ({}). Bring it back first, with \
+                     `morpholog provision storage {predicate} --shared`",
+                    declared_fields(decl),
+                ),
+            });
+        }
+    }
+    Ok(lost)
 }
 
 fn none_of(program: &Program, misfits: Vec<Misfit>) -> Result<(), PgError> {
