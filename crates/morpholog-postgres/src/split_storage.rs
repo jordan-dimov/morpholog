@@ -424,3 +424,150 @@ async fn a_split_that_is_stopped_changes_nothing() {
     assert_eq!(desk.objects().await, objects);
     desk.accepts("place", &["next", "c1", "t99"]).await;
 }
+
+impl Desk {
+    async fn provision(&self, prune: bool) -> Vec<(crate::IndexAction, String)> {
+        let report = crate::provision_indexes(&self.pool, &[&self.program], prune)
+            .await
+            .expect("provisions");
+        assert!(report.applied, "{report:?}");
+        let entries = report.entries.into_iter();
+        entries
+            .map(|e| (e.action, format!("{} {:?}", e.predicate, e.positions)))
+            .collect()
+    }
+
+    /// Morpholog's indexes on the predicate that can be split: what each is
+    /// over, where it is, whether it has a condition, and whether it is good.
+    async fn indexes(&self) -> Vec<String> {
+        self.texts(
+            "SELECT concat_ws(' ', pg_get_expr(i.indexprs, i.indrelid), c.relkind,
+                              CASE WHEN i.indpred IS NULL THEN 'for all' ELSE 'for one' END,
+                              CASE WHEN i.indisvalid THEN 'good' ELSE 'broken' END,
+                              (SELECT count(*) FROM pg_inherits h JOIN pg_index p ON p.indexrelid = h.inhrelid
+                                WHERE h.inhparent = c.oid AND p.indisvalid))
+               FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+              WHERE c.relname LIKE 'morpholog\\_ci\\_placed\\_%' ORDER BY 1",
+        )
+        .await
+    }
+}
+
+/// The indexes go where the predicate goes, over its parts and back, and
+/// provisioning finds them there.
+#[tokio::test]
+async fn indexes_follow_a_split_and_its_return() {
+    use crate::IndexAction::Keep;
+    let desk = Desk::trading().await;
+    desk.provision(true).await;
+    let (shared, known) = (desk.indexes().await, desk.provision(true).await);
+    assert!(
+        shared.len() > 1 && shared.iter().all(|i| i.ends_with(" i for one good 0")),
+        "{shared:?}"
+    );
+    desk.split(&["order"]).await.expect("splits");
+    let over: Vec<String> = shared
+        .iter()
+        .map(|i| i.replace(" i for one good 0", " I for all good 64"))
+        .collect();
+    assert_eq!(desk.indexes().await, over);
+    assert!(known.iter().all(|(action, _)| *action == Keep), "{known:?}");
+    assert_eq!(desk.provision(true).await, known);
+    let about = desk
+        .texts(
+            "SELECT stxname::text FROM pg_statistic_ext s JOIN pg_class c ON c.oid = s.stxrelid
+              WHERE c.relname LIKE 'claims\\_of\\_%'",
+        )
+        .await;
+    assert_eq!(
+        about,
+        Vec::<String>::new(),
+        "PostgreSQL estimates from the indexes"
+    );
+    desk.back().await;
+    assert_eq!(desk.indexes().await, shared);
+    assert_eq!(desk.provision(true).await, known);
+}
+
+/// Built where the predicate is split already, and by a run that carries on
+/// from one that stopped with one part built and not joined, one broken,
+/// and the others without any.
+#[tokio::test]
+async fn a_build_over_the_parts_carries_on_where_it_stopped() {
+    use crate::IndexAction::{Create, Keep, RepairInvalid};
+    let desk = Desk::trading().await;
+    desk.provision(true).await;
+    let whole = desk.indexes().await.len();
+    desk.split(&["order"]).await.expect("splits");
+    let over = desk.indexes().await;
+    desk.run(
+        "DO $$ DECLARE name text; BEGIN
+             FOR name IN SELECT relname FROM pg_class WHERE relkind = 'I' AND relname LIKE 'morpholog\\_ci\\_placed\\_%'
+             LOOP EXECUTE format('DROP INDEX morpholog.%I', name); END LOOP; END $$",
+    )
+    .await;
+    let made = |done: &[(crate::IndexAction, String)], action| {
+        done.iter()
+            .filter(|(a, what)| *a == action && what.starts_with("Placed"))
+            .count()
+    };
+    let first = desk.provision(false).await;
+    assert_eq!(made(&first, Create), whole, "{first:?}");
+    assert_eq!(desk.indexes().await, over);
+
+    let one = desk
+        .texts("SELECT min(relname)::text FROM pg_class WHERE relkind = 'I' AND relname LIKE 'morpholog\\_ci\\_placed\\_%'")
+        .await;
+    let digest = one[0].rsplit('_').next().expect("ends in its digest");
+    let expression = desk
+        .texts(&format!(
+            "SELECT pg_get_expr(indexprs, indrelid) FROM pg_index WHERE indexrelid = 'morpholog.{}'::regclass",
+            one[0]
+        ))
+        .await;
+    let table = format!("claims_of_{}", crate::compiled::short_digest("Placed"));
+    desk.run(&format!(
+        "DROP INDEX morpholog.{whole};
+         CREATE INDEX {whole} ON ONLY morpholog.{table} (({on}));
+         CREATE INDEX morpholog_ci_part_{digest}_0 ON morpholog.{table}_0 (({on}));
+         CREATE INDEX morpholog_ci_part_{digest}_1 ON morpholog.{table}_1 (({on}));
+         UPDATE pg_index SET indisvalid = false
+          WHERE indexrelid = 'morpholog.morpholog_ci_part_{digest}_1'::regclass;",
+        whole = one[0],
+        on = expression[0],
+    ))
+    .await;
+    let second = desk.provision(false).await;
+    assert_eq!(made(&second, RepairInvalid), 1, "{second:?}");
+    assert_eq!(made(&second, Keep), whole - 1, "{second:?}");
+    assert_eq!(desk.indexes().await, over);
+
+    // What no programme needs is dropped, over the parts as elsewhere.
+    desk.run("DELETE FROM morpholog.index_requirement").await;
+    let other = PgProgram::new(programme("program desk\npredicate Else(a: Subject)\n"));
+    crate::provision_indexes(&desk.pool, &[&other], true)
+        .await
+        .expect("prunes");
+    assert_eq!(desk.indexes().await, Vec::<String>::new());
+    let left = desk
+        .texts("SELECT relname::text FROM pg_class WHERE relname LIKE 'morpholog\\_ci\\_part\\_%'")
+        .await;
+    assert_eq!(left, Vec::<String>::new());
+    desk.back().await;
+}
+
+/// A test that starts from a reset finds a split record empty, its lists
+/// too, and can write what was there before.
+#[tokio::test]
+async fn a_reset_empties_a_split_record() {
+    let desk = Desk::trading().await;
+    desk.split(&["order"]).await.expect("splits");
+    desk.provision(true).await;
+    crate::testing::reset_database(&desk.pool)
+        .await
+        .expect("reset");
+    assert_eq!(desk.listed().await, ["0"]);
+    desk.accepts("place", &["o1", "c1", "t1"]).await;
+    assert_eq!(desk.listed().await, ["0"]);
+    desk.back().await;
+}

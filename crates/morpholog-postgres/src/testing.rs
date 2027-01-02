@@ -146,6 +146,13 @@ BEGIN
         morpholog.audit_checkpoints, morpholog.rejections, morpholog.index_requirement,
         morpholog.managed_index, morpholog.audit_order_txn, morpholog.state_snapshots,
         morpholog.state_snapshot_claims, morpholog.program_fit, morpholog.claim_fields CASCADE;
+    -- A split predicate stays split, with nothing in its lists.
+    FOR ix IN SELECT relname FROM pg_class
+               WHERE relnamespace = 'morpholog'::regnamespace AND relkind = 'p'
+                 AND relname LIKE 'ids\\_of\\_%'
+    LOOP
+        EXECUTE format('TRUNCATE morpholog.%I', ix);
+    END LOOP;
     ALTER SEQUENCE morpholog.audit_order_seq RESTART;
     ALTER SEQUENCE morpholog.audit_ordered_at_us RESTART;
     ALTER TABLE morpholog.audit ENABLE TRIGGER audit_order;
@@ -171,8 +178,10 @@ BEGIN
     INSERT INTO morpholog.deployment_identity DEFAULT VALUES;
     -- The managed indexes go with their registry, so a test starts from the
     -- indexes it provisions and none another test left behind.
-    FOR ix IN SELECT indexname FROM pg_indexes
-               WHERE schemaname = 'morpholog' AND indexname LIKE 'morpholog\\_ci\\_%'
+    -- One joined to an index over a predicate's parts goes with that.
+    FOR ix IN SELECT relname FROM pg_class
+               WHERE relnamespace = 'morpholog'::regnamespace AND relkind IN ('i', 'I')
+                 AND relname LIKE 'morpholog\\_ci\\_%' AND NOT relispartition
     LOOP
         EXECUTE format('DROP INDEX morpholog.%I', ix);
     END LOOP;

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT relname AS \"name!\" FROM pg_class\n           WHERE relnamespace = 'morpholog'::regnamespace AND relkind = 'i'\n             AND starts_with(relname, $1 || '_')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_class",
+            "name": "relname"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d1296221335f785c1184f7b5a55dd56588b0284af0698325e453f5c78d2dd10a"
+}
