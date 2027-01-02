@@ -1,39 +1,38 @@
 # Morpholog for developers: a gentle introduction
 
-You know Python. You have built things on an API framework and a SQL database.
-And at some point you wrote a function like `validate_invoice()`, then found a
-row months later that could only exist because some code path never called it.
+In about half an hour you will build a small programme that corrects a figure
+without rewriting the decisions made on it, and that answers "what did we know
+then?" with one flag. This guide is for you if you know Python and SQL. You need
+no other background.
 
-This guide is about that problem. In about half an hour you will build a small
-program that does something hard to get right in plain Python and SQL: correct a
-figure without rewriting the decisions made on it, and answer "what did we know
-then?" with one flag.
+The problem it starts from is a familiar one. A function like
+`validate_invoice()` protects your data only when every code path calls it. If
+one does not, it can leave a bad row that nobody notices for months.
 
-Morpholog is not a new language for your day job. Your UI, endpoints and
-analytics stay where they are. Morpholog does one job: it decides whether a
-record may enter the system at all, and it can show why. Use it the way you use
-SQL, as a small tool next to the language you already write.
+Your UI, endpoints and analytics stay in the language you already write.
+Morpholog has one job beside them: it decides whether a change to the record is
+allowed, and it can show why. You use it much as you use SQL.
 
 ## Three ideas you already half know
 
-**An invariant is a `CHECK` constraint without the ceiling.** A `CHECK`
-constraint holds whichever code path writes the row. Morpholog's invariants work
-the same way, but they can span many records, do exact decimal arithmetic, and
-say "for all", "there exists" and "the sum of". Those are the rules that live in
-application code today, and drift.
+**An invariant is like a `CHECK` constraint that can see more than one row.** A
+`CHECK` constraint holds whichever code path writes the row. Morpholog's
+invariants work the same way, but they can span many records, do exact decimal
+arithmetic, and say "for all", "there exists" and "the sum of". Rules like that
+usually live in application code.
 
-**A transformation is the only governed door for writes.** You propose a change: some
-records to add, some to remove. The runtime checks that everything it touches
-still obeys every invariant. If anything would break, nothing is written. There
-is no second door, no ORM path that writes its own way. (Raw SQL access to the
-tables is the honest exception; [the answer below](#questions-you-are-probably-asking)
-says how to close it and how it is caught.)
+**A transformation is a named action, and the only way Morpholog changes the
+record.** You propose a change: some records to add, some to remove. The runtime
+checks that everything it touches still obeys every invariant. If anything would
+break, nothing is written. Someone with raw SQL access to the tables can still
+write to them; [an answer below](#questions-you-are-probably-asking) says how to
+prevent that and how such a write is caught.
 
 **Morpholog stores claims, not objects.** There is no `Invoice` class and no row
 you `UPDATE`. Morpholog stores the statements your system has accepted: "this
 amount was reported for this asset", "this person may approve that". You never
-edit a claim. You add new ones and retract old ones, and that history is the
-system of record. This is the idea that pays off at the end.
+edit a claim. You add new ones and retract old ones, and the history of those
+changes is kept.
 
 ## Setup
 
@@ -58,31 +57,30 @@ morpholog init
 not design a table in this guide.
 
 It also prints a note: the deployment is *open*, so any database login may act
-under any name. That is right for a playground. A real deployment closes it, so
-each login acts only as the actors it is granted ([closing a
+under any name. That is fine for trying things out. In a real deployment you
+close it, so that each login acts only as the actors it is granted ([closing a
 deployment](embedder-integration.md#closing-a-deployment)).
 
-## Your first program
+## Your first programme
 
-The situation comes from lending. A company borrows against an asset, say a
+The example comes from lending. A company borrows against an asset, say a
 battery-storage plant. The loan requires the asset's revenue to stay above a
 level, so each quarter the company reports its revenue and the bank runs a
-*covenant test* on the reported figure. The awkward part: a reported figure can
-turn out to be wrong after the bank has already tested it.
+*covenant test* on the reported figure. The difficulty is that a reported figure
+can turn out to be wrong after the bank has already tested it.
 
-Swap the nouns and this is every system that records decisions on figures that
-can later change: approvals on invoice amounts, payouts on claim values,
-settlements on prices.
+The same problem appears wherever a decision rests on a figure that can change
+later, such as an approval of an invoice amount or a settlement at a price.
 
-The program is one file, `revenue.morph`. To have it all at once, paste
+The programme is one file, `revenue.morph`. To have it all at once, paste
 [the complete file](#the-complete-revenuemorph) from the end of this guide and
 read along.
 
-### The vocabulary
+### Declare the claims
 
-A `predicate` declares a kind of claim and the shape of its arguments. Think of
-them as the tables you would have created, except each names a statement, not a
-thing.
+A `predicate` declares a kind of claim and the shape of its arguments. It takes
+the place of a table you would have created, and it names a statement where a
+table would name a thing.
 
 ```morph
 program reported_revenue
@@ -104,21 +102,13 @@ Read them as sentences:
 A `Subject` is an opaque identifier, any string to you (`battery_07`, `f1`). A
 `Decimal` is exact: `0.1 + 0.2` is `0.3`.
 
-### Why `figure_id`
+### Why each figure has an id
 
-Your SQL instinct asks: isn't `(asset, period)` enough?
-
-```morph
--- tempting, and wrong for what is coming
-predicate Revenue(asset: Subject, period: Subject, amount: Decimal)
-```
-
-That shape makes "the Q1 revenue" a slot, one value per asset and period, which
-you would update in place. The moment you do, the old figure is gone, and nothing
-can say "I relied on *that* one". Giving each reported figure its own id turns
-the slot into a series of statements, each one a later decision can point at. A
-correction becomes a new figure beside the old one. Everything at the end rests
-on this choice.
+In SQL you might key a revenue row by asset and period, and correct it by
+updating the amount in place. That leaves only the latest value in the row, and
+no decision can say which figure it relied on. Giving each reported figure its
+own id lets a decision name the one it used, even when two figures have the same
+amount. A correction is then a new figure beside the old one.
 
 ### Reading a rule
 
@@ -144,10 +134,10 @@ invariant one_figure_in_force_per_period:
 ```
 
 If two claims say a figure is in force for the same asset and period, they are
-the same figure: at most one figure is in force at a time. If that looks like a
-`UNIQUE` constraint, good. So far Morpholog has shown you nothing SQL cannot do.
+the same figure: at most one figure is in force at a time. In SQL you would
+write this one as a `UNIQUE` constraint.
 
-### The ways state can change
+### The actions
 
 ```morph
 transformation report_revenue(asset, period, amount, figure_id):
@@ -163,11 +153,11 @@ transformation run_covenant_test(test_id, asset, period, amount, figure_id):
     emit CovenantTestRecorded(test_id)
 ```
 
-`report_revenue` may run only where no figure is in force yet. A replacement
-has to arrive as a correction, never by reporting over the top.
+`report_revenue` may run only where no figure is in force yet, so a replacement
+has to be recorded as a correction.
 
-`run_covenant_test` has the line the whole story turns on: `in_force`. The bank
-may test only the figure in force, and that is checked at the moment it acts.
+In `run_covenant_test`, notice the gate called `in_force`. The bank may test only
+the figure in force, and that is checked when the test is proposed.
 
 The rest of the file is a second rule, that a correction chain never forks, and
 the correction itself:
@@ -188,7 +178,7 @@ transformation correct_revenue(asset, period, new_amount, new_figure_id, prior_f
 
 (The `intent` lines the `emit`s refer to are in the complete file.)
 
-Check that the program is well-formed:
+Check that the programme is well-formed:
 
 ```bash
 morpholog check -v revenue.morph
@@ -213,7 +203,7 @@ SQL in the database, each only over the records a change touches, and every read
 the actions make is keyed, looking up records by their arguments instead of
 scanning a whole predicate.
 
-## Make it happen
+## Propose changes
 
 **Report Q1 revenue of 1000**, signed off by an analyst, `verifier_anna`. The
 arguments are a JSON object (`morpholog schema revenue.morph report_revenue`
@@ -242,8 +232,8 @@ The receipt, trimmed:
 }
 ```
 
-That receipt is the audit record. The commit that wrote the claims wrote it too,
-or wrote nothing.
+The audit log keeps the same information. It is written in the same transaction
+as the claims, so neither is ever saved without the other.
 
 **The bank's credit committee tests that figure:**
 
@@ -263,30 +253,30 @@ JUNE=01a1ee9a-...   # use the id from your receipt
 authority a change was proposed. On this open deployment it is a recorded name.
 On a closed one, a login may assert only the actors it is granted.
 
-## The turn
+## When the figure turns out to be wrong
 
-Weeks later the meter data is reconciled, and the real Q1 figure is 1200.
+Now suppose the meter data is checked again, and the real Q1 figure is 1200.
 
-Your instinct is `UPDATE revenue SET amount = 1200`. The moment you run it, you
-destroy the answer to a question an auditor will ask: what figure did the June
-test rely on? The row now says 1200, and the test looks as if it ran on a number
-that did not exist yet.
+In a table with one row for the quarter, you would run
+`UPDATE revenue SET amount = 1200`. Afterwards nobody can tell which figure the
+June test relied on. The row says 1200, and the test looks as if it ran on a
+number that did not exist yet.
 
-In SQL you can avoid that, and people do. But by the time the first correction
-arrives, the simple table has been in production for a year, so you retrofit:
+You can avoid that in SQL, and people do. Added to a table already in use, it
+takes:
 
 - a row and an id per figure version, back-filled for the rows already there;
 - a covenant test that references the version it used, not "the Q1 figure";
 - a current flag or a validity range, with a trigger so two versions are never
   current at once;
 - effective-dated queries for "what did the books say in June?";
-- and every writer, from the API to the backfill script, bound by all of it.
-  One bare `UPDATE` anywhere and the history is quietly wrong.
+- and every writer, from the API to the backfill script, following all of it.
 
-None of it is exotic. The cost is that you integrate all of it, in every code
-path that writes, forever.
+Each piece is ordinary SQL. The cost is that every code path that writes has to
+follow all of it, now and later, because a single plain `UPDATE` makes the
+history wrong without an error.
 
-## The payoff
+## Correct it and keep the old decision
 
 **Correct the figure:**
 
@@ -333,7 +323,7 @@ The correction did retract the old pointer. A retraction takes a claim out of
 current standing; it does not erase it. The audit log records it, which is why
 the June read can still show the pointer where it stood.
 
-**The hinge.** Try to run a new test against the superseded figure f1:
+**Can the bank still test the old figure?** Propose a new test against f1:
 
 ```bash
 morpholog propose revenue.morph run_covenant_test --actor bank_credit_cttee \
@@ -347,12 +337,13 @@ morpholog propose revenue.morph run_covenant_test --actor bank_credit_cttee \
   "witness": [ ... ] }
 ```
 
-Refused, by name, and nothing is recorded. `related_parameters` names the
+Refused, by name, and the record does not change. Morpholog logs the refusal
+separately, and `morpholog inspect rejections` lists it. `related_parameters` names the
 arguments the gate read, so a form can mark the fields to fix. The `in_force`
-gate governs what may happen *next*: f1 is no longer in force. It did not reach
-back and undo the June test, made while f1 was in force. New reliance on a stale
-figure is refused; past reliance stays valid. That is the difference between a
-gate and an invariant, and it is the part that is hard to keep honest by hand.
+gate is checked only when a test is proposed. So a new test on f1 is refused,
+because f1 is no longer in force, and the June test stays valid, because f1 was
+in force when it was made. An invariant is different: no accepted change may
+break it, whichever action made the change.
 
 To see why something was refused, ask:
 
@@ -379,8 +370,9 @@ Directly missing claims:
         - correct_revenue
 ```
 
-It names the missing claim and the actions that could supply it. A program, or
-an AI agent proposing changes, can read that and repair its proposal. A service
+It names the missing claim and the actions that could supply it. Software that
+proposes changes, an AI agent included, can read that and repair its proposal. A
+service
 can get the same account on the refusal itself with `propose --explain-on-reject`.
 
 ## Reading state back
@@ -428,9 +420,9 @@ history. For
 a BI tool, `morpholog generate views` writes typed SQL views over the same claims
 ([how](embedder-integration.md#reading-governed-state-as-sql-generate-views)).
 
-## Poke the model
+## Try to break the rules
 
-The fastest way to trust a boundary is to try to get past it.
+Propose each of these and see what comes back.
 
 1. **Test the corrected figure,** f2 at 1200. It commits.
 2. **Correct f1 again,** to 1300 as f3. Refused by `not_yet_corrected`: the
@@ -454,16 +446,15 @@ The fastest way to trust a boundary is to try to get past it.
      "reason": "invariant `one_figure_in_force_per_period` violated", ... }
    ```
 
-   A gate makes a bad proposal hard to attempt. The invariant makes the bad
-   state impossible to commit, even for an action someone adds next year. You
-   started with a validator some code path forgot to call; here the forgetting
-   is harmless. (Delete `sloppy_report` now.)
+   A gate protects one action. An invariant protects the record, so it refuses
+   the bad state even from an action that someone adds next year without a gate.
+   (Delete `sloppy_report` now.)
 
 ## What would a different rule have done?
 
 Rules change. Suppose the bank asks for a new policy: a correction of more than
 10% needs a second sign-off, so `correct_revenue` alone may not make one. Before
-adopting it, you want to know which past decisions it would have refused.
+adopting it, you want to know which accepted changes it would have refused.
 
 Write the candidate as a copy of the file with the changed gate:
 
@@ -486,23 +477,23 @@ morpholog rehearse revenue_candidate.morph
                 "refused_transitions": [ "01a1ee9a-41da-..." ] } ]
 ```
 
-The candidate is not deployed. It re-decides every recorded proposal through the
+The candidate is not deployed. It re-decides every accepted proposal through the
 ordinary rules, gates included, against the state the history before it builds.
 Your 20% correction would have been refused; the report and the June test would
 have gone through. `morpholog evaluate` asks the matching question of a candidate
 invariant: which committed changes would it have refused?
 
-## Auditing the rules
+## See what the rules forbid, and which have been used
 
-You can read the rules back as well as the records. That is what a controller
-asks first: what does this system forbid, and is any of it dead text?
+You can read the rules back as well as the records.
 
 - `morpholog inspect guarantees revenue.morph` lists the states the model makes
   impossible: here, two figures in force at once, and a forked correction chain.
 - `morpholog inspect controls revenue.morph` lists, per action, what must be true
   before it commits: its gates.
-- `morpholog inspect coverage revenue.morph` replays the audit log and reports
-  which rules have done work (trimmed):
+- `morpholog inspect coverage revenue.morph` replays the audit log and reads the
+  log of refusals, and reports which rules have applied to something and which
+  have refused something (trimmed):
 
 ```
 invariants:
@@ -517,12 +508,11 @@ transformations:
       require `in_force`: 1
 ```
 
-The `in_force` line is the August attempt. A rule that has refused a real
-proposal is the best evidence it is alive. A rule shown as `never fired` has only
-ever been trivially true. That is a reason to look, not proof it does nothing: it
-may guard a state no proposal has tried to reach yet.
+The `in_force` line is the August attempt. A rule shown as `never fired` has never
+met a record it applies to. It may be a mistake, or it may guard against something
+that nobody has proposed yet, so it is worth a look.
 
-## Say the rules on the declarations
+## Declare common rules on the predicates
 
 The two invariants you wrote are shapes that come up everywhere: one current
 pointer per key, and a correction chain that never forks. Morpholog lets you
@@ -546,8 +536,8 @@ use the declarations.
 
 ## In your application
 
-Your service drives the same commands. Generate a typed, dependency-free Python
-client from the program:
+Your service uses the same commands. Generate a typed Python client, with no
+dependencies, from the programme:
 
 ```bash
 morpholog generate python-client revenue.morph --out .
@@ -575,11 +565,11 @@ if isinstance(outcome, envelopes.Rejected):
 ```
 
 A refusal is a value, not an exception: your endpoint turns it into a 422 with the
-rule attached. The client is stamped with the program's hash and checks it against
-the binary, so they cannot speak different contracts. `open_session()` keeps one
+rule attached. The client carries the programme's hash and checks it against the
+binary, so a client made from other rules stops with an error. `open_session()` keeps one
 process running with the rules loaded; `morpholog serve` holds the rules and the
-database logins behind a socket, for callers you do not trust. The contract under
-all of it, for any language, is in [`embedder-integration.md`](embedder-integration.md).
+database logins behind a socket, for callers you do not trust. What every command
+takes and returns, for any language, is in [`embedder-integration.md`](embedder-integration.md).
 
 The `emit` lines feed an outbox. Each commit queues its notifications in the same
 transaction, and a worker delivers them afterwards, so the lender hears of a
@@ -588,7 +578,7 @@ correction that committed, and never of one that did not.
 ## Questions you are probably asking
 
 **"Doesn't this mean writing everything twice?"**
-No. Each governed action is written once, to Morpholog. The systems that need it
+No. Each action under the rules is written once, to Morpholog. The systems that need it
 are kept up to date from the notifications it emits, retried on failure, with keys
 that make a repeated delivery harmless. The tables are plain PostgreSQL and can sit
 in your application's database, in their own schema.
@@ -610,7 +600,7 @@ SQL views.
 
 **"What about the right to erasure, if nothing is deleted?"**
 Keep personal data in an ordinary store you can erase, keyed by an opaque id, and
-keep it out of the governed records ([how](embedder-integration.md#personal-data-outside-the-record)).
+keep it out of Morpholog's records ([how](embedder-integration.md#personal-data-outside-the-record)).
 
 **"I changed the rules. What happens to a database already in use?"**
 If no record changes shape, nothing is migrated. The record stays, the new rules judge
@@ -618,7 +608,7 @@ each change from now on, and earlier decisions keep the fingerprint of the progr
 that made them. Records the new rules would not have allowed stay too, but a later
 change that touches one is refused, and a rule that `check -v` lists as checked whole
 can refuse others. So before you switch, `rehearse` the new file against the history:
-it shows which past decisions would come out differently. It cannot show what the new
+it shows which accepted changes would come out differently. It cannot show what the new
 file now lets in that the old one refused, so test that yourself. `provision indexes`
 adds any index a new rule needs. Then point your commands at the new file. The steps in order
 are in [deploying a changed programme](operating.md#deploying-a-changed-programme).
@@ -637,27 +627,26 @@ publishes. Unit conversions are still to come, as admitted claims, never a hidde
 lookup table.
 
 **"Does this scale beyond one small file?"**
-A `.morph` has no imports, so a rule is read whole. A large program can be split
-into files that a `.parts` manifest lists; it is still one program with one hash.
-`define` names a condition once for many rules, and `inspect guarantees` and
-`explain` keep a large rule set legible: you are handed the rule that fired, with
-a caret on its line.
+A `.morph` has no imports, so a rule is read whole. A large programme can be split
+into files that a `.parts` manifest lists; it is still one programme with one hash.
+`define` names a condition once for many rules. `inspect guarantees` lists what a
+large set of rules forbids, and a refusal says which one rule or gate failed.
 
 ## Where to go next
 
 - The [worked examples](../examples/), each a real domain taught from scratch in
   its `.morph`. [Verified revenue](../examples/02_verified_revenue/) and
-  [trade lifecycle](../examples/10_trade_lifecycle/) are the fuller cousins of this
-  guide. [Gas day cash-out](../examples/27_gas_day_cash_out/) shows late evidence
+  [trade lifecycle](../examples/10_trade_lifecycle/) are larger versions of
+  this guide's example. [Gas day cash-out](../examples/27_gas_day_cash_out/) shows late evidence
   flagging the decisions it affects.
   [Closed-loop execution](../examples/21_closed_loop_execution/) lets an untrusted
-  agent act only through a custodied executor.
+  agent place orders only through a separate process that holds the credential.
 - [`embedder-integration.md`](embedder-integration.md): driving Morpholog from an
   application, with every command's contract.
-- [`runtime-semantics.md`](runtime-semantics.md): what the kernel means, construct
-  by construct.
+- [`runtime-semantics.md`](runtime-semantics.md): exactly what each part of the
+  language means.
 - [`scope-and-ambition.md`](scope-and-ambition.md) and [`roadmap.md`](roadmap.md):
-  what Morpholog is for, what it must never become, and what comes next.
+  what Morpholog is for, what it will not become, and what comes next.
 
 ### The complete `revenue.morph`
 

@@ -1,68 +1,65 @@
 # Documentation
 
-Where to read next, by what you want to know. The words Morpholog uses are
-in the [glossary](#glossary) at the end.
+Find the page for what you want to know. If a word here is new to you, the
+[glossary](#glossary) at the end explains it.
 
 ## Start here
 
-- [The README](../README.md) - what Morpholog does, and where it sits beside
+- [The README](../README.md): what Morpholog does, and where it sits beside
   the systems you already run.
-- [The worked examples](../examples/README.md) - find one by the business
+- [The worked examples](../examples/README.md): find one by the business
   problem you have, or by what you want to write.
-- [A gentle introduction for developers](developer-intro.md) - about half an
+- [A gentle introduction for developers](developer-intro.md): about half an
   hour from nothing to a programme that refuses a change and explains why.
-- [Installing from a release](install.md) - a prebuilt binary to a running
+- [Installing from a release](install.md): a prebuilt binary to a running
   example, and how an existing database upgrades.
-- [Operating a deployment](operating.md) - the sequences as a
-  checklist: upgrading to a release, deploying a changed programme,
-  closing a day. Each step links to its explanation.
-- [The surface syntax on one page](surface-syntax.md) - every form a
-  `.morph` file can say, each shown once in a programme a test keeps true.
+- [Operating a deployment](operating.md): checklists for upgrading to a
+  release, deploying a changed programme and closing a day. Each step links
+  to its explanation.
+- [The surface syntax on one page](surface-syntax.md): every form you
+  can write in a `.morph` file, each shown once in a programme that is tested.
 
 ## What Morpholog is, and is not
 
-- [Scope and ambition](scope-and-ambition.md) - what Morpholog is for, and
+- [Scope and ambition](scope-and-ambition.md): what Morpholog is for, and
   what it refuses to become.
-- [The computational model](computational-model.md) - why every decision
+- [The computational model](computational-model.md): why every decision
   finishes and depends only on what it is given, and what that rules out.
-- [The outbox](outbox-sketch.md) - how an accepted change reaches other
+- [The outbox](outbox-sketch.md): how an accepted change reaches other
   systems after it is saved, and why that is retried or compensated, never
   rolled back.
 
 ## Building on it
 
-- [Embedding Morpholog](embedder-integration.md) - the pinned contract for
-  any language: the request and response shapes, the generated Python
-  client, deploying, batches, several proposals as one decision, and
-  retries.
-  Also what to do before the rules change (`rehearse` and `evaluate`
-  against the history, and what an old breach does to a tightened rule),
-  how calendar days enter as claims, and how a receipt lets someone else
-  recompute an answer offline.
+- [Embedding Morpholog](embedder-integration.md): how to call Morpholog from
+  any language: what you send and what comes back, the generated Python
+  client, batches, several proposals as one decision, and retries. It also
+  covers what to do before you change the rules, how calendar days enter as
+  claims, and how a receipt lets someone else recompute an answer offline.
 
 ## Reference and design
 
-- [Runtime semantics](runtime-semantics.md) - exactly what the rules mean,
+- [Runtime semantics](runtime-semantics.md): exactly what the rules mean,
   including the table of what each surface form compiles into.
-- [Design history](design-history.md) - why each design decision went the way
-  it did, and what was turned down.
-- [Prior art](prior-art.md) - the theory underneath, and what was
-  deliberately left out.
-- [Roadmap](roadmap.md) - what comes next, what waits for an example, and
-  what is out of scope.
+- [Design history](design-history.md): the reason for each design decision, and
+  the alternatives that were turned down.
+- [Prior art](prior-art.md): the theory Morpholog builds on, and
+  what it leaves out.
+- [Roadmap](roadmap.md): what comes next, what waits until a real case
+  needs it, and what is out of scope.
 
 ## Working on Morpholog
 
-- [Contributing](../CONTRIBUTING.md) - building, testing and the rules for a
-  change.
-- [Refactoring playbook](refactoring-playbook.md) - making a type change
-  that touches dozens of sites, safely.
-- [Benchmarking](benchmarking.md) - how performance is measured, and the
-  rules that keep the measurement honest.
+- [Contributing](../CONTRIBUTING.md): how to build and test, and the
+  rules for a change.
+- [Refactoring playbook](refactoring-playbook.md): how to change a
+  type that is used in dozens of places, safely.
+- [Benchmarking](benchmarking.md): how performance is measured, and the
+  rules that keep a measurement fair.
 
 ## Glossary
 
-Morpholog's words for things you already have.
+Morpholog's words, beside the ones you may use already.
 
 | You might say | Morpholog says | What it means |
 |---|---|---|
@@ -71,7 +68,8 @@ Morpholog's words for things you already have.
 | a business rule, a control | **invariant** | A rule no accepted change may break. It is checked whenever a change could affect it, so a change that would break it is refused. |
 | an action, a workflow step | **transformation** | A named action with parameters. The only way the record changes. |
 | a precondition, an approval check | **gate** (`require`) | A condition on one action, checked when the action is proposed. Withdrawing an authority later stops future actions and leaves past ones standing. |
-| a request, a submission | **proposal** | One call of a transformation, with its values and who is acting. It is accepted whole or refused whole, and a refusal names the rule and the values that failed it. |
+| a request, a submission | **proposal** | One call of a transformation, with its values and who is acting. It is accepted whole or refused whole. A refusal explains why, and includes the rule's name and the values that failed it where it has them. |
+| the details of an error | **witness** | The values that made a rule fail, such as the entry that does not balance. A refusal carries them where there are any. (An outside authority that signs and dates a checkpoint is also called a witness.) |
 | a user, a system, an approver | **actor** | Whoever a proposal says is acting, recorded with every change. A name can be restricted so that only an authorised database login may act under it. |
 | a notification, a message to another system | **intent** (`emit`) | A message declared in the rules and saved with the change. A separate worker attempts delivery only after the change is saved, retries a failure that may pass, and records one that cannot. |
 | a report, a view | **derived claim** (`derived`) | A read-side figure computed from admitted claims. It is never admitted itself, so no rule can depend on it. |
