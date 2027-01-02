@@ -6,6 +6,7 @@
 
 use morpholog_core::{PreparedProgram, Transition};
 use morpholog_test_support::subj;
+use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions, PgPool};
 
 use crate::storage::{move_predicate_holding, split_predicate};
@@ -448,6 +449,42 @@ async fn verification_finds_every_way_a_list_can_be_wrong() {
         desk.verified().await,
         differ(&[("Halted", 1, 0), ("Placed", 58, 0)])
     );
+    desk.back().await;
+}
+
+/// A split predicate with no claims needs its lists too: the next claim goes
+/// into them. One that is gone is found before then.
+#[tokio::test]
+async fn verification_finds_an_empty_list_that_is_gone() {
+    let desk = Desk::empty().await;
+    let exact = Some(ListsVerification::Exact { rows: 0 });
+    let differ = Some(ListsVerification::Differ {
+        predicates: vec![ListDifference {
+            predicate: "Placed".into(),
+            missing: 0,
+            extra: 0,
+        }],
+    });
+    desk.split(&[]).await.expect("splits");
+    assert_eq!(desk.verified().await, exact, "split, with no list");
+    desk.split(&["order", "trader"]).await.expect("adds lists");
+    assert_eq!(desk.verified().await, exact);
+    let list = format!("morpholog.{}", desk.list().await);
+    for change in [
+        format!("DROP TABLE {list}_2"),
+        format!("ALTER TABLE {list} DETACH PARTITION {list}_2"),
+        format!("DROP TABLE {list}_0, {list}_2"),
+        format!("DROP TABLE {list}"),
+    ] {
+        desk.run(&change).await;
+        assert_eq!(desk.verified().await, differ, "{change}");
+        desk.back().await;
+        desk.run(&format!("DROP TABLE IF EXISTS {list}_2")).await;
+        desk.split(&["order", "trader"]).await.expect("splits");
+        assert_eq!(desk.verified().await, exact, "{change}");
+    }
+    desk.accepts("place", &["o1", "c1", "t1"]).await;
+    assert_eq!(desk.listed().await, ["0", "2"]);
     desk.back().await;
 }
 
@@ -946,6 +983,25 @@ async fn a_writer_acts_on_a_split_record_and_cannot_touch_its_lists() {
     }
 }
 
+/// The password as it was given: the URL holds it percent-encoded.
+fn password(options: &PgConnectOptions) -> String {
+    let url = options.to_url_lossy();
+    percent_encoding::percent_decode_str(url.password().unwrap_or_default())
+        .decode_utf8()
+        .expect("is text")
+        .into_owned()
+}
+
+#[test]
+fn a_password_reaches_the_tools_as_it_was_given() {
+    for given in ["", "plain", "a@b:c/d%40 e"] {
+        let options = PgConnectOptions::new_without_pgpass()
+            .host("localhost")
+            .password(given);
+        assert_eq!(password(&options), given);
+    }
+}
+
 /// A dump of a split record restores as it was: each claim in its part, the
 /// lists exact, and kept by the next act.
 #[tokio::test]
@@ -979,12 +1035,7 @@ async fn a_split_record_survives_a_dump_and_its_restore() {
         ),
         ("PGPORT", options.get_port().to_string()),
         ("PGUSER", options.get_username().to_string()),
-        (
-            "PGPASSWORD",
-            (options.to_url_lossy().password())
-                .unwrap_or_default()
-                .to_string(),
-        ),
+        ("PGPASSWORD", password(&options)),
     ];
     let from = options.get_database().expect("names one").to_string();
     let program = |name: &str, args: &[&str]| {

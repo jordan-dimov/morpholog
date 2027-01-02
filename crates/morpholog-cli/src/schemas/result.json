@@ -2314,7 +2314,7 @@
       ]
     },
     "list_difference": {
-      "description": "Whole rows are compared, so one that gives a claim the wrong place is both missing and extra.",
+      "description": "Whole rows are compared, so one that gives a claim the wrong place is both missing and extra. Both counts are 0 where a list is gone and the predicate has no claims.",
       "type": "object",
       "additionalProperties": false,
       "required": ["predicate", "missing", "extra"],

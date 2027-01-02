@@ -270,6 +270,7 @@ pub enum ListsVerification {
 
 /// How far one predicate's lists are from its claims. Whole rows are
 /// compared, so one that gives a claim the wrong place counts on both sides.
+/// Both counts are 0 where a list is gone and the predicate has no claims.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ListDifference {
     pub predicate: PredicateName,
@@ -297,14 +298,19 @@ pub async fn verify_lists(pool: &PgPool) -> Result<Option<ListsVerification>, Pg
         let Some(list) = split.list(predicate) else {
             continue;
         };
-        let there = sqlx::query_scalar!(
-            r#"SELECT to_regclass('morpholog.' || $1) IS NOT NULL AS "there!""#,
+        let found = sqlx::query!(
+            r#"SELECT to_regclass('morpholog.' || $1) IS NOT NULL AS "there!",
+                      (SELECT count(*) FROM pg_inherits
+                        WHERE inhparent = to_regclass('morpholog.' || $1)) AS "fields!""#,
             list
         )
         .fetch_one(&mut *tx)
         .await
         .map_err(classify_checked_query)?;
-        let sql = split.compare_lists(predicate, there.then_some(&list));
+        // Asked apart from the rows: with no claims, a list that is gone
+        // lacks none, and the next claim still needs it.
+        let whole = usize::try_from(found.fields) == Ok(split.listed.len());
+        let sql = split.compare_lists(predicate, found.there.then_some(&list));
         // Audited for AssertSqlSafe: the predicate is a quoted literal, and
         // the rest is made from its digest and from field positions.
         let (held, missing, extra): (i64, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -312,7 +318,7 @@ pub async fn verify_lists(pool: &PgPool) -> Result<Option<ListsVerification>, Pg
             .await
             .map_err(classify)?;
         rows += held;
-        if missing > 0 || extra > 0 {
+        if !whole || missing > 0 || extra > 0 {
             predicates.push(ListDifference {
                 predicate: predicate.into(),
                 missing,
