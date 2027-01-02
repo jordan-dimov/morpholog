@@ -1,60 +1,79 @@
-# Scoped charges: the record picks the figure's source
+# Scoped charges: a quantity from the right source
 
-A tariff prices some charges off the meter's own reading and others
-off the quantity the caller proposes - and which source applies is
-the tariff's declaration, never the caller's choice. In most billing
-systems that selection is an if-statement inside the engine, where a
-bug can apply a proposed figure to a metered charge and nothing
-refuses it. Here the selection is admission law: one line act serves
-every source, the applied figure is computed by the rules from the
-declared source, and a line wearing the wrong source's figure cannot
-commit.
+Some charges on an energy bill use the quantity a meter recorded. Others use a
+quantity that somebody states, such as an agreed monthly amount. The tariff says
+which source each charge uses. If an `if` in the billing engine makes that choice,
+a mistake there can put a stated figure on a metered charge, and nothing refuses it.
 
-This is the worked example that forced `if(condition, a, b)` into the
-kernel - the value selected by whether a proposition holds. The
-forcing shape is caller-value versus record-value: one branch is a
-governed lookup (`value MeterReading(meter, _)`), the other an
-already-bound proposal, and no relational spelling can *produce* the
-applied figure - an `or` of tests can only check a value that already
-exists, which is why this used to be two near-identical acts, one per
-source, multiplying with every source added. An embedder counted that
-cost on a live model (seven bodies where five would do, every new
-scope another pair) and their report is what forced the node.
+In this example the choice is a rule of the record. Say the tariff prices
+`energy` from the meter, and meter `m1` recorded 480. The engine proposes a line
+for 500:
+
+| | |
+|---|---|
+| The rule | `applied_quantity_follows_the_declared_source` |
+| Proposed | 500, for the charge `energy` on meter `m1` |
+| Saved | `proposed_qty` 500, `applied_qty` 480 |
+
+The act works out `applied_qty` itself, so the caller cannot set it. The proposed
+figure is kept beside it. The rule checks every saved line again, so no other act
+could save a line with the wrong source's figure.
+
+Without the meter reading, the same line is refused by `the_selected_source_exists`.
+A charge that uses a stated quantity needs no reading at all.
+
+The choice is written once, as `if(source = #meter, value MeterReading(meter, _), proposed_qty)`.
+Only the side that applies is worked out. So one act serves both kinds of charge,
+and a new source adds a case to it where it would otherwise need another act.
 
 ## The programme at a glance
 
 | Claim | Meaning |
 |---|---|
-| `TariffCharge(charge, source)` | The tariff's declaration: which source prices this charge. One per charge, never rewritten. |
-| `MeterReading(meter, qty)` | What the meter recorded. One standing reading per meter in this snapshot; a reading does not unhappen. |
-| `ChargeLine(line, charge, meter, proposed_qty, applied_qty)` | One priced line, keeping both the proposal and what the record applied. |
+| `TariffCharge(charge, source)` | The source a charge uses, `#meter` or `#caller`. One for each charge, never changed. |
+| `MeterReading(meter, qty)` | What a meter recorded. One reading for each meter, never removed. |
+| `ChargeLine(line, charge, meter, proposed_qty, applied_qty)` | One line, with the quantity proposed and the quantity used. |
 
 | Rule | What it refuses |
 |---|---|
-| `applied_quantity_follows_the_declared_source` | Any applied figure that is not the declared source's own: a caller figure on a metered charge, a meter figure on a caller-sourced charge, a stale or tampered figure - refused by name, in either proposal order. |
-| `lines_name_a_declared_charge` | A line for a charge the tariff never declared - the totality companion that keeps the selection from passing emptily. |
-| `sources_are_the_known_two` | A source tag the rules have no branch for. |
-| `the_selected_source_exists` (gate) | A metered line with no reading to read - a lawful refusal, not a kernel error. A caller-sourced line commits with no reading at all: the untaken branch is never evaluated. |
+| `applied_quantity_follows_the_declared_source` | A line whose `applied_qty` is not the figure from the charge's own source. |
+| `lines_name_a_declared_charge` | A line for a charge that is not in the tariff. Without this rule, the rule above would have nothing to check such a line against and would pass it. |
+| `sources_are_the_known_two` | A charge with a source other than the two the rules know. |
+| `the_selected_source_exists`, a check in `record_line` | A line for a metered charge when the meter has no reading. |
 
-Transformations: `declare_charge`, `read_meter`, `record_line` - the
-one act that used to be two.
+| Act | What it does |
+|---|---|
+| `declare_charge` | Adds a charge and its source to the tariff. |
+| `read_meter` | Records a meter reading. |
+| `record_line` | Adds a line, taking the quantity from the charge's source. |
 
 ## Run it
 
+With a database set up as in [the install guide](../../docs/install.md):
+
 ```bash
-morpholog check -v examples/18_scoped_charges/scoped_charges.morph
+morpholog check examples/18_scoped_charges/scoped_charges.morph
 morpholog propose examples/18_scoped_charges/scoped_charges.morph declare_charge \
-  --actor tariff_desk --args-named '{"charge":"standing","source":"caller"}'
+  --actor tariff_desk --args-named '{"charge":"energy","source":"meter"}'
+morpholog propose examples/18_scoped_charges/scoped_charges.morph read_meter \
+  --actor meter_reader --args-named '{"meter":"m1","qty":"480"}'
+morpholog propose examples/18_scoped_charges/scoped_charges.morph record_line \
+  --actor billing_engine \
+  --args-named '{"line":"line_1","charge":"energy","meter":"m1","proposed_qty":"500"}'
 ```
 
-The `.morph` teaches the domain from scratch - the guided tour lives
-there, not here.
+The answer to the last one shows the line saved with 500 proposed and 480 used.
 
-## Deliberately not covered
+[`scoped_charges.morph`](scoped_charges.morph) explains the domain and each rule
+from scratch.
 
-Statement-level branching (a conditional selects values, never which
-statements run - two genuinely different business acts stay two
-acts), reading corrections and multiple readings per meter (this is a
-single-period snapshot; a production model gives each reading an
-identity and lines refer to the exact reading used), charge periods,
-and rates or money (the metered-billing example owns the penny).
+## What it does not cover
+
+- **Different steps for different cases.** Here only a value depends on the
+  source. [Stock allocation](../25_stock_allocation/) has an act that takes
+  different steps.
+- **Corrected readings, and several readings for one meter.** The example covers one
+  period. A real system would give each reading an id, and each line would name the
+  reading it used.
+- **Billing periods, prices and money.** [Metered billing](../15_metered_billing/)
+  has prices and rounding.

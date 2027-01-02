@@ -1,96 +1,110 @@
-# Laytime and demurrage: the argument about minutes
+# Laytime and demurrage: paying for a ship's delay
 
-In voyage chartering, the charterer gets a fixed amount of time - *laytime* -
-to load or discharge the ship. Run past it and the charter switches to
-*demurrage*: the delay is priced and paid to the owner by the day. So the
-bill turns on minutes, and on rules about which minutes count. When does the
-clock start - at the Notice of Readiness, or an agreed turn-time later? Does a
-rain stoppage count, or is it excepted - and does that exception still apply
-once the ship is on demurrage? Weeks later a demurrage claim arrives, built
-from a Statement of Facts the two sides do not quite share, and someone audits
-every line of it.
+When a company charters a ship for a voyage, it gets a fixed time to load or unload,
+called *laytime*. If it takes longer, it pays the owner for the delay by the day,
+which is called *demurrage*. So the bill depends on exact times: when the clock
+started, which hours count, and how many of them went past the allowance. The two
+sides often disagree about it weeks later.
 
-This is not an edge case. Demurrage is how voyage chartering prices delay -
-an expected, agreed outcome settled to the minute - and disputing the minutes
-is an industry in itself. The question a tribunal asks is the one this example
-makes mechanical: **which events were admitted, under what rules did each
-minute count, and does the claimed total follow?**
+This example records each of those times and works out the delay and its price from
+them. Say the charter allows 120 hours, and the agreed demurrage is 25,000 dollars a
+day:
 
-## What the model governs
+| | |
+|---|---|
+| The ship gives notice that it is ready | 1 March, 06:00 |
+| The clock starts, 6 hours after the notice | 1 March, 12:00 |
+| Time counted | 252 hours |
+| Time past the allowance | 132 hours, which is 5.5 days |
+| Owed | 137,500.00 dollars |
 
-[`laytime.morph`](laytime.morph) models the first stage of that story:
+Nobody states the last three figures. `record_counting_interval` works out the length
+of each stretch of time from its two ends, and the views `TimeOnDemurrage` and
+`DemurrageDue` work out the rest when you read them. A settlement of 137,500.01 is
+refused by `settlements_within_due`.
 
-- **The fixture** - the agreed numbers: vessel, port, and the laytime
-  allowance, as a duration (`PT120H` is five days).
-- **The notice** - NOR tendered at an exact instant, one per voyage.
-- **Commencement** - *computed*, not asserted: the tendering instant shifted
-  by the agreed turn time. There is no way to start the clock anywhere else.
-- **Counting intervals** - the Statement of Facts, one stretch at a time,
-  each carrying its ends and its exact computed length. The gates police the
-  order of events (no counting before commencement, no interval that ends
-  before it begins); the invariants make the arithmetic permanent (a recorded
-  length can never disagree with its ends, counted time can never precede the
-  clock, the clock starts once).
-- **Time on demurrage** - the answer both parties care about, *derived*:
-  counted time minus the allowance, floored at zero. Never stored, so it can
-  never drift from the intervals it is computed from.
+Going past the allowance breaks no rule. It is an ordinary outcome that the charter
+puts a price on, so the record has to be able to hold it.
 
-The deliberate non-rule is the one a first draft always gets wrong: exceeding
-the allowance is **not** an invariant violation. Going on demurrage is the
-normal commercial story - the model records it calmly and prices it later;
-forbidding it would make the model unable to describe the very situation it
-exists to settle.
+## Times, tonnes and dollars
 
-## What this example forced
+A `Timestamp` is an exact moment, in UTC. A `Duration` is an exact length of time,
+such as `PT120H`. Taking one moment from another gives a length, and adding a length
+to a moment gives a moment. Comparisons read as words: `commenced_at at_or_before starts_at`.
 
-This is the forcing programme for Morpholog's time values: `Timestamp` (an
-exact UTC instant) and `Duration` (an exact span), with instant-minus-instant
-producing a span, instant-plus-span producing an instant, spans summing
-against an allowance, and the comparator families that read like the domain
-sentences they enforce (`commenced_at at_or_before from`, counted
-`no_longer_than` allowed).
+An amount can carry a unit. Cargo is `Decimal[t]` and money is `Decimal[USD]`, so
+tonnes cannot be added to dollars or compared with them. A unit is only a label.
+Morpholog knows no exchange rates and no conversions. There is no "dollars per day"
+unit either, so the price is the daily amount times a number of days, and the number
+of days is `excess / duration(PT24H)`.
 
-Its next stage forced **unit-tagged quantities**: the cargo book in tonnes
-(`Decimal[t]`) capped by the vessel's capacity, the money book in dollars
-(`Decimal[USD]`) capped by what the delay is worth. A unit here is a
-contractual label on an exact decimal, not a physical dimension - the runtime
-enforces that tonnes only meet tonnes and dollars only meet dollars, and
-knows nothing else: no conversion table, no currency list, no `USD/day`
-compound unit. "Per day" is a calculation you can read in the model - the
-daily amount times an exact count of days, with `excess / duration(PT24H)`
-producing 5.5, not "about five". The due figure is derived, never stored:
-correct an interval and the price of the delay moves with it, while anything
-already settled stands on its own record. The settlement cap recomputes that
-figure from first principles inside the invariant, so there is no stored
-amount to quietly edit.
+## The programme at a glance
 
-Deliberately not yet here, each waiting for its stage of this example:
+| Claim | Meaning |
+|---|---|
+| `VoyageFixture(voyage, vessel, port, allowed)` | What was agreed: the ship, the port and the time allowed. |
+| `NorTendered(nor, voyage, tendered_at)` | The ship's Notice of Readiness, and when it was given. One for each voyage. |
+| `LaytimeCommenced(voyage, commenced_at)` | When the clock started. Once for each voyage. |
+| `CountingInterval(interval, voyage, starts_at, ends_at, len)` | One stretch of time that counts, and its length. |
+| `CargoOpsCompleted(voyage, completed_at)` | When loading or unloading finished. |
+| `VesselCapacity(voyage, capacity)`, `CargoParcel(parcel, voyage, qty)` | How much the ship can carry, and each load, in tonnes. |
+| `DemurrageRate(voyage, daily)`, `DemurrageSettled(settlement, voyage, amount)` | The agreed price of a day's delay, and each payment, in dollars. |
 
-- **Port-local time.** Every instant above is UTC. The 25-hour local day when
-  the clocks fall back, "weather working days" with local calendar
-  boundaries - that interpretation will enter as *admitted claims* from an
-  external calendar authority, not as a hidden runtime timezone database.
-- **Corrections.** The terminal revises the Statement of Facts after the
-  demurrage claim settles. The prior settlement must stand on its own record
-  while future calculation follows the corrected facts - the pattern the
-  verified-revenue and trade-lifecycle examples pin, in a new costume.
-- **Unit conversions.** The model has tonnes and dollars but no idea how
-  either relates to anything else - deliberately. Conversion factors are
-  domain knowledge with provenance and time (whose table? as of when?), so they
-  enter as admitted claims when an example genuinely needs one, never as
-  kernel constants.
+| Rule | What it refuses |
+|---|---|
+| `interval_length_is_its_span` | A stretch of time whose length is not its end minus its start. |
+| `counted_time_follows_commencement` | Counting time before the clock has started. |
+| `cargo_within_capacity` | More cargo than the ship can carry. |
+| `settlements_within_due` | Settling more in total than the delay is worth. |
+| `settlement_requires_rate` | A settlement before a daily price is agreed. |
 
-## Running it
+| Act | What it does |
+|---|---|
+| `fix_voyage` | Records what was agreed. |
+| `tender_nor`, `commence_laytime` | Records the notice, then starts the clock 6 hours after it. The caller cannot choose another time. |
+| `record_counting_interval`, `complete_cargo_ops` | Records time that counts, then the end of the work. |
+| `declare_capacity`, `load_parcel` | Records what the ship can carry, then each load. |
+| `agree_demurrage_rate`, `settle_demurrage` | Records the daily price, then a payment. |
+
+## Run it
+
+With a database set up as in [the install guide](../../docs/install.md):
 
 ```bash
 morpholog check examples/12_laytime_demurrage/laytime.morph
-morpholog inspect guarantees examples/12_laytime_demurrage/laytime.morph
+morpholog propose examples/12_laytime_demurrage/laytime.morph fix_voyage --actor broker \
+  --args-named '{"voyage":"v1","vessel":"aurora","port":"rotterdam","allowed":"PT120H"}'
+morpholog propose examples/12_laytime_demurrage/laytime.morph agree_demurrage_rate --actor broker \
+  --args-named '{"voyage":"v1","daily":"25000"}'
+morpholog propose examples/12_laytime_demurrage/laytime.morph tender_nor --actor master \
+  --args-named '{"nor":"nor_1","voyage":"v1","tendered_at":"2026-03-01T06:00:00Z"}'
+morpholog propose examples/12_laytime_demurrage/laytime.morph commence_laytime --actor agent \
+  --args-named '{"voyage":"v1"}'
+morpholog propose examples/12_laytime_demurrage/laytime.morph record_counting_interval --actor agent \
+  --args-named '{"interval":"i1","voyage":"v1","starts_at":"2026-03-01T12:00:00Z","ends_at":"2026-03-12T00:00:00Z"}'
+morpholog propose examples/12_laytime_demurrage/laytime.morph complete_cargo_ops --actor agent \
+  --args-named '{"voyage":"v1","completed_at":"2026-03-12T00:00:00Z"}'
+morpholog inspect derived examples/12_laytime_demurrage/laytime.morph DemurrageDue
+morpholog propose examples/12_laytime_demurrage/laytime.morph settle_demurrage --actor owner \
+  --args-named '{"settlement":"s1","voyage":"v1","amount":"137500.01"}'
 ```
 
-The typed walkthrough lives in
-`crates/morpholog-examples/tests/laytime_demurrage.rs`: a full voyage from
-fixture to ten hours on demurrage, the zero-floor for a voyage that finished
-early, each gate refusing the out-of-order event it exists to refuse - and
-the money stage: cargo loaded to exactly the declared capacity and not a
-tonne more, a 132-hour excess priced at exactly 137500.00 USD and settled to
-the cent, and a settlement offered in tonnes refused with both units named.
+`DemurrageDue` shows 137,500 dollars, and the settlement of one cent more is refused.
+Change `amount` to `137500.00` and it is accepted.
+
+[`laytime.morph`](laytime.morph) explains the domain and each rule from scratch. With
+Rust installed, `cargo test -p morpholog-examples --test laytime_demurrage` runs the
+example's tests.
+
+## What it does not cover
+
+- **Local time at the port.** Every time here is in UTC. Rules such as "working days
+  when the weather allows" need a local calendar, recorded as claims from someone who
+  publishes one. [Gas day cash-out](../27_gas_day_cash_out/) does this for the gas
+  day.
+- **Corrected times.** If the port corrects its times after a settlement, the
+  settlement should stand and later figures should use the correction. [Verified
+  revenue](../02_verified_revenue/) and [trade lifecycle](../10_trade_lifecycle/) show
+  how.
+- **Converting units.** A conversion factor comes from somewhere and applies from some
+  date, so it would be recorded as a claim.
