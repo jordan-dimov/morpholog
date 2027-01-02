@@ -25,9 +25,10 @@ mod common;
 use common::{reset_db, test_pool};
 
 /// Each rule is one way SQL checks a rule, or a reason it does not: a sum
-/// by case, an `or`, a rule that looks back, one checked whole, a condition
-/// with names of its own, and one left to the kernel.
-const RULES: [(&str, &str); 6] = [
+/// by case, an `or`, a rule that looks back, one checked whole, an `or`
+/// checked whole, a condition with names of its own, and one left to the
+/// kernel.
+const RULES: [(&str, &str); 7] = [
     (
         "a sum by case",
         "Load(v, _, _) implies sum(n | Load(v, _, n)) <= 10",
@@ -43,6 +44,10 @@ const RULES: [(&str, &str); 6] = [
     (
         "checked whole",
         "Load(v, _, _) implies count(Load(_, _, _)) <= 3",
+    ),
+    (
+        "an or checked whole",
+        "Load(v, _, _) or Seen(v) implies count(Load(_, _, _)) <= 3",
     ),
     (
         "a named condition",
@@ -205,7 +210,7 @@ async fn both_ways_of_checking_list_what_the_kernel_lists() {
             let mut named = vessels(&one);
             named.sort();
             let expected = match what {
-                "checked whole" => vec!["old", "v1", "v2", "v3"],
+                "checked whole" | "an or checked whole" => vec!["old", "v1", "v2", "v3"],
                 _ => vec!["v1", "v2"],
             };
             assert_eq!(named, expected, "{what}");
@@ -225,6 +230,7 @@ async fn both_ways_of_checking_list_what_the_kernel_lists() {
             "a sum by case",
             "an or",
             "checked whole",
+            "an or checked whole",
             "a named condition"
         ]
     );
@@ -251,10 +257,39 @@ async fn a_claim_admitted_again_is_listed_where_the_act_left_it() {
             let more = coll(vec![coll(vec![subj("v4"), subj("a"), dec(20)])]);
             let reload = act("reload", [first.args.clone(), vec![more]].concat());
             let listed = refused_alike(&pool, &pg, std::slice::from_ref(&reload)).await;
-            if what == "checked whole" {
+            if what.ends_with("checked whole") {
                 let at = vessels(&listed);
                 assert_eq!(at.len(), 4);
                 assert_eq!(subj(&at[2]), first.args[0], "{at:?}");
+            }
+        }
+    }
+}
+
+/// An earlier act of the batch moves a claim by taking it away and admitting
+/// it again, and does not move one it only admits again.
+#[tokio::test]
+async fn an_earlier_act_of_the_batch_moves_only_what_it_took_away() {
+    let pool = test_pool().await;
+    for (what, rule) in RULES {
+        for pg in [
+            PgProgram::new(programme(rule)),
+            PgProgram::interpreted(programme(rule)),
+        ] {
+            reset_db(&pool).await;
+            let two = load(&[("v1", "a", 2), ("v2", "a", 2)]);
+            let reload = act("reload", vec![subj("v1"), subj("a"), dec(2), coll(vec![])]);
+            let held_already = load(&[("v2", "a", 2)]);
+            let over = load(&[("v3", "a", 20), ("v4", "a", 20)]);
+            for acts in [
+                vec![two.clone(), reload.clone(), over.clone()],
+                vec![two, reload, held_already, over],
+            ] {
+                let listed = refused_alike(&pool, &pg, &acts).await;
+                assert_eq!(listed.witness, listed.broken_cases[0].witness, "{what}");
+                if what.ends_with("checked whole") {
+                    assert_eq!(vessels(&listed), ["v2", "v1", "v3", "v4"]);
+                }
             }
         }
     }

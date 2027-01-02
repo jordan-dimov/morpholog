@@ -301,6 +301,8 @@ async fn the_work_is_the_touched_cases_however_large_the_record() {
             let checked = rows_handled_with(&pool, &check, &[]).await;
             let fallback = KernelFallback {
                 admission: &admission,
+                asserted: &effective.asserted,
+                retracted: &effective.retracted,
                 effective: &effective,
                 keys: &keys,
             };

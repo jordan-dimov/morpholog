@@ -154,7 +154,7 @@ pub(crate) async fn judge(
     let kernel = finish_staged_delta_with(staged, &state, &prepared.admission());
 
     let transition_id = Uuid::now_v7();
-    let (effective, _) = write_claim_delta(&mut tx, transition_id, &asserted, &retracted)
+    let (effective, operations) = write_claim_delta(&mut tx, transition_id, &asserted, &retracted)
         .await
         .map_err(ProbeFailure::Pg)?;
 
@@ -163,14 +163,13 @@ pub(crate) async fn judge(
         .execute(&mut *tx)
         .await
         .unwrap();
-    let steps = [DeltaStep {
-        transition_id,
-        asserted: asserted.clone(),
-    }];
+    let steps = [DeltaStep::of(transition_id, &operations)];
     let admission = prepared.admission();
     let keys = crate::compiled::keys::UniqueKeys::of(prepared.program());
     let fallback = crate::compiled::KernelFallback {
         admission: &admission,
+        asserted: &asserted,
+        retracted: &retracted,
         effective: &effective,
         keys: &keys,
     };

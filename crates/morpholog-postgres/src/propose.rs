@@ -585,6 +585,8 @@ async fn check_in_order(
                         steps,
                         &crate::compiled::KernelFallback {
                             admission,
+                            asserted: &written.asserted,
+                            retracted: &written.retracted,
                             effective,
                             keys: &plan.keys,
                         },
@@ -683,10 +685,12 @@ impl Refused {
         }
         crate::compiled::KernelFallback {
             admission: &admission,
+            asserted: &written.asserted,
+            retracted: &written.retracted,
             effective,
             keys: &plan.keys,
         }
-        .broken_cases(tx, name, &prepared.impact_plans()[index], written, steps)
+        .broken_cases(tx, name, &prepared.impact_plans()[index], steps)
         .await
     }
 }
@@ -756,10 +760,7 @@ pub(crate) async fn decide_act(
             emitted,
         } => {
             let written = write_delta(tx, transition, &draws, asserted, retracted, emitted).await?;
-            steps.push(DeltaStep {
-                transition_id: written.transition_id,
-                asserted: written.asserted.clone(),
-            });
+            steps.push(DeltaStep::of(written.transition_id, &written.operations));
             let refused =
                 check_in_order(tx, plan, &prepared.admission(), state, &written, steps).await?;
             match refused {
@@ -1049,7 +1050,7 @@ async fn load_state_after(
             .iter()
             .position(|step| step.transition_id == admitted_by)
             .map(|step| {
-                let within = steps[step].asserted.iter().position(|c| *c == claim);
+                let within = steps[step].inserted.iter().position(|c| *c == claim);
                 (step, within)
             });
         placed.push((place, claim));
