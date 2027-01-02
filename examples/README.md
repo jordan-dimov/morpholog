@@ -159,7 +159,7 @@ run. This table goes from what you want to do to the example that does it.
 | count claims before a change and after it, in one rule | [07_chess_transition_invariants](07_chess_transition_invariants/) | `pre(...)` inside `count(...)` |
 | insist a document was valid *on* a particular date | [06_clinical_trial_enrolment](06_clinical_trial_enrolment/) | `on_or_before` / `before` over `Date` |
 | reuse one condition in several rules | [06_clinical_trial_enrolment](06_clinical_trial_enrolment/) | `define name(params): body` |
-| work with exact instants and exact spans of time | [12_laytime_demurrage](12_laytime_demurrage/) | `Timestamp`, `Duration`, `at_or_before`, `no_longer_than` |
+| work with exact instants and exact spans of time | [12_laytime_demurrage](12_laytime_demurrage/) | `Timestamp`, `Duration`, `at_or_before` |
 | put a unit on an amount, so tonnes cannot be added to dollars | [12_laytime_demurrage](12_laytime_demurrage/) | `Decimal[t]`, `Decimal[USD]` |
 | round money to the penny, the way the contract says | [15_metered_billing](15_metered_billing/) | `round(x, quantum)` |
 | name a figure the whole programme shares | [15_metered_billing](15_metered_billing/) | `const name = (value)` |
@@ -167,7 +167,7 @@ run. This table goes from what you want to do to the example that does it.
 | reverse a billed figure with its sign turned, never re-rounded | [15_metered_billing](15_metered_billing/) | `let credit_net = -net_gbp` |
 | hold a ratio, a rate or an advance limit | [11_borrowing_base](11_borrowing_base/) | multiplication and division, cross-multiplied for exactness |
 | compute a view from admitted claims | [03_double_entry_ledger](03_double_entry_ledger/) | `derived ... over ... value ...` |
-| show several fields of a join in one view | [10_trade_lifecycle](10_trade_lifecycle/) | a `derived` head with more fields than the key |
+| show several fields of a join in one view | [10_trade_lifecycle](10_trade_lifecycle/) | a `derived` head listing several fields |
 | key a view by what identifies it, leaving out the fields it only joins on | [11_borrowing_base](11_borrowing_base/) | a `derived` head keeping fewer variables than its `over` domain binds |
 | read one figure of a claim by naming its field, wherever it sits in the declaration | [11_borrowing_base](11_borrowing_base/) | `collateral_value: _` in a `value` lookup |
 | record evidence *about* a claim, and refuse a claim without it | [09_carbon_credit_provenance](09_carbon_credit_provenance/) | claims whose subjects are other claims |
