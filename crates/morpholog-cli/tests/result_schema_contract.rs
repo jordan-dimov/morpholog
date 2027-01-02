@@ -600,6 +600,22 @@ transformation transfer(account, amount: Decimal):
     .expect("the programme parses")
 }
 
+/// A rule that fails for two accounts on one figure, through a condition
+/// with a name of its own.
+fn two_cases_program() -> morpholog_core::Program {
+    morpholog_surface::parse_program(
+        "program two_cases
+predicate Balance(account: Subject, amount: Decimal)
+define enough(held): 10 <= held
+invariant has_enough: Balance(account, amount) implies enough(amount)
+transformation open(first, second):
+    admit Balance(first, 5)
+    admit Balance(second, 5)
+",
+    )
+    .expect("the programme parses")
+}
+
 /// A programme whose statements reach every trace step kind, so the goldens
 /// cover each arm of the union.
 fn traced_program() -> morpholog_core::Program {
@@ -939,6 +955,20 @@ fn explanations_serialize_as_pinned() {
         }),
     );
     assert_golden("explanation_invariant.json", &to_value(&invariant_violated));
+    let two_cases = explain(
+        &two_cases_program(),
+        &Transition {
+            transformation_name: "open".into(),
+            args: ["acct_1", "acct_2"]
+                .map(|id| EvalValue::Subject(Subject::from(id)))
+                .to_vec(),
+            actor: Subject::from("alex"),
+            decided_at: None,
+        },
+        &State::from_claims(vec![]),
+        &mut morpholog_postgres::runtime_subjects(),
+    );
+    assert_golden("explanation_broken_cases.json", &to_value(&two_cases));
     let no_witness = explain(
         &p,
         &Transition {
@@ -4038,6 +4068,7 @@ async fn every_golden_validates_against_its_defs_entry() {
         ("explanation_gate_named.json", "explanation"),
         ("explanation_gate_also_refused.json", "explanation"),
         ("explanation_invariant.json", "explanation"),
+        ("explanation_broken_cases.json", "explanation"),
         ("explanation_invariant_no_witness.json", "explanation"),
         ("explanation_error.json", "explanation"),
         ("outbox_row.json", "outbox_row"),

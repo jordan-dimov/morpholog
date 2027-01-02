@@ -21,7 +21,7 @@ use std::sync::Arc;
 use crate::admission::Admission;
 use crate::definitions::DefinitionTable;
 use crate::eval::{EvalError, Numbering};
-use crate::explain::Explanation;
+use crate::explain::{BrokenCases, Explanation};
 use crate::impact::ImpactPlan;
 use crate::ir::{
     Definition, DefinitionName, DerivedClaim, IntentDecl, IntentName, Invariant, InvariantName,
@@ -243,15 +243,18 @@ impl PreparedProgram {
     /// The explanation of a refusal already made against `pre_state`, with
     /// the `reason` it was given. `subjects` gives the subjects the refused
     /// run drew, then new ones. Nothing is decided again, so `pre_state`
-    /// need hold only what the transformation's body reads.
+    /// need hold only what the transformation's body reads, and the failing
+    /// cases of a rule on the record come from whoever checked it, as
+    /// `broken`.
     pub fn explain_refusal(
         &self,
         transition: &Transition,
         pre_state: &State,
         reason: &RejectionReason,
+        broken: Option<BrokenCases>,
         subjects: &mut dyn SubjectSource,
     ) -> Explanation {
-        crate::explain::explain_refusal(self, transition, pre_state, reason, subjects)
+        crate::explain::explain_refusal(self, transition, pre_state, reason, broken, subjects)
     }
 
     /// Why each of `transitions`, in order, would or would not be

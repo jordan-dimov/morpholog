@@ -863,6 +863,32 @@ class Explanations(unittest.TestCase):
             with self.assertRaises(envelopes.EnvelopeError):
                 envelopes.Explanation.from_json(wrong)
 
+    def test_every_broken_case_is_read(self):
+        payload = golden("explanation_broken_cases.json")
+        rule = envelopes.Explanation.from_json(payload).rejection
+        assert isinstance(rule, envelopes.InvariantRejection)
+        self.assertEqual(rule.broken_in_all, 2)
+        first, second = rule.broken_cases
+        # One witness between them: only the case tells them apart.
+        self.assertEqual(first.witness, second.witness)
+        self.assertEqual(first.witness, rule.witness)
+        self.assertEqual([c.case[0].value for c in rule.broken_cases], ["acct_1", "acct_2"])
+        listed = payload["verdict"]["rejected"]["broken_cases"]
+        for key, value in [
+            ("broken_cases", []),
+            ("broken_cases", listed * 51),
+            ("broken_cases", None),
+            ("broken_in_all", None),
+            ("broken_in_all", 0),
+        ]:
+            wrong = golden("explanation_broken_cases.json")
+            if value is None:
+                del wrong["verdict"]["rejected"][key]
+            else:
+                wrong["verdict"]["rejected"][key] = value
+            with self.assertRaises(envelopes.EnvelopeError):
+                envelopes.Explanation.from_json(wrong)
+
 
 class BatchReceipts(unittest.TestCase):
     def test_the_three_receipt_shapes(self):

@@ -185,8 +185,16 @@ async fn decide_all(
         let written = match decided {
             Ok(written) => written,
             Err(refused) => {
-                let explanation =
-                    explaining.then(|| refused.explanation(prepared, transition, &state, &draws));
+                let explanation = if explaining {
+                    let (at, steps) = (&state, &steps);
+                    Some(
+                        refused
+                            .explanation(&mut tx, plan, prepared, transition, at, &draws, steps)
+                            .await?,
+                    )
+                } else {
+                    None
+                };
                 let (reason, at) = (&refused.reason, (row, explanation));
                 return refuse(pool, tx, transformation, transition, reason, at).await;
             }

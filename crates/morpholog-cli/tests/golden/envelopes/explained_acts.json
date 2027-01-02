@@ -22,6 +22,29 @@
       },
       "verdict": {
         "rejected": {
+          "broken_cases": [
+            {
+              "case": [
+                {
+                  "value": {
+                    "type": "subject",
+                    "value": "acct_1"
+                  },
+                  "var": "a"
+                }
+              ],
+              "witness": [
+                {
+                  "value": {
+                    "type": "subject",
+                    "value": "acct_1"
+                  },
+                  "var": "a"
+                }
+              ]
+            }
+          ],
+          "broken_in_all": 1,
           "kind": "invariant",
           "name": "no_flagged_accounts",
           "rule": "Account(a) implies (not Flag(a))",

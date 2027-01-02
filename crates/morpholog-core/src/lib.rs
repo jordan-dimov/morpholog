@@ -106,8 +106,8 @@ pub use eval::{EvalError, RenderedClaim, eval_value_over, ordered_compare_error,
 #[cfg(feature = "memo-differential")]
 pub use eval::{set_memo, set_numbering};
 pub use explain::{
-    ErrorRejection, Explanation, GateKind, GateRejection, InvariantRejection, MissingClaim,
-    Rejection, TransitionRef, Verdict,
+    BrokenCase, BrokenCases, ErrorRejection, Explanation, GateKind, GateRejection,
+    InvariantRejection, MissingClaim, Rejection, TransitionRef, Verdict,
 };
 pub use guarantees::{Guarantee, guarantees, render_guarantees};
 pub use impact::{Bounding, Impact, ImpactPlan, Widening};

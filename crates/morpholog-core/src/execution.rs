@@ -19,6 +19,8 @@
 
 use crate::admission::{Admission, EffectiveDelta};
 use crate::eval::EvalError;
+use crate::explain::BrokenCases;
+use crate::ir::InvariantName;
 use crate::propose::{RejectionReason, TraceSink, judge_invariants};
 use crate::state::{Candidate, ClaimInstance, State, StateRef};
 
@@ -67,5 +69,26 @@ pub fn refusal_under_effective_delta(
         admission,
         effective,
         &mut TraceSink::Off,
+    )
+}
+
+/// Every failing case of the invariant `name` that
+/// [`refusal_under_effective_delta`] refused a change for, on the same
+/// arguments and under the same obligation. None for a rule that has no
+/// cases to tell apart.
+pub fn broken_cases_under_effective_delta(
+    name: &InvariantName,
+    asserted: &[ClaimInstance],
+    retracted: &[ClaimInstance],
+    pre_state: &State,
+    admission: &Admission<'_>,
+    effective: &EffectiveDelta,
+) -> Result<Option<BrokenCases>, EvalError> {
+    crate::propose::broken_cases(
+        name,
+        StateRef::Candidate(&Candidate::new(pre_state, asserted, retracted)),
+        pre_state,
+        admission,
+        effective,
     )
 }

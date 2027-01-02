@@ -1,0 +1,116 @@
+{
+  "transition": {
+    "actor": "alex",
+    "args": [
+      "acct_1",
+      "acct_2"
+    ],
+    "transformation": "open"
+  },
+  "verdict": {
+    "rejected": {
+      "broken_cases": [
+        {
+          "case": [
+            {
+              "value": {
+                "type": "subject",
+                "value": "acct_1"
+              },
+              "var": "account"
+            },
+            {
+              "value": {
+                "type": "decimal",
+                "value": "5"
+              },
+              "var": "amount"
+            }
+          ],
+          "compared": {
+            "left": {
+              "type": "decimal",
+              "value": "10"
+            },
+            "op": "<=",
+            "right": {
+              "type": "decimal",
+              "value": "5"
+            }
+          },
+          "witness": [
+            {
+              "value": {
+                "type": "decimal",
+                "value": "5"
+              },
+              "var": "held"
+            }
+          ]
+        },
+        {
+          "case": [
+            {
+              "value": {
+                "type": "subject",
+                "value": "acct_2"
+              },
+              "var": "account"
+            },
+            {
+              "value": {
+                "type": "decimal",
+                "value": "5"
+              },
+              "var": "amount"
+            }
+          ],
+          "compared": {
+            "left": {
+              "type": "decimal",
+              "value": "10"
+            },
+            "op": "<=",
+            "right": {
+              "type": "decimal",
+              "value": "5"
+            }
+          },
+          "witness": [
+            {
+              "value": {
+                "type": "decimal",
+                "value": "5"
+              },
+              "var": "held"
+            }
+          ]
+        }
+      ],
+      "broken_in_all": 2,
+      "compared": {
+        "left": {
+          "type": "decimal",
+          "value": "10"
+        },
+        "op": "<=",
+        "right": {
+          "type": "decimal",
+          "value": "5"
+        }
+      },
+      "kind": "invariant",
+      "name": "has_enough",
+      "rule": "Balance(account, amount) implies enough(amount)",
+      "witness": [
+        {
+          "value": {
+            "type": "decimal",
+            "value": "5"
+          },
+          "var": "held"
+        }
+      ]
+    }
+  }
+}

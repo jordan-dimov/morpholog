@@ -34,7 +34,7 @@ pub(crate) struct ExecutionPlan {
     refusals: Vec<CompileRefusal>,
     pub(crate) runs: Vec<Run>,
     /// The programme's invariants the interpreter keeps, by index.
-    interpreted: Vec<usize>,
+    pub(crate) interpreted: Vec<usize>,
 }
 
 impl ExecutionPlan {

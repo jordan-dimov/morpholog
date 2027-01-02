@@ -455,7 +455,7 @@ fn the_error_query_follows_the_kernels_order() {
     let steps = [
         DeltaStep {
             transition_id: first,
-            asserted: vec![claim_instance(
+            inserted: vec![claim_instance(
                 "Terms",
                 &[
                     subj("t1"),
@@ -467,7 +467,7 @@ fn the_error_query_follows_the_kernels_order() {
         },
         DeltaStep {
             transition_id: second,
-            asserted: Vec::new(),
+            inserted: Vec::new(),
         },
     ];
     let sql = inv.error_sqls(None, None, &steps).unwrap().pop().unwrap();

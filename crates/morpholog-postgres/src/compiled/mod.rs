@@ -64,10 +64,10 @@
 // A new value kind or construct must be decided here, not defaulted.
 #![warn(clippy::wildcard_enum_match_arm)]
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use morpholog_core::{Admission, EffectiveDelta, State, execution};
+use morpholog_core::{Admission, BrokenCases, EffectiveDelta, State, execution};
 use morpholog_core::{
     Bounding, ClaimInstance, CompareOp, Compared, Definition, DefinitionName, EvalError, EvalValue,
     Impact, ImpactPlan, Invariant, InvariantName, Key, MAX_ELEMENT_KEYS, OrderedDomain,
@@ -77,6 +77,7 @@ use morpholog_core::{
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::audit::{Operation, OperationKind};
 use crate::error::{PgError, classify};
 use crate::propose::{LoadFilter, LoadScope};
 use crate::sql_quote::{quote_ident, quote_literal};
@@ -235,10 +236,14 @@ impl From<SqlViolation> for RejectionReason {
 /// What the kernel needs to decide one invariant itself, where a compiled
 /// sum meets a value other than the decimals it adds, as history written
 /// under an older programme can hold, or where the error queries cannot say
-/// which error it meets first: the programme's admission, and the
-/// delta the claims table reported for this act.
+/// which error it meets first: the programme's admission, the change as the
+/// act made it, and the delta the claims table reported for it. The two
+/// differ: a claim taken away and admitted again is no effect, and still
+/// moves after the others.
 pub(crate) struct KernelFallback<'a> {
     pub(crate) admission: &'a Admission<'a>,
+    pub(crate) asserted: &'a [ClaimInstance],
+    pub(crate) retracted: &'a [ClaimInstance],
     pub(crate) effective: &'a EffectiveDelta,
     pub(crate) keys: &'a UniqueKeys,
 }
@@ -258,10 +263,11 @@ impl KernelFallback<'_> {
             .iter()
             .position(|i| i.name == inv.name)
             .ok_or_else(|| PgError::InvalidState(format!("no invariant {} to decide", inv.name)))?;
-        let pre = self.pre_state(tx, &self.reads(inv), steps).await?;
+        let scope = self.reads(&inv.name, &inv.plan);
+        let pre = self.pre_state(tx, &scope, steps).await?;
         let refusal = execution::refusal_under_effective_delta(
-            &self.effective.asserted,
-            &self.effective.retracted,
+            self.asserted,
+            self.retracted,
             &pre,
             &execution::admission_range(self.admission, index..index + 1),
             self.effective,
@@ -288,19 +294,38 @@ impl KernelFallback<'_> {
         }
     }
 
-    /// What the kernel reads to decide `inv` for this act: the rows its
+    /// Every failing case of the invariant that refused this act, as the
+    /// kernel lists them from what [`Self::verdict`] would read.
+    pub(crate) async fn broken_cases(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        name: &InvariantName,
+        plan: &ImpactPlan,
+        steps: &[DeltaStep],
+    ) -> Result<Option<BrokenCases>, PgError> {
+        let pre = self.pre_state(tx, &self.reads(name, plan), steps).await?;
+        execution::broken_cases_under_effective_delta(
+            name,
+            self.asserted,
+            self.retracted,
+            &pre,
+            self.admission,
+            self.effective,
+        )
+        .map_err(PgError::Kernel)
+    }
+
+    /// What the kernel reads to decide the invariant for this act: the rows its
     /// touched cases can match, or its predicates whole where every case is
     /// checked.
-    pub(crate) fn reads(&self, inv: &CompiledInvariant) -> LoadScope {
+    pub(crate) fn reads(&self, name: &InvariantName, plan: &ImpactPlan) -> LoadScope {
         let mut scope = LoadScope {
             keys: self.keys.clone(),
             ..LoadScope::default()
         };
-        let impact = inv
-            .plan
-            .classify(&self.effective.asserted, &self.effective.retracted);
+        let impact = plan.classify(&self.effective.asserted, &self.effective.retracted);
         if let Impact::Bounded(cases) = &impact {
-            for (predicate, held) in inv.plan.reads_of(cases) {
+            for (predicate, held) in plan.reads_of(cases) {
                 let narrow = held
                     .iter()
                     .all(|(_, values)| values.len() <= MAX_ELEMENT_KEYS);
@@ -317,7 +342,7 @@ impl KernelFallback<'_> {
         } else {
             let mut predicates = BTreeSet::new();
             for rule in self.admission.invariants() {
-                if rule.name == inv.name {
+                if rule.name == *name {
                     morpholog_core::predicates_referenced_by_prop(
                         &rule.body,
                         self.admission.definitions(),
@@ -336,35 +361,32 @@ impl KernelFallback<'_> {
     /// The claims of `scope` as the kernel held them before this act:
     /// the table, which already holds the act's delta, with the act's
     /// admissions taken out and its retractions put back. In the kernel's
-    /// order: what this transaction's acts did not write, by key, then each
-    /// earlier act's admissions as it made them.
+    /// order: what this transaction's acts did not write, by key, then what
+    /// each earlier act put in, as it did. A claim is where the last act to
+    /// put it in left it.
     async fn pre_state(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         scope: &LoadScope,
         steps: &[DeltaStep],
     ) -> Result<State, PgError> {
-        let rows = crate::propose::ordered_rows(tx, scope, ", asserted_in").await?;
+        let rows = crate::propose::ordered_rows(tx, scope, "").await?;
         let earlier = steps.split_last().map_or(&[][..], |(_, earlier)| earlier);
-        let made_by = |claim: &ClaimInstance| {
-            earlier.iter().enumerate().find_map(|(step, s)| {
-                s.asserted
-                    .iter()
-                    .position(|c| c == claim)
-                    .map(|place| (step, place))
-            })
-        };
+        let put_in = earlier.iter().flat_map(|step| &step.inserted);
+        let places: HashMap<&ClaimInstance, usize> = put_in
+            .enumerate()
+            .map(|(place, claim)| (claim, place))
+            .collect();
         let mut base: Vec<(String, Vec<u8>, ClaimInstance)> = Vec::new();
-        let mut overlay: Vec<((usize, usize), ClaimInstance)> = Vec::new();
+        let mut overlay: Vec<(usize, ClaimInstance)> = Vec::new();
         for row in rows {
-            let (asserted_in, hash) = (row.asserted_in()?, row.hash.clone());
+            let hash = row.hash.clone();
             let claim = row.claim()?;
             if self.effective.asserted.contains(&claim) {
                 continue;
             }
-            let written_here = earlier.iter().any(|s| s.transition_id == asserted_in);
-            match made_by(&claim).filter(|_| written_here) {
-                Some(place) => overlay.push((place, claim)),
+            match places.get(&claim) {
+                Some(&place) => overlay.push((place, claim)),
                 None => base.push((claim.predicate.to_string(), hash, claim)),
             }
         }
@@ -372,8 +394,8 @@ impl KernelFallback<'_> {
             if !scope.filters.contains_key(&claim.predicate) {
                 continue;
             }
-            match made_by(claim) {
-                Some(place) => overlay.push((place, claim.clone())),
+            match places.get(claim) {
+                Some(&place) => overlay.push((place, claim.clone())),
                 None => {
                     let hash = crate::claim_key::claim_key_v1(&claim.args)
                         .map_err(PgError::InvalidState)?;
@@ -542,13 +564,28 @@ impl CompiledInvariantSet {
     }
 }
 
-/// One transition's admissions, in statement order. The error query
+/// The claims one transition put in the table, in statement order, without
+/// those it admitted and the table already held. The error query
 /// orders a transition's rows by it, after every row loaded before the
 /// transition, as the kernel's candidate state does.
 #[derive(Debug, Clone)]
 pub(crate) struct DeltaStep {
     pub(crate) transition_id: Uuid,
-    pub(crate) asserted: Vec<ClaimInstance>,
+    pub(crate) inserted: Vec<ClaimInstance>,
+}
+
+impl DeltaStep {
+    pub(crate) fn of(transition_id: Uuid, operations: &[Operation]) -> Self {
+        let inserted = operations
+            .iter()
+            .filter(|operation| operation.op == OperationKind::Ins)
+            .map(Operation::claim)
+            .collect();
+        DeltaStep {
+            transition_id,
+            inserted,
+        }
+    }
 }
 
 /// The ordering keys for one claim alias: which step admitted the row
@@ -570,7 +607,7 @@ fn order_keys(
         let id = quote_literal(&step.transition_id.to_string());
         let _ = write!(step_arms, " WHEN {id} THEN {}", i + 1);
         let admitted = step
-            .asserted
+            .inserted
             .iter()
             .filter(|c| c.predicate == *predicate)
             .map(|c| {
@@ -1290,7 +1327,7 @@ pub(crate) struct CompiledInvariant {
     pub(crate) version: u32,
     /// Which cases a delta touches, decided by core; `case_cols` renders
     /// its bindings onto the antecedent's columns.
-    plan: ImpactPlan,
+    pub(crate) plan: ImpactPlan,
     case_cols: BTreeMap<Var, ColRef>,
     /// How each shape of case is held, by the variables it binds.
     case_holds: BTreeMap<BTreeSet<Var>, Vec<Held>>,

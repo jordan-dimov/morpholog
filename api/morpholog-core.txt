@@ -97,6 +97,7 @@ pub fn morpholog_core::digest::set_preimage(&[morpholog_core::EvalValue]) -> cor
 pub fn morpholog_core::digest::value_key_v1(&morpholog_core::EvalValue) -> core::result::Result<serde_json::value::Value, alloc::string::String>
 pub mod morpholog_core::execution
 pub fn morpholog_core::execution::admission_range<'a>(&'a morpholog_core::Admission<'_>, core::ops::range::Range<usize>) -> morpholog_core::Admission<'a>
+pub fn morpholog_core::execution::broken_cases_under_effective_delta(&morpholog_core::InvariantName, &[morpholog_core::ClaimInstance], &[morpholog_core::ClaimInstance], &morpholog_core::State, &morpholog_core::Admission<'_>, &morpholog_core::EffectiveDelta) -> core::result::Result<core::option::Option<morpholog_core::BrokenCases>, morpholog_core::EvalError>
 pub fn morpholog_core::execution::refusal_under_effective_delta(&[morpholog_core::ClaimInstance], &[morpholog_core::ClaimInstance], &morpholog_core::State, &morpholog_core::Admission<'_>, &morpholog_core::EffectiveDelta) -> core::result::Result<core::option::Option<morpholog_core::RejectionReason>, morpholog_core::EvalError>
 pub mod morpholog_core::fold
 pub enum morpholog_core::fold::Node<'a>
@@ -2448,6 +2449,54 @@ impl core::marker::Unpin for morpholog_core::BatchScore
 impl core::marker::UnsafeUnpin for morpholog_core::BatchScore
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::BatchScore
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::BatchScore
+pub struct morpholog_core::BrokenCase
+pub morpholog_core::BrokenCase::case: alloc::vec::Vec<morpholog_core::WitnessBinding>
+pub morpholog_core::BrokenCase::compared: core::option::Option<morpholog_core::Compared>
+pub morpholog_core::BrokenCase::compared_branches: alloc::vec::Vec<morpholog_core::Compared>
+pub morpholog_core::BrokenCase::witness: alloc::vec::Vec<morpholog_core::WitnessBinding>
+impl core::clone::Clone for morpholog_core::BrokenCase
+pub fn morpholog_core::BrokenCase::clone(&self) -> morpholog_core::BrokenCase
+impl core::cmp::Eq for morpholog_core::BrokenCase
+pub fn morpholog_core::BrokenCase::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_core::BrokenCase
+pub fn morpholog_core::BrokenCase::eq(&self, &morpholog_core::BrokenCase) -> bool
+impl core::fmt::Debug for morpholog_core::BrokenCase
+pub fn morpholog_core::BrokenCase::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for morpholog_core::BrokenCase
+impl serde_core::ser::Serialize for morpholog_core::BrokenCase
+pub fn morpholog_core::BrokenCase::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for morpholog_core::BrokenCase
+pub fn morpholog_core::BrokenCase::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for morpholog_core::BrokenCase
+impl core::marker::Send for morpholog_core::BrokenCase
+impl core::marker::Sync for morpholog_core::BrokenCase
+impl core::marker::Unpin for morpholog_core::BrokenCase
+impl core::marker::UnsafeUnpin for morpholog_core::BrokenCase
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::BrokenCase
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::BrokenCase
+pub struct morpholog_core::BrokenCases
+pub morpholog_core::BrokenCases::in_all: usize
+pub morpholog_core::BrokenCases::listed: alloc::vec::Vec<morpholog_core::BrokenCase>
+impl morpholog_core::BrokenCases
+pub const morpholog_core::BrokenCases::AT_MOST: usize
+impl core::clone::Clone for morpholog_core::BrokenCases
+pub fn morpholog_core::BrokenCases::clone(&self) -> morpholog_core::BrokenCases
+impl core::cmp::Eq for morpholog_core::BrokenCases
+pub fn morpholog_core::BrokenCases::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_core::BrokenCases
+pub fn morpholog_core::BrokenCases::eq(&self, &morpholog_core::BrokenCases) -> bool
+impl core::default::Default for morpholog_core::BrokenCases
+pub fn morpholog_core::BrokenCases::default() -> morpholog_core::BrokenCases
+impl core::fmt::Debug for morpholog_core::BrokenCases
+pub fn morpholog_core::BrokenCases::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for morpholog_core::BrokenCases
+impl core::marker::Freeze for morpholog_core::BrokenCases
+impl core::marker::Send for morpholog_core::BrokenCases
+impl core::marker::Sync for morpholog_core::BrokenCases
+impl core::marker::Unpin for morpholog_core::BrokenCases
+impl core::marker::UnsafeUnpin for morpholog_core::BrokenCases
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::BrokenCases
+impl core::panic::unwind_safe::UnwindSafe for morpholog_core::BrokenCases
 pub struct morpholog_core::BrokenRule
 pub morpholog_core::BrokenRule::compared: core::option::Option<morpholog_core::Compared>
 pub morpholog_core::BrokenRule::compared_branches: alloc::vec::Vec<morpholog_core::Compared>
@@ -3330,6 +3379,8 @@ impl core::marker::UnsafeUnpin for morpholog_core::InvariantName
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_core::InvariantName
 impl core::panic::unwind_safe::UnwindSafe for morpholog_core::InvariantName
 pub struct morpholog_core::InvariantRejection
+pub morpholog_core::InvariantRejection::broken_cases: alloc::vec::Vec<morpholog_core::BrokenCase>
+pub morpholog_core::InvariantRejection::broken_in_all: core::option::Option<usize>
 pub morpholog_core::InvariantRejection::compared: core::option::Option<morpholog_core::Compared>
 pub morpholog_core::InvariantRejection::compared_branches: alloc::vec::Vec<morpholog_core::Compared>
 pub morpholog_core::InvariantRejection::name: alloc::string::String
@@ -3558,7 +3609,7 @@ pub fn morpholog_core::PreparedProgram::definition(&self, &morpholog_core::Defin
 pub fn morpholog_core::PreparedProgram::derived_claim(&self, &morpholog_core::PredicateName) -> core::option::Option<&morpholog_core::DerivedClaim>
 pub fn morpholog_core::PreparedProgram::explain(&self, &morpholog_core::Transition, &morpholog_core::State, &mut dyn morpholog_core::SubjectSource) -> morpholog_core::Explanation
 pub fn morpholog_core::PreparedProgram::explain_acts(&self, &[morpholog_core::Transition], &morpholog_core::State, &mut dyn morpholog_core::SubjectSource) -> alloc::vec::Vec<morpholog_core::Explanation>
-pub fn morpholog_core::PreparedProgram::explain_refusal(&self, &morpholog_core::Transition, &morpholog_core::State, &morpholog_core::RejectionReason, &mut dyn morpholog_core::SubjectSource) -> morpholog_core::Explanation
+pub fn morpholog_core::PreparedProgram::explain_refusal(&self, &morpholog_core::Transition, &morpholog_core::State, &morpholog_core::RejectionReason, core::option::Option<morpholog_core::BrokenCases>, &mut dyn morpholog_core::SubjectSource) -> morpholog_core::Explanation
 pub fn morpholog_core::PreparedProgram::impact_plans(&self) -> &[morpholog_core::ImpactPlan]
 pub fn morpholog_core::PreparedProgram::intent(&self, &morpholog_core::IntentName) -> core::option::Option<&morpholog_core::IntentDecl>
 pub fn morpholog_core::PreparedProgram::invariant(&self, &morpholog_core::InvariantName) -> core::option::Option<&morpholog_core::Invariant>

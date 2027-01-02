@@ -11,6 +11,7 @@ use crate::definitions::DefinitionTable;
 use crate::eval::{
     EvalContext, EvalError, Failure, Memo, Numbering, eval_value, find_failure, find_matches,
 };
+use crate::explain::{BrokenCase, BrokenCases};
 use crate::impact::may_fix;
 use crate::ir::{
     Definition, DerivedClaim, Invariant, Prop, Stmt, Subject, Transformation, TransformationName,
@@ -75,13 +76,8 @@ fn for_each_case_match(
             .collect();
         let seeded = ctx.with_bindings(&seed);
         for m in find_matches(antecedent, &seeded)? {
-            if cases.len() > 1 {
-                let mut key: Vec<(Var, Bound)> =
-                    m.iter().map(|(v, ev)| (v.clone(), ev.clone())).collect();
-                key.sort_by(|a, b| a.0.cmp(&b.0));
-                if !visited.insert(key) {
-                    continue;
-                }
+            if cases.len() > 1 && !visited.insert(named_values(&m)) {
+                continue;
             }
             if !visit(&m)? {
                 return Ok(());
@@ -212,6 +208,64 @@ pub(crate) fn invariant_witness_cases_over(
         })?;
         Ok(diagnosis)
     })
+}
+
+/// The cases of a refused rule that fail, of those its check looked at:
+/// `cases`, or every one where it was checked whole. In the order the check
+/// meets them, so the first is the case the refusal names, and each once: a
+/// case may match twice, through an `or` or a `_`. None for a rule that has
+/// no cases to tell apart.
+pub(crate) fn broken_cases_over(
+    inv: &Invariant,
+    state: StateRef<'_>,
+    pre_state: Option<&State>,
+    definitions: &[Definition],
+    numbering: Option<&Numbering>,
+    cases: Option<&[BTreeMap<Var, EvalValue>]>,
+) -> Result<Option<BrokenCases>, EvalError> {
+    let (Prop::Implies { left, right }
+    | Prop::Forall {
+        source: left,
+        body: right,
+        ..
+    }) = &inv.body
+    else {
+        return Ok(None);
+    };
+    in_invariant_context(state, pre_state, definitions, numbering, |ctx| {
+        let mut found = BrokenCases::default();
+        let mut seen: HashSet<Vec<(Var, Bound)>> = HashSet::new();
+        let whole = [BTreeMap::new()];
+        for_each_case_match(left, ctx, cases.unwrap_or(&whole), |m| {
+            let ext = ctx.with_bindings(m);
+            if !find_matches(right, &ext)?.is_empty() || !seen.insert(named_values(m)) {
+                return Ok(true);
+            }
+            found.in_all += 1;
+            if found.listed.len() < BrokenCases::AT_MOST {
+                let Diagnosis {
+                    witness,
+                    compared,
+                    compared_branches,
+                } = Diagnosis::of(find_failure(right, &ext, false));
+                found.listed.push(BrokenCase {
+                    case: sorted_witness(m.clone()),
+                    witness,
+                    compared,
+                    compared_branches,
+                });
+            }
+            Ok(true)
+        })?;
+        Ok(Some(found))
+    })
+}
+
+/// A match as its names and values, in one order, to tell it from another.
+fn named_values(m: &Bindings) -> Vec<(Var, Bound)> {
+    let mut values: Vec<(Var, Bound)> = m.iter().map(|(v, ev)| (v.clone(), ev.clone())).collect();
+    values.sort_by(|a, b| a.0.cmp(&b.0));
+    values
 }
 
 /// What a refusal says beyond the rule: the bindings where it failed and
