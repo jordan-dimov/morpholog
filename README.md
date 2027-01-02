@@ -6,7 +6,7 @@ AI can build the application around the rules. Morpholog keeps its important bus
 
 Business software is full of rules. Who may approve a payment? How much stock can be allocated? When can a trade settle? What happens when a figure is corrected?
 
-Today those rules are spread across application code, database queries, validation layers and background jobs. Each is written several times. The copies drift apart. And when something goes wrong, finding out why a decision was made is detective work.
+Today those rules are spread across application code, database queries, validation layers and background jobs. The same rule is often written in several places, so the copies drift apart. When something goes wrong, it is hard to find out why a decision was made.
 
 Morpholog is an open-source language and runtime for governing business records and decisions, built on Rust and PostgreSQL. You describe what the business allows, requires and forbids. People, applications and AI agents propose actions. Morpholog checks each one against the rules and the current record. If it is allowed, the change is saved in one transaction and recorded. If not, nothing changes, and Morpholog says which rule refused it and why.
 
@@ -46,7 +46,7 @@ Read it line by line:
 - The `invariant` is a rule about the records: for every entry, the debits add up to the credits. Every change is checked against it.
 - The `transformation` is an action, and the only way records change. It `require`s that the entry is new. It takes the period from the posting date (`month_of`, defined in the whole ledger, gives the first day of the date's month), so no one can file an entry in a month other than its own. It `require`s that month to be open, `admit`s the entry and its two numbered lines, and `emit`s a notification for other systems.
 
-Those are Morpholog's two building blocks: rules and actions. Everything else is built from them.
+Rules and actions are Morpholog's two building blocks, and everything else is built from them.
 
 An entry that does not balance is refused, and the database stays as it was. The refusal names the rule, the entry and the figures that disagreed:
 
@@ -65,7 +65,7 @@ The [whole ledger](examples/03_double_entry_ledger/) also closes months and corr
 
 ## Where it fits
 
-Morpholog is not a general-purpose language, and you do not write your application in it. Your application stays in Python, Rust or whatever it is written in, and proposes actions. Morpholog owns the decisions it must be able to defend.
+Morpholog is not a general-purpose language, and you do not write your application in it. Your application stays in Python, Rust or whatever it is written in, and proposes actions. Morpholog decides which of them are accepted, and keeps the record of why.
 
 ```text
    person, application, optimiser, AI agent
@@ -99,11 +99,11 @@ You reach it through the command line, a typed Python client generated from your
 
 Morpholog generates SQL views, history views and a typed Python client from the programme. An application may still repeat a check to help its user, and some business logic stays outside the programme. The application is still yours to write, but the rules Morpholog enforces do not depend on it being written correctly.
 
-**A broken state is refused, not repaired later.** A trade past its limit, a payment without authority, a shipment that allocates more stock than exists: each is refused inside the transaction that would have saved it. An optimiser or an AI agent can propose whatever it likes. Through Morpholog, it cannot save what the rules forbid, and there is no bypass flag.
+**A broken state is refused, not repaired later.** A trade past its limit, a payment without authority, a shipment that allocates more stock than exists: each is refused inside the transaction that would have saved it. An optimiser or an AI agent can propose anything. Through Morpholog it cannot save what the rules forbid, and there is no flag that turns the rules off.
 
 **The past stays explainable.** Prices are corrected, authority is withdrawn, contracts are amended. A decision made yesterday still has to make sense in terms of what was known yesterday. Morpholog records each change, who made it and the rules it passed. You can rebuild the record at any past moment, and export a tamper-evident history that someone else can check.
 
-**Change the rules without guessing.** Before you tighten a limit, `rehearse` re-decides every past proposal under the new rules and reports each one decided differently, with the rule that refused it. It does not predict the future. It gives you evidence from decisions that actually happened.
+**Change the rules without guessing.** Before you tighten a limit, `rehearse` re-decides every past proposal under the new rules and reports each one decided differently, with the rule that refused it. The evidence comes from proposals that were actually made, so it does not tell you what people will propose next.
 
 ## See it in real applications
 

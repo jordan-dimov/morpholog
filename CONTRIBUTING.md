@@ -128,6 +128,11 @@ Comments and docs earn their place by the same subtraction test as code. This is
 - **rustdoc is the exception** - precise and complete on every public item, since it is the API contract. The WHY-not-WHAT bar is for inline `//` comments, not `///` docs.
 - **One concept, one home.** Each doc has a single role (see [Reference](#reference)); explain a thing where it belongs and link to it rather than restating it - duplicated prose drifts out of sync.
 - **Audience prose evokes the why** (README, `docs/`, example READMEs): lead with the question Morpholog answers, not the feature list.
+- **Write for an engineer who found the repository ten minutes ago.** They know SQL and one programming language, and have never met "claim" used our way. They should understand each sentence the first time. Reference pages may assume the developer introduction, and no more.
+- **Plain sentences, one idea in each.** Name who acts: "`propose` refuses the change", "you run `migrate`". Explain a term where the reader first needs it, then keep using the same one; the [glossary](docs/README.md#glossary) has ours. Leave out the project's private shorthand, slogans, and praise of the design.
+- **Start with what the page lets the reader do.** Headings use the words someone would search for. The common case comes first, and exceptions and history after it.
+- **Show one small example with real figures:** the rule, what was proposed, and what was refused.
+- **Plain must stay true.** If a simpler sentence would promise more than the code does, keep the limit and say it in simple words, once, where it applies.
 - **Design history holds reasons, not a log.** [`design-history.md`](docs/design-history.md) is arranged by subject. A change adds a few sentences under its subject - what forced it, the decision, and any alternative a reader might propose again - or edits what it overturns. How it works belongs in the page that documents it; measurements belong with the benchmark or on the issue.
 
 ## Adding code
