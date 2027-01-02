@@ -68,7 +68,7 @@ Morpholog's words, beside the ones you may use already.
 | a business rule, a control | **invariant** | A rule no accepted change may break. It is checked whenever a change could affect it, so a change that would break it is refused. |
 | an action, a workflow step | **transformation** | A named action with parameters. The only way the record changes. |
 | a precondition, an approval check | **gate** (`require`) | A condition on one action, checked when the action is proposed. Withdrawing an authority later stops future actions and leaves past ones standing. |
-| a request, a submission | **proposal** | One call of a transformation, with its values and who is acting. It is accepted whole or refused whole, and a refusal names the rule and the values that failed it. |
+| a request, a submission | **proposal** | One call of a transformation, with its values and who is acting. It is accepted whole or refused whole. A refusal explains why, and includes the rule's name and the values that failed it where it has them. |
 | the details of an error | **witness** | The values that made a rule fail, such as the entry that does not balance. A refusal carries them where there are any. (An outside authority that signs and dates a checkpoint is also called a witness.) |
 | a user, a system, an approver | **actor** | Whoever a proposal says is acting, recorded with every change. A name can be restricted so that only an authorised database login may act under it. |
 | a notification, a message to another system | **intent** (`emit`) | A message declared in the rules and saved with the change. A separate worker attempts delivery only after the change is saved, retries a failure that may pass, and records one that cannot. |

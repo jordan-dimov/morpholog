@@ -104,18 +104,11 @@ A `Subject` is an opaque identifier, any string to you (`battery_07`, `f1`). A
 
 ### Why each figure has an id
 
-In SQL you might key revenue by `(asset, period)` alone:
-
-```morph
--- not enough here: a correction would overwrite the old figure
-predicate Revenue(asset: Subject, period: Subject, amount: Decimal)
-```
-
-That shape holds one value for each asset and period, which you would update in
-place. Once you do, the old figure is gone, and no decision can say which figure
-it relied on. When each reported figure has its own id, a later decision can
-point at the exact one it used, and a correction is a new figure beside the old
-one.
+In SQL you might key a revenue row by asset and period, and correct it by
+updating the amount in place. That leaves only the latest value in the row, and
+no decision can say which figure it relied on. Giving each reported figure its
+own id lets a decision name the one it used, even when two figures have the same
+amount. A correction is then a new figure beside the old one.
 
 ### Reading a rule
 
@@ -637,7 +630,7 @@ lookup table.
 A `.morph` has no imports, so a rule is read whole. A large programme can be split
 into files that a `.parts` manifest lists; it is still one programme with one hash.
 `define` names a condition once for many rules. `inspect guarantees` lists what a
-large set of rules forbids, and a refusal names the one rule that caused it.
+large set of rules forbids, and a refusal says which one rule or gate failed.
 
 ## Where to go next
 

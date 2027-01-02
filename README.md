@@ -8,7 +8,7 @@ Business software is full of rules. Who may approve a payment? How much stock ca
 
 Today those rules are spread across application code, database queries, validation layers and background jobs. The same rule is often written in several places, so the copies drift apart. When something goes wrong, it is hard to find out why a decision was made.
 
-Morpholog is an open-source language and runtime for governing business records and decisions, built on Rust and PostgreSQL. You describe what the business allows, requires and forbids. People, applications and AI agents propose actions. Morpholog checks each one against the rules and the current record. If it is allowed, the change is saved in one transaction and recorded. If not, nothing changes, and Morpholog says which rule refused it and why.
+Morpholog is an open-source language and runtime for governing business records and decisions, built on Rust and PostgreSQL. You describe what the business allows, requires and forbids. People, applications and AI agents propose actions. Morpholog checks each one against the rules and the current record. If it is allowed, the change is saved in one transaction and recorded. If not, the business record does not change, and Morpholog says why.
 
 The aim is less business logic scattered through your software, and decisions that can be checked without trusting the application that proposed them.
 
@@ -48,7 +48,7 @@ Read it line by line:
 
 Rules and actions are Morpholog's two building blocks, and everything else is built from them.
 
-An entry that does not balance is refused, and the database stays as it was. The refusal names the rule, the entry and the figures that disagreed:
+An entry that does not balance is refused, and the business record stays as it was. Here the refusal names the rule, the entry and the figures that disagreed:
 
 ```json
 {
@@ -78,9 +78,9 @@ Morpholog is not a general-purpose language, and you do not write your applicati
                 |            |
        accepted |            |  refused
                 v            v
-         the record,      the rule that failed and
-       and notifications  the values that failed it;
-                |         nothing changes
+         the record,      the reason, with the rule
+       and notifications  and values where it has them;
+                |         the record does not change
                 v
       ETRM, ERP, ledger, workflow
 ```
@@ -103,7 +103,7 @@ Morpholog generates SQL views, history views and a typed Python client from the 
 
 **The past stays explainable.** Prices are corrected, authority is withdrawn, contracts are amended. A decision made yesterday still has to make sense in terms of what was known yesterday. Morpholog records each change, who made it and the rules it passed. You can rebuild the record at any past moment, and export a tamper-evident history that someone else can check.
 
-**Change the rules without guessing.** Before you tighten a limit, `rehearse` re-decides every change accepted so far under the new rules, and reports each one decided differently, with the rule that refused it. It covers only accepted changes, so it does not show what the new rules would now let in.
+**Change the rules without guessing.** Before you tighten a limit, `rehearse` re-decides every change accepted so far under the new rules. It reports each one whose outcome would differ, and names the rule when a change would now be refused. It covers only accepted changes, so it does not show what the new rules would now let in.
 
 ## See it in real applications
 
