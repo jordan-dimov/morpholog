@@ -9,7 +9,10 @@ use morpholog_test_support::subj;
 use sqlx::PgPool;
 
 use crate::storage::{move_predicate_holding, split_predicate};
-use crate::{LockPolicy, PgError, PgProgram, PgProposalOutcome, Proposal, propose_against_pg};
+use crate::{
+    ListDifference, ListsVerification, LockPolicy, PgError, PgProgram, PgProposalOutcome, Proposal,
+    propose_against_pg, verify_lists,
+};
 
 const DESK: &str = "program desk
 predicate Placed(order: Subject, contract: Subject, trader: Subject)
@@ -183,7 +186,19 @@ impl Desk {
             ))
             .await;
         assert_eq!(differ, Vec::<String>::new(), "the list is not exact");
+        let held = self
+            .texts(&format!("SELECT count(*)::text FROM morpholog.{list}"))
+            .await;
+        let rows = held[0].parse().expect("is a number");
+        assert_eq!(
+            self.verified().await,
+            Some(ListsVerification::Exact { rows })
+        );
         fields
+    }
+
+    async fn verified(&self) -> Option<ListsVerification> {
+        verify_lists(&self.pool).await.expect("verifies")
     }
 
     /// Everything the record's schema holds, by kind and name.
@@ -304,6 +319,125 @@ async fn acts_on_a_split_record_decide_what_they_did() {
         "{told:?}"
     );
     assert_eq!(told[0], told[1]);
+}
+
+/// Verification compares whole rows with what the claims give, so it finds
+/// one that is gone, one too many, and one that is there and wrong, and says
+/// whose it is. The attacker can write the lists, or turn the trigger off.
+#[tokio::test]
+async fn verification_finds_every_way_a_list_can_be_wrong() {
+    let desk = Desk::trading().await;
+    assert_eq!(desk.verified().await, None, "nothing is split");
+    desk.split(&[]).await.expect("splits");
+    let none = Some(ListsVerification::Exact { rows: 0 });
+    assert_eq!(desk.verified().await, none, "split, with no list");
+    desk.split(&["order", "trader"]).await.expect("adds lists");
+    let policy = LockPolicy::default();
+    let halted = ["contract"];
+    let prepared = desk.program.prepared();
+    split_predicate(&desk.pool, prepared, "Halted", "contract", &halted, &policy)
+        .await
+        .expect("splits");
+    desk.accepts("halt", &["c99"]).await;
+    let exact = Some(ListsVerification::Exact { rows: 61 });
+    assert_eq!(desk.verified().await, exact);
+
+    let of = |predicate| {
+        format!(
+            "morpholog.ids_of_{}",
+            crate::compiled::short_digest(predicate)
+        )
+    };
+    let (placed, stopped) = (of("Placed"), of("Halted"));
+    let one = format!("arguments_hash = (SELECT min(arguments_hash) FROM {placed}) AND field = 0");
+    let differ = |found: &[(&str, i64, i64)]| {
+        let predicates = found
+            .iter()
+            .map(|(predicate, missing, extra)| ListDifference {
+                predicate: (*predicate).into(),
+                missing: *missing,
+                extra: *extra,
+            });
+        Some(ListsVerification::Differ {
+            predicates: predicates.collect(),
+        })
+    };
+    let wrong = "decode(repeat('00', 32), 'hex')";
+    let stray = format!("VALUES (0, {wrong}, {wrong}, {wrong})");
+    let changes = [
+        ("gone", format!("DELETE FROM {placed} WHERE {one}"), (1, 0)),
+        (
+            "one too many",
+            format!("INSERT INTO {placed} {stray}"),
+            (0, 1),
+        ),
+        (
+            "the place",
+            format!("UPDATE {placed} SET place = {wrong} WHERE {one}"),
+            (1, 1),
+        ),
+        (
+            "the value",
+            format!("UPDATE {placed} SET digest = {wrong} WHERE {one}"),
+            (1, 1),
+        ),
+        (
+            "the field",
+            format!("UPDATE {placed} SET field = 2 WHERE {one}"),
+            (1, 1),
+        ),
+        (
+            "the claim",
+            format!("UPDATE {placed} SET arguments_hash = {wrong} WHERE {one}"),
+            (1, 1),
+        ),
+        (
+            "twice",
+            format!(
+                "ALTER TABLE {placed} DROP CONSTRAINT {}_pkey;
+                 INSERT INTO {placed} SELECT * FROM {placed} WHERE {one}",
+                placed.trim_start_matches("morpholog.")
+            ),
+            (0, 1),
+        ),
+        (
+            "the trigger off",
+            format!(
+                "ALTER TABLE {} DISABLE TRIGGER USER;
+                 DELETE FROM morpholog.claims WHERE predicate_name = 'Placed' AND arguments_hash =
+                     (SELECT min(arguments_hash) FROM {placed})",
+                placed.replace("ids_of_", "claims_of_")
+            ),
+            (0, 2),
+        ),
+    ];
+    for (what, change, (missing, extra)) in changes {
+        let mut tx = desk.pool.begin().await.expect("begins");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(change))
+            .execute(&mut *tx)
+            .await
+            .expect(what);
+        tx.commit().await.expect("commits");
+        let found = desk.verified().await;
+        assert_eq!(found, differ(&[("Placed", missing, extra)]), "{what}");
+        // Bringing it back and splitting it again makes the lists anew.
+        crate::move_predicate(&desk.pool, "Placed", false, &policy)
+            .await
+            .expect("comes back");
+        desk.split(&["order", "trader"]).await.expect("splits");
+        assert!(
+            matches!(desk.verified().await, Some(ListsVerification::Exact { .. })),
+            "{what}"
+        );
+    }
+
+    desk.run(&format!("DELETE FROM {placed}; DELETE FROM {stopped}"))
+        .await;
+    assert_eq!(
+        desk.verified().await,
+        differ(&[("Halted", 1, 0), ("Placed", 58, 0)])
+    );
+    desk.back().await;
 }
 
 /// Two programmes need different lists. The second adds its own, and what
@@ -699,6 +833,8 @@ async fn a_writer_acts_on_a_split_record_and_cannot_touch_its_lists() {
                 .texts(&format!("SELECT count(*)::text FROM morpholog.{list}"))
                 .await;
             assert_eq!(read, ["30"], "{role}");
+            let exact = Some(ListsVerification::Exact { rows: 30 });
+            assert_eq!(as_role.verified().await, exact, "{role}");
             as_role.pool.close().await;
         }
         writer.pool.close().await;

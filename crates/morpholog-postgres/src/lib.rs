@@ -216,8 +216,8 @@ pub use transact::{
     propose_all_against_pg, propose_all_against_pg_explaining,
 };
 pub use verify::{
-    VerifyOutcome, VerifyPass, VerifyProgress, VerifyReport, ViewsVerification, coverage_replay,
-    verify_replay, verify_views,
+    ListDifference, ListsVerification, VerifyOutcome, VerifyPass, VerifyProgress, VerifyReport,
+    ViewsVerification, coverage_replay, verify_lists, verify_replay, verify_views,
 };
 pub use witnesses::{
     CheckpointWitnesses, PackVerdict, PackVerificationReport, WitnessAnchors, WitnessStanding,

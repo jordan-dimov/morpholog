@@ -3659,6 +3659,69 @@ def parse_tree_verification(payload: object) -> TreeVerification:
 
 
 @dataclass(frozen=True)
+class ListsExact:
+    """Every list of a split predicate has the right row for each claim,
+    and no other. `rows` counts them in all lists, not the claims."""
+
+    rows: int
+
+    @classmethod
+    def from_json(cls, payload: object) -> ListsExact:
+        data = _strict("exact lists", payload, {"status", "rows"})
+        data.constant("status", "exact")
+        return cls(rows=data.integer("rows", minimum=0))
+
+
+@dataclass(frozen=True)
+class ListDifference:
+    """One predicate whose lists differ from its claims: rows the claims
+    give and the lists lack, and rows the lists hold beyond them. A row
+    that gives a claim the wrong place is both."""
+
+    predicate: str
+    missing: int
+    extra: int
+
+    @classmethod
+    def from_json(cls, payload: object) -> ListDifference:
+        data = _strict("list difference", payload, {"predicate", "missing", "extra"})
+        return cls(
+            predicate=data.text("predicate"),
+            missing=data.integer("missing", minimum=0),
+            extra=data.integer("extra", minimum=0),
+        )
+
+
+@dataclass(frozen=True)
+class ListsDiffer:
+    """The stored lists do not match the claims. It does not say why, or
+    which earlier decisions were affected."""
+
+    predicates: list[ListDifference]
+
+    @classmethod
+    def from_json(cls, payload: object) -> ListsDiffer:
+        data = _strict("differing lists", payload, {"status", "predicates"})
+        data.constant("status", "differ")
+        predicates = data.array("predicates", ListDifference.from_json)
+        if not predicates:
+            raise EnvelopeError("differing lists: names no predicate")
+        return cls(predicates=predicates)
+
+
+ListsVerification = ListsExact | ListsDiffer
+
+
+def parse_lists_verification(payload: object) -> ListsVerification:
+    """Parse a `lists` verdict by its `status` tag."""
+    parsers: dict[str, Callable[[object], ListsVerification]] = {
+        "exact": ListsExact.from_json,
+        "differ": ListsDiffer.from_json,
+    }
+    return _by_status(payload, "a lists verdict", parsers)
+
+
+@dataclass(frozen=True)
 class ViewsIntact:
     """Every catalogued view's live definition matches its seal."""
 
@@ -3920,19 +3983,21 @@ def parse_role_rebindings(payload: object) -> RoleRebindings:
 class VerifyReport:
     """The `verify` envelope: the replay verdict beside the
     tamper-evidence verdict, the login roles seen under a new OID in the
-    rows the tree covered, plus the generated-view-surface verdict when
+    rows the tree covered, plus the verdict on the lists of split
+    predicates when there are any, plus the generated-view-surface verdict when
     the verifier asked for it (`--views-schema`), plus what the
     checkpoints' external witnesses prove when any carries one.
 
     `passes` is whether the verification passed under the checks it was
     asked for, decided as the binary's exit code is: replay consistent, tree
-    intact, a checked view surface not tampered (`not_sealed` passes), and
+    intact, no list that differs, a checked view surface not tampered (`not_sealed` passes), and
     no witness judged invalid. Read it rather than re-deriving the rule."""
 
     passes: bool
     replay: ReplayVerdict
     tree: TreeVerification
     role_rebindings: RoleRebindings
+    lists: ListsVerification | None = None
     views: ViewsVerification | None = None
     witnesses: WitnessesReport | None = None
 
@@ -3942,13 +4007,14 @@ class VerifyReport:
             "verify report",
             payload,
             {"passes", "replay", "tree", "role_rebindings"},
-            optional={"views", "witnesses"},
+            optional={"lists", "views", "witnesses"},
         )
         return cls(
             passes=data.flag("passes"),
             replay=data.nested("replay", parse_verify_outcome),
             tree=data.nested("tree", parse_tree_verification),
             role_rebindings=data.nested("role_rebindings", parse_role_rebindings),
+            lists=data.optional_nested("lists", parse_lists_verification),
             views=data.optional_nested("views", parse_views_verification),
             witnesses=data.optional_nested("witnesses", WitnessesReport.from_json),
         )

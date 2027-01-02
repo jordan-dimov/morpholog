@@ -387,6 +387,29 @@ impl<'a> core::marker::Unpin for morpholog_postgres::InvariantPlan<'a>
 impl<'a> core::marker::UnsafeUnpin for morpholog_postgres::InvariantPlan<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::InvariantPlan<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for morpholog_postgres::InvariantPlan<'a>
+pub enum morpholog_postgres::ListsVerification
+pub morpholog_postgres::ListsVerification::Differ
+pub morpholog_postgres::ListsVerification::Differ::predicates: alloc::vec::Vec<morpholog_postgres::ListDifference>
+pub morpholog_postgres::ListsVerification::Exact
+pub morpholog_postgres::ListsVerification::Exact::rows: i64
+impl core::clone::Clone for morpholog_postgres::ListsVerification
+pub fn morpholog_postgres::ListsVerification::clone(&self) -> morpholog_postgres::ListsVerification
+impl core::cmp::Eq for morpholog_postgres::ListsVerification
+pub fn morpholog_postgres::ListsVerification::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_postgres::ListsVerification
+pub fn morpholog_postgres::ListsVerification::eq(&self, &morpholog_postgres::ListsVerification) -> bool
+impl core::fmt::Debug for morpholog_postgres::ListsVerification
+pub fn morpholog_postgres::ListsVerification::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for morpholog_postgres::ListsVerification
+impl serde_core::ser::Serialize for morpholog_postgres::ListsVerification
+pub fn morpholog_postgres::ListsVerification::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for morpholog_postgres::ListsVerification
+impl core::marker::Send for morpholog_postgres::ListsVerification
+impl core::marker::Sync for morpholog_postgres::ListsVerification
+impl core::marker::Unpin for morpholog_postgres::ListsVerification
+impl core::marker::UnsafeUnpin for morpholog_postgres::ListsVerification
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::ListsVerification
+impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::ListsVerification
 pub enum morpholog_postgres::MisfitKind
 pub morpholog_postgres::MisfitKind::FieldCount
 pub morpholog_postgres::MisfitKind::FieldKind
@@ -1922,6 +1945,28 @@ impl core::marker::Unpin for morpholog_postgres::LeftOut
 impl core::marker::UnsafeUnpin for morpholog_postgres::LeftOut
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::LeftOut
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::LeftOut
+pub struct morpholog_postgres::ListDifference
+pub morpholog_postgres::ListDifference::extra: i64
+pub morpholog_postgres::ListDifference::missing: i64
+pub morpholog_postgres::ListDifference::predicate: morpholog_core::ir::PredicateName
+impl core::clone::Clone for morpholog_postgres::ListDifference
+pub fn morpholog_postgres::ListDifference::clone(&self) -> morpholog_postgres::ListDifference
+impl core::cmp::Eq for morpholog_postgres::ListDifference
+pub fn morpholog_postgres::ListDifference::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for morpholog_postgres::ListDifference
+pub fn morpholog_postgres::ListDifference::eq(&self, &morpholog_postgres::ListDifference) -> bool
+impl core::fmt::Debug for morpholog_postgres::ListDifference
+pub fn morpholog_postgres::ListDifference::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for morpholog_postgres::ListDifference
+impl serde_core::ser::Serialize for morpholog_postgres::ListDifference
+pub fn morpholog_postgres::ListDifference::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for morpholog_postgres::ListDifference
+impl core::marker::Send for morpholog_postgres::ListDifference
+impl core::marker::Sync for morpholog_postgres::ListDifference
+impl core::marker::Unpin for morpholog_postgres::ListDifference
+impl core::marker::UnsafeUnpin for morpholog_postgres::ListDifference
+impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::ListDifference
+impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::ListDifference
 pub struct morpholog_postgres::LockPolicy
 pub morpholog_postgres::LockPolicy::attempts: u32
 pub morpholog_postgres::LockPolicy::backoff: core::time::Duration
@@ -2977,6 +3022,7 @@ impl core::marker::UnsafeUnpin for morpholog_postgres::VerifyProgress
 impl core::panic::unwind_safe::RefUnwindSafe for morpholog_postgres::VerifyProgress
 impl core::panic::unwind_safe::UnwindSafe for morpholog_postgres::VerifyProgress
 pub struct morpholog_postgres::VerifyReport
+pub morpholog_postgres::VerifyReport::lists: core::option::Option<morpholog_postgres::ListsVerification>
 pub morpholog_postgres::VerifyReport::replay: morpholog_postgres::VerifyOutcome
 pub morpholog_postgres::VerifyReport::role_rebindings: morpholog_postgres::RoleRebindings
 pub morpholog_postgres::VerifyReport::tree: morpholog_postgres::TreeVerification
@@ -3323,6 +3369,7 @@ pub fn morpholog_postgres::validate_declarations(&morpholog_core::ir::Program) -
 pub async fn morpholog_postgres::verify_audit_tree(&sqlx_postgres::PgPool, core::option::Option<morpholog_postgres::Checkpoint>) -> core::result::Result<morpholog_postgres::TreeVerification, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::verify_audit_tree_under(&sqlx_postgres::PgPool, core::option::Option<morpholog_postgres::Checkpoint>, core::option::Option<&morpholog_postgres::SignaturePolicy>) -> core::result::Result<morpholog_postgres::TreeVerification, morpholog_postgres::PgError>
 pub async fn morpholog_postgres::verify_audit_tree_with_chain(&sqlx_postgres::PgPool, core::option::Option<morpholog_postgres::Checkpoint>, core::option::Option<&morpholog_postgres::SignaturePolicy>, &mut dyn core::ops::function::FnMut(morpholog_postgres::VerifyProgress)) -> core::result::Result<(morpholog_postgres::TreeVerification, alloc::vec::Vec<morpholog_postgres::Checkpoint>, morpholog_postgres::RoleRebindings), morpholog_postgres::PgError>
+pub async fn morpholog_postgres::verify_lists(&sqlx_postgres::PgPool) -> core::result::Result<core::option::Option<morpholog_postgres::ListsVerification>, morpholog_postgres::PgError>
 pub fn morpholog_postgres::verify_pack(&morpholog_postgres::EvidencePack, core::option::Option<&morpholog_postgres::Checkpoint>) -> core::result::Result<morpholog_postgres::TreeVerification, morpholog_postgres::PackError>
 pub fn morpholog_postgres::verify_prefix_stream(impl alloc::io::buf_read::BufRead, core::option::Option<&morpholog_postgres::Checkpoint>) -> core::result::Result<morpholog_postgres::PrefixStreamReport, morpholog_postgres::PackError>
 pub async fn morpholog_postgres::verify_replay(&sqlx_postgres::PgPool, &mut dyn core::ops::function::FnMut(morpholog_postgres::VerifyProgress)) -> core::result::Result<morpholog_postgres::VerifyOutcome, morpholog_postgres::PgError>

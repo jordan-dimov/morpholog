@@ -2281,6 +2281,57 @@
         }
       ]
     },
+    "lists_verification": {
+      "description": "Present when a predicate is split: the lists that say where its claims are, held to the claims. `differ` says that the stored lists do not match the claims. Possible causes include direct modification, disabled maintenance, or a defect in maintenance or restoration. It does not say which earlier decisions were affected. To make the lists anew, bring the predicate back to the shared part, split it again, and verify again.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "rows"],
+          "properties": {
+            "status": { "const": "exact" },
+            "rows": {
+              "description": "Rows checked, in all lists. A claim has one in each list of its predicate, so this does not count claims.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "predicates"],
+          "properties": {
+            "status": { "const": "differ" },
+            "predicates": {
+              "description": "The predicates whose lists differ, by name.",
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/list_difference" }
+            }
+          }
+        }
+      ]
+    },
+    "list_difference": {
+      "description": "Whole rows are compared, so one that gives a claim the wrong place is both missing and extra.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["predicate", "missing", "extra"],
+      "properties": {
+        "predicate": { "type": "string" },
+        "missing": {
+          "description": "Rows the claims give and the stored lists lack.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "extra": {
+          "description": "Rows the stored lists hold and the claims do not give, repeats included.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "views_verification": {
       "oneOf": [
         {
@@ -2360,11 +2411,12 @@
       "required": ["passes", "replay", "tree", "role_rebindings"],
       "properties": {
         "passes": {
-          "description": "Whether this verification passed under the checks it was asked for, decided as the exit code is: replay consistent, tree intact, a checked view surface not tampered (not_sealed passes), and no witness judged invalid. Witnesses not judged cannot fail it.",
+          "description": "Whether this verification passed under the checks it was asked for, decided as the exit code is: replay consistent, tree intact, no list of a split predicate that differs from its claims, a checked view surface not tampered (not_sealed passes), and no witness judged invalid. Witnesses not judged cannot fail it.",
           "type": "boolean"
         },
         "replay": { "$ref": "#/$defs/verify_outcome" },
         "tree": { "$ref": "#/$defs/tree_verification" },
+        "lists": { "$ref": "#/$defs/lists_verification" },
         "views": { "$ref": "#/$defs/views_verification" },
         "witnesses": { "$ref": "#/$defs/witnesses_report" },
         "role_rebindings": { "$ref": "#/$defs/role_rebindings" }

@@ -104,12 +104,6 @@ impl Split {
                 self.row("c.", *field)
             );
         }
-        let rows = |claim: &str| -> Vec<String> {
-            self.listed
-                .iter()
-                .map(|f| format!("({})", self.row(claim, *f)))
-                .collect()
-        };
         let _ = write!(
             sql,
             "CREATE OR REPLACE FUNCTION morpholog.{keeper}() RETURNS trigger
@@ -125,8 +119,8 @@ impl Split {
                  RETURN NULL;
              END $$;
              REVOKE ALL ON FUNCTION morpholog.{keeper}() FROM PUBLIC;",
-            rows("OLD.").join(", "),
-            rows("NEW.").join(", "),
+            self.rows("OLD."),
+            self.rows("NEW."),
         );
         if new {
             let _ = write!(
@@ -136,6 +130,37 @@ impl Split {
             );
         }
         sql
+    }
+
+    /// A claim's rows, one in each list.
+    fn rows(&self, claim: &str) -> String {
+        let rows = self.listed.iter();
+        rows.map(|f| format!("({})", self.row(claim, *f)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Counts the rows the lists of `predicate` hold, those the claims give
+    /// and the lists lack, and those the lists hold beyond them. Whole rows
+    /// are compared, each as often as it is there, so one that sends a claim
+    /// to the wrong place is both missing and extra.
+    pub(crate) fn compare_lists(&self, predicate: &str) -> Option<String> {
+        let list = self.list(predicate)?;
+        Some(format!(
+            "SELECT coalesce(sum(held), 0)::bigint AS held,
+                    coalesce(sum(greatest(due - held, 0)), 0)::bigint AS missing,
+                    coalesce(sum(greatest(held - due, 0)), 0)::bigint AS extra
+               FROM (SELECT count(*) FILTER (WHERE is_due) AS due,
+                            count(*) FILTER (WHERE NOT is_due) AS held
+                       FROM (SELECT r.*, true AS is_due FROM morpholog.claims c
+                              CROSS JOIN LATERAL (VALUES {}) r (field, digest, place, arguments_hash)
+                              WHERE c.predicate_name = {}
+                             UNION ALL
+                             SELECT field, digest, place, arguments_hash, false FROM morpholog.{list}) entry
+                      GROUP BY field, digest, place, arguments_hash) each_row",
+            self.rows("c."),
+            quote_literal(predicate)
+        ))
     }
 
     /// A claim's row in the list of `field`.

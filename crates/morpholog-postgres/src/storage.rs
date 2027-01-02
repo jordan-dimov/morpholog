@@ -51,6 +51,16 @@ impl Parts {
             .map_or(SHARED_PART, |(table, _)| table.as_str())
     }
 
+    /// The split predicates, by name.
+    pub(crate) fn split(&self) -> impl Iterator<Item = (&str, &Split)> {
+        self.0
+            .iter()
+            .filter_map(|(predicate, (_, place))| match place {
+                Place::Split(split) => Some((predicate.as_str(), split)),
+                Place::Shared | Place::Apart => None,
+            })
+    }
+
     pub(crate) fn place(&self, predicate: &str) -> &Place {
         self.0
             .get(predicate)

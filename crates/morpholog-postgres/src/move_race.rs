@@ -155,6 +155,32 @@ async fn a_read_that_begins_during_a_move_sees_what_moved() {
     }
 }
 
+/// Verification that begins while a predicate is being split waits for it,
+/// and holds the lists to the claims where both are now.
+#[tokio::test]
+async fn a_verification_that_begins_during_a_split_sees_its_lists() {
+    let policy = LockPolicy::default();
+    let (pool, _) = blocked().await;
+    let split = Place::Split(crate::split::Split {
+        by: 0,
+        listed: [0].into(),
+    });
+    let (begin, begun) = tokio::sync::oneshot::channel();
+    let (found, moved) = tokio::join!(
+        async {
+            begun.await.expect("the move got its lock");
+            crate::verify_lists(&pool).await.expect("verifies")
+        },
+        move_predicate_holding(&pool, "Blocked", &split, &policy, async || {
+            begin.send(()).expect("listening");
+            someone_waits(&pool).await;
+        })
+    );
+    moved.expect("moves");
+    bring_back(&pool).await;
+    assert_eq!(found, Some(crate::ListsVerification::Exact { rows: 1 }));
+}
+
 /// A move whose session is ended just before it commits has changed
 /// nothing, and the next one goes through.
 #[tokio::test]

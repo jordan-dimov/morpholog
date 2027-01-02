@@ -1360,6 +1360,20 @@ class TamperEvidence(unittest.TestCase):
         self.assertIsInstance(report.tree, envelopes.TreeIntact)
         self.assertEqual(report.tree.checkpoints, 1)
 
+    def test_verify_report_says_whether_the_lists_match_the_claims(self):
+        exact = envelopes.VerifyReport.from_json(golden("verify_report_lists_exact.json"))
+        self.assertEqual(exact.lists, envelopes.ListsExact(rows=6))
+        self.assertTrue(exact.passes)
+        differ = envelopes.VerifyReport.from_json(golden("verify_report_lists_differ.json"))
+        placed = envelopes.ListDifference(predicate="Placed", missing=1, extra=0)
+        self.assertEqual(differ.lists, envelopes.ListsDiffer(predicates=[placed]))
+        self.assertFalse(differ.passes)
+        # A record with nothing split says nothing of lists.
+        bare = envelopes.VerifyReport.from_json(golden("verify_report_consistent.json"))
+        self.assertIsNone(bare.lists)
+        with self.assertRaises(envelopes.EnvelopeError):
+            envelopes.parse_lists_verification({"status": "differ", "predicates": []})
+
     def test_verify_report_with_views_and_the_views_verdicts(self):
         report = envelopes.VerifyReport.from_json(golden("verify_report_with_views.json"))
         self.assertIsInstance(report.views, envelopes.ViewsIntact)

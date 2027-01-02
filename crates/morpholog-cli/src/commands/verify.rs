@@ -4,7 +4,8 @@
 use anyhow::Context;
 use morpholog_postgres::{
     SignaturePolicy, VerifyPass, VerifyProgress, VerifyReport, WitnessAnchors, parse_public_key,
-    render_public_key, verify_audit_tree_with_chain, verify_replay, verify_views, witnesses_report,
+    render_public_key, verify_audit_tree_with_chain, verify_lists, verify_replay, verify_views,
+    witnesses_report,
 };
 
 use crate::VerifyArgs;
@@ -25,6 +26,8 @@ pub(crate) async fn run(args: VerifyArgs) -> anyhow::Result<()> {
     let replay = verify_replay(&pool, &mut on_progress)
         .await
         .context("verify_replay failed")?;
+
+    let lists = verify_lists(&pool).await.context("verify_lists failed")?;
 
     let anchor = read_anchor(args.anchor_file.as_deref())?;
     // The signature policy is checked in the same snapshot, over the chain
@@ -59,6 +62,7 @@ pub(crate) async fn run(args: VerifyArgs) -> anyhow::Result<()> {
     let report = VerifyReport {
         replay,
         tree,
+        lists,
         views,
         witnesses,
         role_rebindings,

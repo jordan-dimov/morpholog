@@ -192,7 +192,8 @@ impl AgainstTheLog {
 }
 
 /// The `morpholog audit verify` envelope: the replay verdict (claims vs
-/// audit log) and the tree verdict (Merkle tree vs checkpoints), plus the
+/// audit log) and the tree verdict (Merkle tree vs checkpoints), plus what
+/// the lists of split predicates are held to when there are any, the
 /// view-surface verdict when requested and the witness report when any
 /// checkpoint has witnesses. Serialised with [`Self::passes`] first; field
 /// order is the wire contract.
@@ -200,6 +201,8 @@ impl AgainstTheLog {
 pub struct VerifyReport {
     pub replay: VerifyOutcome,
     pub tree: TreeVerification,
+    /// Absent when no predicate is split.
+    pub lists: Option<ListsVerification>,
     pub views: Option<ViewsVerification>,
     pub witnesses: Option<WitnessesReport>,
     /// Login-role names seen under a new OID in the checkpointed rows.
@@ -209,13 +212,14 @@ pub struct VerifyReport {
 
 impl VerifyReport {
     /// Whether this verification passed under the checks it was asked
-    /// for: replay reproduces the claims, the tree is intact, the view
-    /// surface (when checked) was not tampered with, and no witness was
-    /// judged invalid. An unsealed surface has nothing to contradict, so it
+    /// for: replay reproduces the claims, the tree is intact, the lists say
+    /// where the claims are, the view surface (when checked) was not
+    /// tampered with, and no witness was judged invalid. An unsealed surface has nothing to contradict, so it
     /// passes. The exit code and the serialised `passes` are both this.
     pub fn passes(&self) -> bool {
         matches!(self.replay, VerifyOutcome::Consistent { .. })
             && matches!(self.tree, TreeVerification::Intact { .. })
+            && !matches!(self.lists, Some(ListsVerification::Differ { .. }))
             && !matches!(self.views, Some(ViewsVerification::Tampered { .. }))
             && self.witnesses.as_ref().is_none_or(WitnessesReport::passes)
     }
@@ -229,6 +233,8 @@ impl Serialize for VerifyReport {
             replay: &'a VerifyOutcome,
             tree: &'a TreeVerification,
             #[serde(skip_serializing_if = "Option::is_none")]
+            lists: Option<&'a ListsVerification>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             views: Option<&'a ViewsVerification>,
             #[serde(skip_serializing_if = "Option::is_none")]
             witnesses: Option<&'a WitnessesReport>,
@@ -238,12 +244,80 @@ impl Serialize for VerifyReport {
             passes: self.passes(),
             replay: &self.replay,
             tree: &self.tree,
+            lists: self.lists.as_ref(),
             views: self.views.as_ref(),
             witnesses: self.witnesses.as_ref(),
             role_rebindings: &self.role_rebindings,
         }
         .serialize(serializer)
     }
+}
+
+/// The lists that say where the claims of split predicates are, held to the
+/// claims. A difference says that they disagree. It does not say why, or
+/// which earlier decisions it touched. Bringing the predicate back to the
+/// shared part and splitting it again makes its lists anew.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum ListsVerification {
+    /// Every list has a row for each claim, the right one, and no other.
+    /// `rows` counts them in all lists: a claim has one in each list of its
+    /// predicate.
+    Exact { rows: i64 },
+    /// The predicates whose lists disagree with their claims, by name.
+    Differ { predicates: Vec<ListDifference> },
+}
+
+/// How far one predicate's lists are from its claims. Whole rows are
+/// compared, so one that gives a claim the wrong place counts on both sides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ListDifference {
+    pub predicate: PredicateName,
+    /// Rows the claims give and the lists lack.
+    pub missing: i64,
+    /// Rows the lists hold and the claims do not give, repeats included.
+    pub extra: i64,
+}
+
+/// Hold the lists of every split predicate to its claims, or `None` when
+/// none is split.
+///
+/// The layout, the claims and the lists are read in one `REPEATABLE READ
+/// READ ONLY` snapshot that no move can come into. What a list should hold
+/// is worked out from the claims alone.
+pub async fn verify_lists(pool: &PgPool) -> Result<Option<ListsVerification>, PgError> {
+    let mut tx = begin_isolated_tx(pool, TxIsolation::RepeatableReadReadOnly).await?;
+    let parts = crate::storage::parts(&mut tx).await?;
+    let mut split = parts.split().peekable();
+    if split.peek().is_none() {
+        return Ok(None);
+    }
+    let (mut rows, mut predicates) = (0, Vec::new());
+    for (predicate, split) in split {
+        let Some(sql) = split.compare_lists(predicate) else {
+            continue;
+        };
+        // Audited for AssertSqlSafe: the predicate is a quoted literal, and
+        // the rest is made from its digest and from field positions.
+        let (held, missing, extra): (i64, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(classify)?;
+        rows += held;
+        if missing > 0 || extra > 0 {
+            predicates.push(ListDifference {
+                predicate: predicate.into(),
+                missing,
+                extra,
+            });
+        }
+    }
+    tx.commit().await.map_err(classify)?;
+    Ok(Some(if predicates.is_empty() {
+        ListsVerification::Exact { rows }
+    } else {
+        ListsVerification::Differ { predicates }
+    }))
 }
 
 /// The verdict over a generated SQL view surface: the seal recorded at
@@ -699,6 +773,7 @@ mod tests {
         VerifyReport {
             replay,
             tree,
+            lists: None,
             views,
             witnesses: witnesses.map(witnesses_judged),
             role_rebindings: RoleRebindings::NotEvaluated,
@@ -832,6 +907,20 @@ mod tests {
             )
             .passes()
         );
+
+        let over_lists = |lists| VerifyReport {
+            lists: Some(lists),
+            ..report(consistent(), intact(), None, None)
+        };
+        assert!(over_lists(ListsVerification::Exact { rows: 0 }).passes());
+        for (missing, extra) in [(1, 0), (0, 1)] {
+            let predicates = vec![ListDifference {
+                predicate: "Placed".into(),
+                missing,
+                extra,
+            }];
+            assert!(!over_lists(ListsVerification::Differ { predicates }).passes());
+        }
 
         let divergent = VerifyOutcome::Divergent {
             only_in_claims_table: Vec::new(),
