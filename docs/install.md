@@ -278,10 +278,16 @@ it.
 ### Going back, and who may migrate
 
 **To go back, restore the backup.** You cannot run an older binary against a
-migrated database. Every command that opens a database refuses one newer than
-itself before its first query, and one older than itself the same way, naming
-`morpholog migrate`. `migrate` itself upgrades a database that is behind and
-refuses one that is ahead, and `migrate --check` reports the state of either.
+migrated database. Apart from `init` and `migrate`, every command that opens a
+database refuses one newer than itself before its first query, and one older than
+itself the same way, naming `morpholog migrate`. `migrate` itself upgrades a
+database that is behind and refuses one that is ahead, and `migrate --check`
+reports the state of either.
+
+Don't use `init` to find out whether a database is current. With `--skip-if-exists`
+it succeeds whatever the version, unless you also give `--least-privilege`. With
+`--reset` and `--i-know-this-deletes-data` it drops the tables and makes them
+again.
 
 **If several processes share a database,** such as a web service and a nightly
 job, treat them as one: stop them all, migrate once, and start them all on the
