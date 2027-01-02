@@ -12,7 +12,7 @@ use morpholog_core::{PreparedProgram, Transition};
 use morpholog_test_support::subj;
 use sqlx::PgPool;
 
-use crate::storage::move_predicate_holding;
+use crate::storage::{Place, move_predicate_holding};
 use crate::txn::{TxIsolation, begin_isolated_tx};
 use crate::{LockPolicy, PgProgram, PgProposalOutcome, Proposal, propose_against_pg};
 
@@ -61,7 +61,7 @@ async fn blocked() -> (PgPool, PgProgram) {
 }
 
 /// Until another session waits for a lock that the move holds.
-async fn someone_waits(pool: &PgPool) {
+pub(crate) async fn someone_waits(pool: &PgPool) {
     for _ in 0..500 {
         let waiting: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_database d ON d.oid = l.database
@@ -92,7 +92,11 @@ async fn bring_back(pool: &PgPool) {
 async fn an_act_that_begins_during_a_move_sees_what_moved() {
     let policy = LockPolicy::default();
     let (pool, program) = blocked().await;
-    for (order, apart) in [("o1", true), ("o2", false)] {
+    let split = Place::Split(crate::split::Split {
+        by: 0,
+        listed: [0].into(),
+    });
+    for (order, to) in [("o1", Place::Apart), ("o2", split), ("o3", Place::Shared)] {
         let order = act("place", &[order, "acme"]);
         let (begin, begun) = tokio::sync::oneshot::channel();
         let (outcome, moved) = tokio::join!(
@@ -100,7 +104,7 @@ async fn an_act_that_begins_during_a_move_sees_what_moved() {
                 begun.await.expect("the move got its lock");
                 propose_against_pg(&pool, &program, &order).await
             },
-            move_predicate_holding(&pool, "Blocked", apart, &policy, async || {
+            move_predicate_holding(&pool, "Blocked", &to, &policy, async || {
                 begin.send(()).expect("listening");
                 someone_waits(&pool).await;
             })
@@ -109,7 +113,7 @@ async fn an_act_that_begins_during_a_move_sees_what_moved() {
         let outcome = outcome.expect("runs");
         assert!(
             matches!(&outcome, PgProposalOutcome::Rejected { rule: Some(rule), .. } if rule == "not_blocked"),
-            "apart {apart}: {outcome:?}"
+            "{to:?}: {outcome:?}"
         );
     }
 }
@@ -140,7 +144,7 @@ async fn a_read_that_begins_during_a_move_sees_what_moved() {
                 .await
                 .expect("reads")
             },
-            move_predicate_holding(&pool, "Blocked", true, &policy, async || {
+            move_predicate_holding(&pool, "Blocked", &Place::Apart, &policy, async || {
                 begin.send(()).expect("listening");
                 someone_waits(&pool).await;
             })
@@ -149,6 +153,32 @@ async fn a_read_that_begins_during_a_move_sees_what_moved() {
         bring_back(&pool).await;
         assert_eq!(seen, 1, "{isolation:?}");
     }
+}
+
+/// Verification that begins while a predicate is being split waits for it,
+/// and holds the lists to the claims where both are now.
+#[tokio::test]
+async fn a_verification_that_begins_during_a_split_sees_its_lists() {
+    let policy = LockPolicy::default();
+    let (pool, _) = blocked().await;
+    let split = Place::Split(crate::split::Split {
+        by: 0,
+        listed: [0].into(),
+    });
+    let (begin, begun) = tokio::sync::oneshot::channel();
+    let (found, moved) = tokio::join!(
+        async {
+            begun.await.expect("the move got its lock");
+            crate::verify_lists(&pool).await.expect("verifies")
+        },
+        move_predicate_holding(&pool, "Blocked", &split, &policy, async || {
+            begin.send(()).expect("listening");
+            someone_waits(&pool).await;
+        })
+    );
+    moved.expect("moves");
+    bring_back(&pool).await;
+    assert_eq!(found, Some(crate::ListsVerification::Exact { rows: 1 }));
 }
 
 /// A move whose session is ended just before it commits has changed
@@ -160,7 +190,7 @@ async fn a_move_cut_off_changes_nothing() {
     let cut = move_predicate_holding(
         &pool,
         "Blocked",
-        true,
+        &Place::Apart,
         &policy,
         async || {
             let ended: i64 = sqlx::query_scalar(
@@ -199,7 +229,13 @@ async fn a_move_that_is_dropped_holds_nobody_up() {
     let (pool, _) = blocked().await;
     let dropped = tokio::time::timeout(
         std::time::Duration::from_millis(500),
-        move_predicate_holding(&pool, "Blocked", true, &policy, std::future::pending::<()>),
+        move_predicate_holding(
+            &pool,
+            "Blocked",
+            &Place::Apart,
+            &policy,
+            std::future::pending::<()>,
+        ),
     )
     .await;
     assert!(dropped.is_err());

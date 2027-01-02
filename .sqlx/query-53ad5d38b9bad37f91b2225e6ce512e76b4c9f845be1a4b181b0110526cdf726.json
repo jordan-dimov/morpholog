@@ -1,0 +1,83 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.relname AS \"name!\", pg_get_indexdef(c.oid) AS \"definition!\",\n                  coalesce(pg_get_expr(i.indpred, i.indrelid), '') AS \"only!\",\n                  format('(predicate_name = %L::text)', $2::text) AS \"its!\",\n                  i.indisunique AS \"unique!\", k.oid IS NOT NULL AS \"constraint!\",\n                  i.indrelid = whole.oid AS \"on_all_of_it!\",\n                  whole.relkind = 'p' AS \"split!\"\n           FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid\n           JOIN pg_class whole ON whole.oid = ('morpholog.' || $1)::regclass\n           LEFT JOIN pg_constraint k ON k.conindid = c.oid AND k.conrelid = i.indrelid\n           WHERE (i.indrelid = whole.oid\n                  OR i.indrelid IN (SELECT relid FROM pg_partition_tree(whole.oid))\n                     AND c.relname NOT LIKE 'morpholog\\_ci\\_%')\n             AND NOT i.indisprimary\n             AND NOT EXISTS (SELECT 1 FROM pg_inherits h WHERE h.inhrelid = c.oid)\n             AND NOT (i.indpred IS NULL AND NOT i.indisunique\n                      AND pg_get_indexdef(c.oid) LIKE '%USING btree (asserted\\_in)')\n           ORDER BY c.relname",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_class",
+            "name": "relname"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "definition!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "only!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "its!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "unique!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "pg_index",
+            "name": "indisunique"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "constraint!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "on_all_of_it!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "split!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "53ad5d38b9bad37f91b2225e6ce512e76b4c9f845be1a4b181b0110526cdf726"
+}

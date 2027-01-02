@@ -36,12 +36,13 @@ use morpholog_core::{
 };
 use morpholog_postgres::{
     AnchorEvidence, AtomicAct, AuditRow, AuditedInvariantCheck, Checkpoint, CheckpointOutcome,
-    CheckpointWitnesses, JudgedSignature, OutboxRow, PackVerdict, PackVerificationReport,
-    PgAtomicOutcome, PgProposalOutcome, PrefixPackManifest, RebindingScope, ReplayConflict,
-    RoleRebinding, RoleRebindings, RowInclusionProof, SelectiveEvidencePack, SelectivePackManifest,
-    SelectiveVerification, TreeHeadSignature, TreeVerification, VerifyOutcome, VerifyReport,
-    ViewsVerification, WindowEvidencePack, WindowPackManifest, WindowVerification, WitnessScheme,
-    WitnessStanding, WitnessVerdict, WitnessesReport,
+    CheckpointWitnesses, JudgedSignature, ListDifference, ListsVerification, OutboxRow,
+    PackVerdict, PackVerificationReport, PgAtomicOutcome, PgProposalOutcome, PrefixPackManifest,
+    RebindingScope, ReplayConflict, RoleRebinding, RoleRebindings, RowInclusionProof,
+    SelectiveEvidencePack, SelectivePackManifest, SelectiveVerification, TreeHeadSignature,
+    TreeVerification, VerifyOutcome, VerifyReport, ViewsVerification, WindowEvidencePack,
+    WindowPackManifest, WindowVerification, WitnessScheme, WitnessStanding, WitnessVerdict,
+    WitnessesReport,
 };
 use morpholog_postgres::{
     CheckpointMatch, Completeness, Evaluation, EvaluationReceipt, ProgramMatch, ReceiptCheckpoint,
@@ -2699,6 +2700,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
                 tree_size: 2,
                 anchor: None,
             },
+            lists: None,
             views: None,
             witnesses: None,
             role_rebindings: rebindings_with_one_change(),
@@ -2717,11 +2719,48 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
                 tree_size: 2,
                 anchor: None,
             },
+            lists: None,
             views: Some(ViewsVerification::Intact { views_checked: 4 }),
             witnesses: None,
             role_rebindings: no_rebindings(),
         }),
     );
+    // Where a predicate is split: its lists, exact or not.
+    for (golden, lists) in [
+        (
+            "verify_report_lists_exact.json",
+            ListsVerification::Exact { rows: 6 },
+        ),
+        (
+            "verify_report_lists_differ.json",
+            ListsVerification::Differ {
+                predicates: vec![ListDifference {
+                    predicate: "Placed".into(),
+                    missing: 1,
+                    extra: 0,
+                }],
+            },
+        ),
+    ] {
+        assert_golden(
+            golden,
+            &to_value(&VerifyReport {
+                replay: VerifyOutcome::Consistent {
+                    transitions: 2,
+                    claims: 3,
+                },
+                tree: TreeVerification::Intact {
+                    checkpoints: 1,
+                    tree_size: 2,
+                    anchor: None,
+                },
+                lists: Some(lists),
+                views: None,
+                witnesses: None,
+                role_rebindings: no_rebindings(),
+            }),
+        );
+    }
     assert_golden(
         "views_verification_intact.json",
         &to_value(&ViewsVerification::Intact { views_checked: 4 }),
@@ -2749,6 +2788,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
                 }],
                 respelt: vec![],
             },
+            lists: None,
             views: None,
             witnesses: None,
             // Rows a tampered tree did not establish support no finding.
@@ -2768,6 +2808,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
                 claims: 1,
                 respelt: vec![respelt_claim()],
             },
+            lists: None,
             views: None,
             witnesses: None,
             role_rebindings: no_rebindings(),
@@ -2794,6 +2835,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
                 }],
                 respelt: vec![],
             },
+            lists: None,
             views: None,
             witnesses: None,
             role_rebindings: RoleRebindings::NotEvaluated,
@@ -2976,6 +3018,7 @@ fn tamper_evidence_envelopes_serialize_as_pinned() {
                 tree_size: 2,
                 anchor: None,
             },
+            lists: None,
             views: None,
             witnesses: Some(witnesses_report.clone()),
             role_rebindings: no_rebindings(),
@@ -4131,6 +4174,8 @@ async fn every_golden_validates_against_its_defs_entry() {
         ("verify_report_divergent.json", "verify_report"),
         ("verify_report_respelt.json", "verify_report"),
         ("verify_report_indeterminate.json", "verify_report"),
+        ("verify_report_lists_exact.json", "verify_report"),
+        ("verify_report_lists_differ.json", "verify_report"),
         ("verify_report_with_views.json", "verify_report"),
         ("views_verification_intact.json", "views_verification"),
         ("views_verification_tampered.json", "views_verification"),

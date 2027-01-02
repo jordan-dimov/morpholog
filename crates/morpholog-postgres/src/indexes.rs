@@ -39,9 +39,10 @@ use sqlx::Row as _;
 use crate::PgPool;
 use crate::compiled::{IndexSpec, SEEK_REPRESENTATION, StatisticsSpec};
 use crate::error::{PgError, classify, classify_checked_query};
+use crate::migration_lock::{LockPolicy, lock_timed_out};
 use crate::program::PgProgram;
 use crate::sql_quote::quote_ident;
-use crate::storage::{Parts, parts};
+use crate::storage::{Parts, Place, parts};
 
 /// One advisory lock for index reconciliation on the claims table.
 const RECONCILE_LOCK_KEY: i64 = 0x4d4f_5250_4849_4458;
@@ -388,10 +389,13 @@ fn classify_spec(
     normalised: &(Option<String>, Option<String>),
     catalogue: &[CatalogueIndex],
     part: &str,
+    split: bool,
 ) -> (IndexAction, String) {
     let name = spec.index_name();
+    // A split table holds the one predicate, so its index says nothing of it.
+    let condition = if split { &None } else { &normalised.1 };
     let equivalent = |ix: &CatalogueIndex| {
-        ix.one_expression && ix.expression == normalised.0 && ix.partial == normalised.1
+        ix.one_expression && ix.expression == normalised.0 && ix.partial == *condition
     };
     if let Some(ours) = catalogue.iter().find(|ix| ix.name == name) {
         if ours.whole {
@@ -419,7 +423,7 @@ fn classify_spec(
                     ours.expression.as_deref().unwrap_or("<no expression>"),
                     ours.partial.as_deref().unwrap_or("<no predicate>"),
                     normalised.0.as_deref().unwrap_or("<no expression>"),
-                    normalised.1.as_deref().unwrap_or("<no predicate>")
+                    condition.as_deref().unwrap_or("<no predicate>")
                 ),
             );
         }
@@ -428,7 +432,11 @@ fn classify_spec(
         } else {
             (
                 IndexAction::RepairInvalid,
-                "an interrupted concurrent build left it invalid".to_string(),
+                if split {
+                    "an interrupted build left some of its parts without one".to_string()
+                } else {
+                    "an interrupted concurrent build left it invalid".to_string()
+                },
             )
         };
     }
@@ -685,6 +693,11 @@ impl Prospective {
         for (digest, identities) in &self.required {
             if let Some(positions) = self.position_of.get(digest) {
                 let part = match self.predicate_of.get(digest) {
+                    // Its indexes have no condition, so PostgreSQL
+                    // estimates from them.
+                    Some(predicate) if matches!(parts.place(predicate), Place::Split(_)) => {
+                        continue;
+                    }
                     Some(predicate) => parts.holding(predicate),
                     None => crate::compiled::SHARED_PART,
                 };
@@ -917,11 +930,13 @@ async fn reconcile_locked(
     let mut entries = Vec::with_capacity(specs.len());
     for spec in &specs {
         let normalised = normalise(conn, spec).await?;
+        let split = is_split(&parts, spec);
         let (action, detail) = classify_spec(
             spec,
             &normalised,
             &catalogue,
             parts.holding(spec.predicate.as_str()),
+            split,
         );
         entries.push(IndexPlanEntry {
             action,
@@ -930,7 +945,11 @@ async fn reconcile_locked(
             positions: spec.positions.clone(),
             representation: SEEK_REPRESENTATION,
             expression_sql: spec.expression_sql(),
-            partial_predicate_sql: spec.partial_predicate_sql(),
+            partial_predicate_sql: if split {
+                String::new()
+            } else {
+                spec.partial_predicate_sql()
+            },
             detail,
             required_by: required_by(&spec.digest()),
             needed_by: needed_by(named, spec),
@@ -979,6 +998,9 @@ async fn reconcile_locked(
     if applied {
         for (spec, entry) in specs.iter().zip(&entries) {
             match entry.action {
+                IndexAction::Create | IndexAction::RepairInvalid if is_split(&parts, spec) => {
+                    build_over_parts(conn, spec, parts.holding(spec.predicate.as_str())).await?;
+                }
                 IndexAction::RepairInvalid => {
                     drop_concurrently(conn, &entry.index_name).await?;
                     sqlx::raw_sql(sqlx::AssertSqlSafe(
@@ -1099,7 +1121,7 @@ async fn reconcile_locked(
             _ => "text",
         };
         if applied && prune {
-            drop_concurrently(conn, &row.index_name).await?;
+            drop_managed(conn, &row.index_name, &row.digest).await?;
             sqlx::query!(
                 "DELETE FROM morpholog.managed_index WHERE index_name = $1",
                 row.index_name
@@ -1268,6 +1290,149 @@ async fn classify_history_index(
         ));
     }
     Ok(entry(IndexAction::Create, String::new()))
+}
+
+fn is_split(parts: &Parts, spec: &IndexSpec) -> bool {
+    matches!(parts.place(spec.predicate.as_str()), Place::Split(_))
+}
+
+/// Build `spec` over a split predicate, or carry on where a build stopped.
+/// PostgreSQL makes no index over several parts without holding up their
+/// writers, so each part's is built by itself, concurrently, and joined to
+/// the whole. The whole is valid once every part's is joined.
+async fn build_over_parts(
+    conn: &mut sqlx::PgConnection,
+    spec: &IndexSpec,
+    table: &str,
+) -> Result<(), PgError> {
+    let whole = spec.index_name();
+    briefly(conn, &spec.create_over_parts_sql(table)).await?;
+    // `built?`: a part that has none yet.
+    let parts = sqlx::query!(
+        r#"SELECT p.relname AS "part!", x.indisvalid AS "built?"
+           FROM pg_partition_tree(('morpholog.' || $1)::regclass) t
+           JOIN pg_class p ON p.oid = t.relid
+           LEFT JOIN pg_class n ON n.relnamespace = p.relnamespace
+                AND n.relname = replace(p.relname, $1, $3)
+           LEFT JOIN pg_index x ON x.indexrelid = n.oid
+           WHERE t.isleaf
+             AND NOT EXISTS (SELECT FROM pg_index j JOIN pg_inherits h ON h.inhrelid = j.indexrelid
+                              WHERE j.indrelid = p.oid
+                                AND h.inhparent = ('morpholog.' || quote_ident($2))::regclass)
+           ORDER BY p.relname"#,
+        table,
+        whole,
+        spec.part_prefix(),
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(classify_checked_query)?;
+    for row in parts {
+        let name = row.part.replace(table, &spec.part_prefix());
+        if row.built == Some(false) {
+            drop_concurrently(conn, &name).await?;
+        }
+        if row.built != Some(true) {
+            let build = spec.create_on_part_sql(&name, &row.part);
+            sqlx::raw_sql(sqlx::AssertSqlSafe(build))
+                .execute(&mut *conn)
+                .await
+                .map_err(classify)?;
+        }
+        briefly(
+            conn,
+            &format!(
+                "ALTER INDEX morpholog.{} ATTACH PARTITION morpholog.{}",
+                quote_ident(&whole),
+                quote_ident(&name)
+            ),
+        )
+        .await?;
+    }
+    let valid = sqlx::query_scalar!(
+        r#"SELECT indisvalid AS "valid!" FROM pg_index
+           WHERE indexrelid = ('morpholog.' || quote_ident($1))::regclass"#,
+        whole
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(classify_checked_query)?;
+    if !valid {
+        return Err(PgError::InvalidState(format!(
+            "morpholog.{whole} is joined on every part and still not valid: an index on one of them \
+             is broken. `REINDEX INDEX CONCURRENTLY` mends it"
+        )));
+    }
+    Ok(())
+}
+
+/// Run what needs a lock that writers would wait behind, but only for a
+/// moment: it gives up quickly and asks again, so nobody queues for long.
+async fn briefly(conn: &mut sqlx::PgConnection, sql: &str) -> Result<(), PgError> {
+    let policy = LockPolicy::default();
+    let bounded = format!(
+        "BEGIN; SET LOCAL lock_timeout = '{}ms'; {sql}; COMMIT",
+        policy.timeout.as_millis()
+    );
+    let mut attempt = 0;
+    loop {
+        let done = sqlx::raw_sql(sqlx::AssertSqlSafe(bounded.clone()))
+            .execute(&mut *conn)
+            .await;
+        let Err(err) = done else { return Ok(()) };
+        sqlx::raw_sql("ROLLBACK")
+            .execute(&mut *conn)
+            .await
+            .map_err(classify)?;
+        attempt += 1;
+        if !lock_timed_out(&err) {
+            return Err(classify(err));
+        }
+        if attempt >= policy.attempts {
+            return Err(PgError::LockNotAcquired {
+                statement: sql.to_string(),
+                attempts: policy.attempts,
+            });
+        }
+        tokio::time::sleep(policy.delay(attempt)).await;
+    }
+}
+
+/// Drop an index nothing requires, with what a stopped build over parts
+/// left beside it.
+async fn drop_managed(
+    conn: &mut sqlx::PgConnection,
+    name: &str,
+    digest: &str,
+) -> Result<(), PgError> {
+    let over_parts = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'morpholog'::regnamespace
+                                                AND relname = $1 AND relkind = 'I') AS "over_parts!""#,
+        name
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(classify_checked_query)?;
+    if over_parts {
+        // Not concurrently: PostgreSQL refuses that for an index over parts.
+        briefly(conn, &format!("DROP INDEX morpholog.{}", quote_ident(name))).await?;
+    } else {
+        drop_concurrently(conn, name).await?;
+    }
+    // Asked even where the index is gone: a run may have stopped after that.
+    let left = sqlx::query_scalar!(
+        r#"SELECT relname AS "name!" FROM pg_class
+           WHERE relnamespace = 'morpholog'::regnamespace AND relkind = 'i'
+             AND starts_with(relname, $1 || '_')"#,
+        IndexSpec::part_prefix_of(digest)
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(classify_checked_query)?;
+    for name in left {
+        drop_concurrently(conn, &name).await?;
+    }
+    Ok(())
 }
 
 async fn drop_concurrently(conn: &mut sqlx::PgConnection, name: &str) -> Result<(), PgError> {

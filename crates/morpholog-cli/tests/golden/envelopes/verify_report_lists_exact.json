@@ -1,0 +1,24 @@
+{
+  "lists": {
+    "rows": 6,
+    "status": "exact"
+  },
+  "passes": true,
+  "replay": {
+    "claims": 3,
+    "status": "consistent",
+    "transitions": 2
+  },
+  "role_rebindings": {
+    "changes": [],
+    "rows_with_oid": 2,
+    "rows_without_oid": 0,
+    "scope": "complete_prefix",
+    "status": "evaluated"
+  },
+  "tree": {
+    "checkpoints": 1,
+    "status": "intact",
+    "tree_size": 2
+  }
+}

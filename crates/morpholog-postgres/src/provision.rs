@@ -2,7 +2,7 @@
 //! least-privilege floor that makes the governed path the only way in.
 
 use crate::error::{PgError, classify, classify_checked_query};
-use crate::sql_quote::quote_ident;
+use crate::sql_quote::{quote_ident, quote_literal};
 use sqlx::PgPool;
 use std::fmt::Write as _;
 
@@ -57,10 +57,20 @@ async fn initialise(
         return Ok(InitOutcome::AlreadyInitialised);
     }
     crate::migrations::refuse_beside_the_derived_cache(&mut tx).await?;
+    let path = sqlx::query_scalar!(r#"SELECT current_setting('search_path') AS "path!""#)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(classify)?;
     // The file records the baseline, so the fresh schema says it is at
     // the head.
     sqlx::raw_sql(SCHEMA_SQL)
         .execute(&mut *tx)
+        .await
+        .map_err(classify)?;
+    // The file sets it for the session, and the connection goes back to the
+    // caller's pool.
+    sqlx::query_scalar!("SELECT set_config('search_path', $1, false)", path)
+        .fetch_one(&mut *tx)
         .await
         .map_err(classify)?;
     if let Some((actor, login)) = root {
@@ -974,6 +984,16 @@ fn least_privilege_sql(roles: &DeploymentRoles) -> String {
     let _ = writeln!(
         out,
         "GRANT SELECT, INSERT, DELETE ON morpholog.claims TO {w};"
+    );
+    // Where a split predicate's claims are, which the database writes.
+    let _ = writeln!(
+        out,
+        "DO $$ DECLARE list regclass; BEGIN
+             FOR list IN SELECT oid FROM pg_class
+                          WHERE relnamespace = 'morpholog'::regnamespace AND relkind = 'p'
+                            AND relname LIKE 'ids\\_of\\_%'
+             LOOP EXECUTE format('GRANT SELECT ON %s TO %I', list, {}); END LOOP; END $$;",
+        quote_literal(&roles.writer)
     );
     // Readable by both, written by neither: a deployment role can ask
     // `migrate --check` without the power to migrate.

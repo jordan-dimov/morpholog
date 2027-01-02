@@ -100,6 +100,43 @@ async fn an_unmigrated_database_names_the_remedy_on_the_refusal_path() {
     );
 }
 
+/// The connection that creates the schema goes back to the caller's pool as
+/// it came.
+#[tokio::test]
+async fn creating_the_schema_leaves_the_connection_as_it_was() {
+    let base = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+    let name = format!("morpholog_as_it_was_{}", std::process::id());
+    let admin = sqlx::PgPool::connect(&morpholog_postgres::with_connection_defaults(
+        &with_database(&base, "postgres"),
+    ))
+    .await
+    .unwrap();
+    ddl(&admin, format!("CREATE DATABASE {name}"))
+        .await
+        .unwrap();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&morpholog_postgres::with_connection_defaults(
+            &with_database(&base, &name),
+        ))
+        .await
+        .unwrap();
+    let settings = "SELECT string_agg(name || '=' || setting, ' ' ORDER BY name)
+                      FROM pg_settings WHERE source = 'session'";
+    ddl(&pool, "SET search_path = 'a b', public".to_string())
+        .await
+        .unwrap();
+    let before: Option<String> = sqlx::query_scalar(settings).fetch_one(&pool).await.unwrap();
+    morpholog_postgres::initialise_schema(&pool).await.unwrap();
+    let after: Option<String> = sqlx::query_scalar(settings).fetch_one(&pool).await.unwrap();
+    pool.close().await;
+    ddl(&admin, format!("DROP DATABASE {name} WITH (FORCE)"))
+        .await
+        .unwrap();
+    assert!(before.is_some());
+    assert_eq!(after, before);
+}
+
 /// Provision a database at the PREVIOUS release's shape, commit once, then
 /// refuse once. Returns what the refusal produced.
 async fn drift_probe(

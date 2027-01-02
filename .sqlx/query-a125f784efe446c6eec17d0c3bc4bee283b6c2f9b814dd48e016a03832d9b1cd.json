@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT to_regclass('morpholog.' || $1) IS NOT NULL AS \"there!\",\n                      (SELECT count(*) FROM pg_inherits\n                        WHERE inhparent = to_regclass('morpholog.' || $1)) AS \"fields!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "there!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "fields!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "a125f784efe446c6eec17d0c3bc4bee283b6c2f9b814dd48e016a03832d9b1cd"
+}

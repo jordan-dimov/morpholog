@@ -964,6 +964,35 @@ impl IndexSpec {
         )
     }
 
+    /// What the index on each part of a split predicate is named for.
+    pub(crate) fn part_prefix(&self) -> String {
+        Self::part_prefix_of(&self.digest())
+    }
+
+    pub(crate) fn part_prefix_of(digest: &str) -> String {
+        format!("morpholog_ci_part_{}", &digest[..12])
+    }
+
+    /// The index over a split `table`, with nothing of its parts in it yet.
+    pub(crate) fn create_over_parts_sql(&self, table: &str) -> String {
+        format!(
+            "CREATE INDEX IF NOT EXISTS {} ON ONLY morpholog.{} USING btree (({}))",
+            quote_ident(&self.index_name()),
+            quote_ident(table),
+            self.expression_sql()
+        )
+    }
+
+    /// The same on one of its parts, as [`Self::create_sql`] builds.
+    pub(crate) fn create_on_part_sql(&self, name: &str, part: &str) -> String {
+        format!(
+            "CREATE INDEX CONCURRENTLY {} ON morpholog.{} USING btree (({}))",
+            quote_ident(name),
+            quote_ident(part),
+            self.expression_sql()
+        )
+    }
+
     /// The build statement, concurrent so the table stays writable; it
     /// cannot run inside a transaction. `part` holds the predicate.
     pub(crate) fn create_sql(&self, part: &str) -> String {

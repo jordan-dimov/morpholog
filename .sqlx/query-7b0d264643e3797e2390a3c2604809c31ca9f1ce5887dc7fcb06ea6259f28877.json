@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT fields FROM morpholog.claim_fields\n              WHERE predicate_name = $1 AND replaced_at = now()",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "fields",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "morpholog.claim_fields",
+            "name": "fields"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7b0d264643e3797e2390a3c2604809c31ca9f1ce5887dc7fcb06ea6259f28877"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT indisvalid AS \"valid!\" FROM pg_index\n           WHERE indexrelid = ('morpholog.' || quote_ident($1))::regclass",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "valid!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "pg_index",
+            "name": "indisvalid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ba5d13a9ff813f0b6008a55e6e9a8992d716690449a8e39186df21d96fe32c22"
+}
