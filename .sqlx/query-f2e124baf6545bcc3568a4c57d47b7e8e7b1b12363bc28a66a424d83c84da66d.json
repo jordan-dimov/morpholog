@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.relname AS \"part!\",\n                  substring(pg_get_expr(c.relpartbound, c.oid)\n                            FROM '^FOR VALUES IN \\(''(.*)''\\)$') AS \"predicate!\",\n                  pg_get_partkeydef(c.oid) AS \"split_by?\",\n                  ARRAY(SELECT substring(pg_get_expr(f.relpartbound, f.oid) FROM '\\((\\d+)\\)')::int\n                          FROM pg_class l JOIN pg_inherits h ON h.inhparent = l.oid\n                          JOIN pg_class f ON f.oid = h.inhrelid\n                         WHERE l.relnamespace = c.relnamespace\n                           AND l.relname = replace(c.relname, 'claims_of_', 'ids_of_')\n                        UNION\n                        SELECT field::int\n                          FROM pg_trigger t, string_to_table(encode(t.tgargs, 'escape'), '\\000') field\n                         WHERE t.tgrelid = c.oid AND field <> ''\n                           AND t.tgname = replace(c.relname, 'claims_of_', 'keep_ids_of_')) AS \"listed!\"\n           FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid\n           WHERE i.inhparent = 'morpholog.claims'::regclass\n             AND pg_get_expr(c.relpartbound, c.oid) <> 'DEFAULT'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "part!",
+        "type_info": "Name",
+        "origin": {
+          "Table": {
+            "table": "pg_class",
+            "name": "relname"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "predicate!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "split_by?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "listed!",
+        "type_info": "Int4Array",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f2e124baf6545bcc3568a4c57d47b7e8e7b1b12363bc28a66a424d83c84da66d"
+}

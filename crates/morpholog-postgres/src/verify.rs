@@ -294,9 +294,17 @@ pub async fn verify_lists(pool: &PgPool) -> Result<Option<ListsVerification>, Pg
     }
     let (mut rows, mut predicates) = (0, Vec::new());
     for (predicate, split) in split {
-        let Some(sql) = split.compare_lists(predicate) else {
+        let Some(list) = split.list(predicate) else {
             continue;
         };
+        let there = sqlx::query_scalar!(
+            r#"SELECT to_regclass('morpholog.' || $1) IS NOT NULL AS "there!""#,
+            list
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(classify_checked_query)?;
+        let sql = split.compare_lists(predicate, there.then_some(&list));
         // Audited for AssertSqlSafe: the predicate is a quoted literal, and
         // the rest is made from its digest and from field positions.
         let (held, missing, extra): (i64, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql))

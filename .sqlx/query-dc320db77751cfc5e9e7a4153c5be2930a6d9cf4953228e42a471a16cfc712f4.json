@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT to_regclass('morpholog.' || $1) IS NOT NULL AS \"there!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "there!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "dc320db77751cfc5e9e7a4153c5be2930a6d9cf4953228e42a471a16cfc712f4"
+}

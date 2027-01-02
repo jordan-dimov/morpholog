@@ -70,7 +70,8 @@ impl Parts {
 
 pub(crate) async fn parts(conn: &mut sqlx::PgConnection) -> Result<Parts, PgError> {
     // `predicate!`: the shared part, the one without a list, is left out.
-    // `listed!`: an array of a query is empty, never null.
+    // `listed!`: an array of a query is empty, never null. The trigger says
+    // what should be listed, and the lists are asked too in case it is gone.
     let rows = sqlx::query!(
         r#"SELECT c.relname AS "part!",
                   substring(pg_get_expr(c.relpartbound, c.oid)
@@ -80,7 +81,12 @@ pub(crate) async fn parts(conn: &mut sqlx::PgConnection) -> Result<Parts, PgErro
                           FROM pg_class l JOIN pg_inherits h ON h.inhparent = l.oid
                           JOIN pg_class f ON f.oid = h.inhrelid
                          WHERE l.relnamespace = c.relnamespace
-                           AND l.relname = replace(c.relname, 'claims_of_', 'ids_of_')) AS "listed!"
+                           AND l.relname = replace(c.relname, 'claims_of_', 'ids_of_')
+                        UNION
+                        SELECT field::int
+                          FROM pg_trigger t, string_to_table(encode(t.tgargs, 'escape'), '\000') field
+                         WHERE t.tgrelid = c.oid AND field <> ''
+                           AND t.tgname = replace(c.relname, 'claims_of_', 'keep_ids_of_')) AS "listed!"
            FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
            WHERE i.inhparent = 'morpholog.claims'::regclass
              AND pg_get_expr(c.relpartbound, c.oid) <> 'DEFAULT'"#
@@ -495,8 +501,8 @@ async fn relocate(
             .await?;
         }
         Place::Apart => run(tx, &format!("DROP TABLE morpholog.{left}")).await?,
-        Place::Split(split) => {
-            let lists = split.drop_lists(predicate);
+        Place::Split(_) => {
+            let lists = Split::drop_lists(predicate);
             run(tx, &format!("DROP TABLE morpholog.{left}; {lists}")).await?;
         }
     }

@@ -1413,11 +1413,13 @@ async fn drop_managed(
     .fetch_one(&mut *conn)
     .await
     .map_err(classify_checked_query)?;
-    if !over_parts {
-        return drop_concurrently(conn, name).await;
+    if over_parts {
+        // Not concurrently: PostgreSQL refuses that for an index over parts.
+        briefly(conn, &format!("DROP INDEX morpholog.{}", quote_ident(name))).await?;
+    } else {
+        drop_concurrently(conn, name).await?;
     }
-    // Not concurrently: PostgreSQL refuses that for an index over parts.
-    briefly(conn, &format!("DROP INDEX morpholog.{}", quote_ident(name))).await?;
+    // Asked even where the index is gone: a run may have stopped after that.
     let left = sqlx::query_scalar!(
         r#"SELECT relname AS "name!" FROM pg_class
            WHERE relnamespace = 'morpholog'::regnamespace AND relkind = 'i'

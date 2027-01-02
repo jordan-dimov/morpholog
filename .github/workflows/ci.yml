@@ -294,6 +294,15 @@ jobs:
           SQLX_OFFLINE: "false"
         run: cargo sqlx prepare --workspace --check -- --all-targets --all-features --locked
 
+      # A test dumps a split record and restores it.
+      - name: Install the PostgreSQL server programs
+        run: |
+          sudo mkdir -p /etc/postgresql-common/createcluster.d
+          echo "create_main_cluster = false" | sudo tee /etc/postgresql-common/createcluster.d/none.conf
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-${{ matrix.postgres }}
+          echo "PG_BINDIR=/usr/lib/postgresql/${{ matrix.postgres }}/bin" >> "$GITHUB_ENV"
+
       # Serial, as in test-cli.
       - name: test (postgres)
         run: cargo test -p morpholog-postgres --all-targets --locked

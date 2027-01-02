@@ -6,7 +6,7 @@
 
 use morpholog_core::{PreparedProgram, Transition};
 use morpholog_test_support::subj;
-use sqlx::PgPool;
+use sqlx::{ConnectOptions, PgPool};
 
 use crate::storage::{move_predicate_holding, split_predicate};
 use crate::{
@@ -410,6 +410,17 @@ async fn verification_finds_every_way_a_list_can_be_wrong() {
             ),
             (0, 2),
         ),
+        ("a list dropped", format!("DROP TABLE {placed}_2"), (29, 0)),
+        (
+            "every list dropped",
+            format!("DROP TABLE {placed}_0, {placed}_2"),
+            (58, 0),
+        ),
+        (
+            "and what they were parts of",
+            format!("DROP TABLE {placed}"),
+            (58, 0),
+        ),
     ];
     for (what, change, (missing, extra)) in changes {
         let mut tx = desk.pool.begin().await.expect("begins");
@@ -688,8 +699,16 @@ async fn a_build_over_the_parts_carries_on_where_it_stopped() {
     assert_eq!(made(&second, Keep), whole - 1, "{second:?}");
     assert_eq!(desk.indexes().await, over);
 
-    // What no programme needs is dropped, over the parts as elsewhere.
-    desk.run("DELETE FROM morpholog.index_requirement").await;
+    // What no programme needs is dropped, over the parts as elsewhere. Also
+    // by a run that carries on from one that stopped with the whole dropped
+    // and a part that was not joined still there.
+    desk.run(&format!(
+        "DELETE FROM morpholog.index_requirement;
+         DROP INDEX morpholog.{};
+         CREATE INDEX morpholog_ci_part_{digest}_0 ON morpholog.{table}_0 (({}));",
+        one[0], expression[0],
+    ))
+    .await;
     let other = PgProgram::new(programme("program desk\npredicate Else(a: Subject)\n"));
     crate::provision_indexes(&desk.pool, &[&other], true)
         .await
@@ -733,10 +752,11 @@ impl Own {
             .expect("connects");
         let own = Self {
             admin,
-            name: name.to_string(),
+            // Two runs against one server must not drop each other's.
+            name: format!("{name}_{}", std::process::id()),
         };
         own.clean().await;
-        own.run(&format!("CREATE DATABASE {name}")).await;
+        own.run(&format!("CREATE DATABASE {}", own.name)).await;
         own
     }
 
@@ -847,6 +867,12 @@ async fn a_writer_acts_on_a_split_record_and_cannot_touch_its_lists() {
 /// lists exact, and kept by the next act.
 #[tokio::test]
 async fn a_split_record_survives_a_dump_and_its_restore() {
+    let bin = std::env::var("PG_BINDIR").unwrap_or("/usr/lib/postgresql/18/bin".to_string());
+    if !std::path::Path::new(&bin).join("pg_dump").exists() {
+        assert!(std::env::var_os("CI").is_none(), "no pg_dump in {bin}");
+        eprintln!("skipped: no pg_dump in {bin}; set PG_BINDIR");
+        return;
+    }
     let desk = Desk::trading().await;
     desk.provision(true).await;
     desk.split(&["order", "trader"]).await.expect("splits");
@@ -860,10 +886,6 @@ async fn a_split_record_survives_a_dump_and_its_restore() {
     );
 
     let own = Own::new("morpholog_split_restored").await;
-    let bin = desk
-        .texts("SELECT setting FROM pg_config WHERE name = 'BINDIR'")
-        .await
-        .remove(0);
     let options = own.admin.connect_options();
     let server = [
         (
@@ -874,6 +896,12 @@ async fn a_split_record_survives_a_dump_and_its_restore() {
         ),
         ("PGPORT", options.get_port().to_string()),
         ("PGUSER", options.get_username().to_string()),
+        (
+            "PGPASSWORD",
+            (options.to_url_lossy().password())
+                .unwrap_or_default()
+                .to_string(),
+        ),
     ];
     let from = options.get_database().expect("names one").to_string();
     let program = |name: &str, args: &[&str]| {

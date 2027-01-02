@@ -31,7 +31,8 @@ fn keeper_of(predicate: &str) -> String {
 }
 
 impl Split {
-    /// The split of a part whose partition key PostgreSQL renders as `key`.
+    /// The split of a part whose partition key PostgreSQL renders as `key`,
+    /// with the fields its trigger or its lists name.
     pub(crate) fn read(key: &str, listed: &[i32]) -> Option<Self> {
         let by = key.split_once("arguments -> ")?.1;
         let end = by.find(|c: char| !c.is_ascii_digit())?;
@@ -122,13 +123,18 @@ impl Split {
             self.rows("OLD."),
             self.rows("NEW."),
         );
-        if new {
-            let _ = write!(
-                sql,
-                "CREATE TRIGGER {keeper} AFTER INSERT OR UPDATE OR DELETE ON morpholog.{table}
-                     FOR EACH ROW EXECUTE FUNCTION morpholog.{keeper}();"
-            );
+        if !new {
+            let _ = write!(sql, "DROP TRIGGER {keeper} ON morpholog.{table};");
         }
+        // Its arguments record which fields are listed, so that a list
+        // somebody drops is missed.
+        let listed: Vec<String> = self.listed.iter().map(|f| format!("'{f}'")).collect();
+        let _ = write!(
+            sql,
+            "CREATE TRIGGER {keeper} AFTER INSERT OR UPDATE OR DELETE ON morpholog.{table}
+                 FOR EACH ROW EXECUTE FUNCTION morpholog.{keeper}({});",
+            listed.join(", ")
+        );
         sql
     }
 
@@ -143,10 +149,16 @@ impl Split {
     /// Counts the rows the lists of `predicate` hold, those the claims give
     /// and the lists lack, and those the lists hold beyond them. Whole rows
     /// are compared, each as often as it is there, so one that sends a claim
-    /// to the wrong place is both missing and extra.
-    pub(crate) fn compare_lists(&self, predicate: &str) -> Option<String> {
-        let list = self.list(predicate)?;
-        Some(format!(
+    /// to the wrong place is both missing and extra. With no `list`
+    /// there, every row is missing.
+    pub(crate) fn compare_lists(&self, predicate: &str, list: Option<&str>) -> String {
+        let held = list.map_or(String::new(), |list| {
+            format!(
+                "UNION ALL
+                             SELECT field, digest, place, arguments_hash, false FROM morpholog.{list}"
+            )
+        });
+        format!(
             "SELECT coalesce(sum(held), 0)::bigint AS held,
                     coalesce(sum(greatest(due - held, 0)), 0)::bigint AS missing,
                     coalesce(sum(greatest(held - due, 0)), 0)::bigint AS extra
@@ -155,12 +167,11 @@ impl Split {
                        FROM (SELECT r.*, true AS is_due FROM morpholog.claims c
                               CROSS JOIN LATERAL (VALUES {}) r (field, digest, place, arguments_hash)
                               WHERE c.predicate_name = {}
-                             UNION ALL
-                             SELECT field, digest, place, arguments_hash, false FROM morpholog.{list}) entry
+                             {held}) entry
                       GROUP BY field, digest, place, arguments_hash) each_row",
             self.rows("c."),
             quote_literal(predicate)
-        ))
+        )
     }
 
     /// A claim's row in the list of `field`.
@@ -197,20 +208,19 @@ impl Split {
         )
     }
 
-    /// The table of the lists, where there is one.
+    /// The table of the lists, where any field is listed.
     pub(crate) fn list(&self, predicate: &str) -> Option<String> {
         (!self.listed.is_empty()).then(|| list_of(predicate))
     }
 
-    /// Once the split claims are gone, and the trigger with them.
-    pub(crate) fn drop_lists(&self, predicate: &str) -> String {
-        match self.list(predicate) {
-            Some(list) => format!(
-                "DROP TABLE morpholog.{list}; DROP FUNCTION morpholog.{}();",
-                keeper_of(predicate)
-            ),
-            None => String::new(),
-        }
+    /// Once the split claims are gone, and the trigger with them. Whatever
+    /// is left of the lists goes, so that they can be made anew.
+    pub(crate) fn drop_lists(predicate: &str) -> String {
+        format!(
+            "DROP TABLE IF EXISTS morpholog.{}; DROP FUNCTION IF EXISTS morpholog.{}();",
+            list_of(predicate),
+            keeper_of(predicate)
+        )
     }
 }
 
